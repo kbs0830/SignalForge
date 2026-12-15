@@ -7,11 +7,55 @@ use web_sys::{CanvasRenderingContext2d, HtmlCanvasElement};
 /// 系統字型堆疊，不載入任何外部字型。
 pub const FONT: &str = "\"Segoe UI\", \"PingFang TC\", \"Microsoft JhengHei\", \"Noto Sans TC\", system-ui, sans-serif";
 
+/// 數字專用字型（倒數秒數、車數）：窄體、等寬感強的優先，找不到就退回系統無襯線。
+pub const FONT_NUM: &str = "\"Bahnschrift\", \"DIN Alternate\", \"Roboto Condensed\", sans-serif";
+
 pub type Rgb = (u8, u8, u8);
 
-pub const RED: Rgb = (255, 77, 79);
-pub const YELLOW: Rgb = (255, 201, 61);
-pub const GREEN: Rgb = (47, 214, 139);
+/// 日間平面圖的配色，地圖畫面（draw.rs）一律從這裡取色，不要在繪圖函式裡散寫色碼。
+pub struct Palette {
+    /// 地面。
+    pub ground: &'static str,
+    /// 街廓（無外框）。
+    pub block: &'static str,
+    /// 路面柏油（路口鋪面同色）。
+    pub asphalt: &'static str,
+    /// 路緣。
+    pub curb: &'static str,
+    /// 標線白。
+    pub line_white: &'static str,
+    /// 標線黃。
+    pub line_yellow: &'static str,
+    /// 高架橋面（疊在地面道路上，半透明）。
+    pub deck: &'static str,
+    /// 高架橋邊緣。
+    pub deck_edge: &'static str,
+    /// 路名與註記字。
+    pub text: &'static str,
+    /// 文字外圍的白色光暈。
+    pub halo: &'static str,
+    /// 警示紅（溢出數字牌底色）。
+    pub alert: &'static str,
+}
+
+pub const PAL: Palette = Palette {
+    ground: "#DDE2DA",
+    block: "#D2D8CF",
+    asphalt: "#3A3E44",
+    curb: "#B9BEB8",
+    line_white: "#F5F5F0",
+    line_yellow: "#F4B400",
+    deck: "rgba(138,144,151,0.74)",
+    deck_edge: "#6E747B",
+    text: "#24272B",
+    halo: "#FFFFFF",
+    alert: "#C4161C",
+};
+
+/// 燈號顏色：紅 #E5342B、黃 #F6C21C、綠 #1FA85B。
+pub const RED: Rgb = (0xE5, 0x34, 0x2B);
+pub const YELLOW: Rgb = (0xF6, 0xC2, 0x1C);
+pub const GREEN: Rgb = (0x1F, 0xA8, 0x5B);
 pub const AMB_RED: Rgb = (255, 59, 78);
 pub const AMB_BLUE: Rgb = (59, 130, 246);
 pub const W_COLOR: Rgb = (56, 189, 248);
@@ -93,6 +137,12 @@ pub trait Ctx2dExt {
     #[allow(clippy::too_many_arguments)]
     fn text_at(&self, s: &str, x: f64, y: f64, px: f64, weight: &str, color: &str, align: &str);
     fn text_width(&self, s: &str, px: f64, weight: &str) -> f64;
+    /// 數字字型的文字（倒數、車數）。
+    #[allow(clippy::too_many_arguments)]
+    fn text_num(&self, s: &str, x: f64, y: f64, px: f64, weight: &str, color: &str, align: &str);
+    /// 帶白色光暈的文字（畫在路面或底圖上，保持可讀）。
+    #[allow(clippy::too_many_arguments)]
+    fn text_halo(&self, s: &str, x: f64, y: f64, px: f64, weight: &str, color: &str, align: &str);
     fn xform(&self, a: f64, b: f64, c: f64, d: f64, e: f64, f: f64);
 }
 
@@ -169,6 +219,26 @@ impl Ctx2dExt for CanvasRenderingContext2d {
         self.measure_text(s)
             .map(|m| m.width())
             .unwrap_or(px * s.chars().count() as f64)
+    }
+
+    fn text_num(&self, s: &str, x: f64, y: f64, px: f64, weight: &str, color: &str, align: &str) {
+        self.set_font(&format!("{weight} {px:.1}px {FONT_NUM}"));
+        self.set_text_align(align);
+        self.set_text_baseline("middle");
+        self.set_fill_style_str(color);
+        let _ = self.fill_text(s, x, y);
+    }
+
+    fn text_halo(&self, s: &str, x: f64, y: f64, px: f64, weight: &str, color: &str, align: &str) {
+        self.set_font(&format!("{weight} {px:.1}px {FONT}"));
+        self.set_text_align(align);
+        self.set_text_baseline("middle");
+        self.set_line_join("round");
+        self.set_stroke_style_str(PAL.halo);
+        self.set_line_width((px * 0.28).max(3.0));
+        let _ = self.stroke_text(s, x, y);
+        self.set_fill_style_str(color);
+        let _ = self.fill_text(s, x, y);
     }
 
     fn xform(&self, a: f64, b: f64, c: f64, d: f64, e: f64, f: f64) {

@@ -184,6 +184,8 @@ pub struct Path {
     pub len: f64,
     /// 轉彎結束的距離（之後不再打方向燈）。
     pub turn_end: f64,
+    /// 軌跡編號（來向、車道、去向、配置），讓兩條軌跡的衝突關係可以快取。
+    pub key: u32,
 }
 
 impl Path {
@@ -200,6 +202,7 @@ impl Path {
             cum,
             len: acc,
             turn_end: acc * turn_end_frac,
+            key: 0,
         }
     }
 
@@ -222,6 +225,24 @@ impl Path {
 }
 
 impl Path {
+    /// 兩條軌跡會不會實際重疊或交會（任兩點距離小於車身寬加餘裕）。路口裡只有這樣的兩條才需要互相讓。
+    pub fn conflicts_with(&self, other: &Path) -> bool {
+        const STEP: f64 = 6.0;
+        const R: f64 = CAR_W + 5.0;
+        let n = (self.len / STEP).ceil().max(1.0) as usize;
+        let m = (other.len / STEP).ceil().max(1.0) as usize;
+        let bs: Vec<(f64, f64)> = (0..=m)
+            .map(|k| {
+                let (x, y, _) = other.at(k as f64 * STEP);
+                (x, y)
+            })
+            .collect();
+        (0..=n).any(|i| {
+            let (x, y, _) = self.at(i as f64 * STEP);
+            bs.iter().any(|(bx, by)| (bx - x).hypot(by - y) < R)
+        })
+    }
+
     /// 同 `at`，但 `d < 0`（還在起點後面的車道上）時沿第一段往回延伸，不夾在起點。
     pub fn at_ext(&self, d: f64) -> (f64, f64, f64) {
         if d >= 0.0 {
@@ -370,12 +391,13 @@ pub fn build_path(arm: Arm, lane: usize, dest: Dest, after: bool) -> Path {
     Path::new(b.pts, turn_end)
 }
 
-/// 導引線／車輛用的顏色對應：右轉中正一路＝紅、直行上國道＝綠、直行平面道路（三多路）＝藍。
+/// 導引線／車輛用的顏色對應（避開號誌紅綠）：右轉中正一路＝藍 #114B9B、直行上匝道＝黃 #F4B400、
+/// 直行平面道路（三多路）＝洋紅紅 #B24A8E。
 pub const fn guide_rgb(dest: Dest) -> (u8, u8, u8) {
     match dest {
-        Dest::West | Dest::East => (239, 68, 68),
-        Dest::OnRamp => (34, 197, 94),
-        Dest::Surface => (59, 130, 246),
+        Dest::West | Dest::East => (0x11, 0x4B, 0x9B),
+        Dest::OnRamp => (0xF4, 0xB4, 0x00),
+        Dest::Surface => (0xB2, 0x4A, 0x8E),
     }
 }
 
