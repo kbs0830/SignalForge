@@ -1,0 +1,4405 @@
+{
+ "說明": "2026-12-15 主 session 重跑：commit 4defd77 的 controller（release），600 秒，種子 20261222–20261226 連續五個（事先固定、未挑選），救護車每 120 秒",
+ "runs": [
+  {
+   "scenario": "peak_asymmetric",
+   "layout": "before",
+   "seed": 20261222,
+   "id": 5,
+   "fixed": {
+    "mode": "fixed",
+    "arrived": 1104,
+    "passed": 1053,
+    "unfinished": 51,
+    "avg_wait_s": 26.23931623931624,
+    "p50_wait_s": 21.0,
+    "p90_wait_s": 57.80000000000007,
+    "p99_wait_s": 119.48000000000002,
+    "max_wait_s": 130,
+    "max_queue": {
+     "ns": 0,
+     "ew": 0
+    },
+    "ambulances": 4,
+    "ambulances_passed": 4,
+    "ambulance_avg_s": 12.0,
+    "ambulance_max_s": 34,
+    "avg_wait_by_turn": {
+     "left": null,
+     "straight": null,
+     "right": null
+    },
+    "max_queue_by_junction": {
+     "w": 59,
+     "e": 28
+    },
+    "link_full_s": {
+     "eastbound": 0,
+     "westbound": 0
+    },
+    "weaving_conflicts": 78,
+    "avg_wait_by_route": [
+     {
+      "class": "w_eb",
+      "label": "中正一路東行（西側進入）",
+      "n": 223,
+      "avg_wait_s": 16.022421524663677
+     },
+     {
+      "class": "e_wb",
+      "label": "中正一路西行（東側進入）",
+      "n": 229,
+      "avg_wait_s": 24.17467248908297
+     },
+     {
+      "class": "w_off_ramp_right",
+      "label": "西側下匝道右轉中正一路",
+      "n": 104,
+      "avg_wait_s": 24.25
+     },
+     {
+      "class": "w_off_ramp_straight",
+      "label": "西側下匝道直行平面道路",
+      "n": 97,
+      "avg_wait_s": 15.742268041237113
+     },
+     {
+      "class": "w_frontage_on_ramp",
+      "label": "西側平面側車道直行上國道",
+      "n": 136,
+      "avg_wait_s": 81.8529411764706
+     },
+     {
+      "class": "w_frontage_straight",
+      "label": "西側平面側車道直行平面道路",
+      "n": 39,
+      "avg_wait_s": 15.974358974358974
+     },
+     {
+      "class": "w_frontage_right",
+      "label": "西側平面側車道右轉中正一路",
+      "n": 12,
+      "avg_wait_s": 13.333333333333334
+     },
+     {
+      "class": "e_off_ramp_right",
+      "label": "東側下匝道右轉中正一路",
+      "n": 63,
+      "avg_wait_s": 10.698412698412698
+     },
+     {
+      "class": "e_off_ramp_straight",
+      "label": "東側下匝道直行平面道路",
+      "n": 53,
+      "avg_wait_s": 11.39622641509434
+     },
+     {
+      "class": "e_frontage_on_ramp",
+      "label": "東側平面側車道直行上國道",
+      "n": 73,
+      "avg_wait_s": 13.849315068493151
+     },
+     {
+      "class": "e_frontage_straight",
+      "label": "東側平面側車道直行平面道路",
+      "n": 19,
+      "avg_wait_s": 10.842105263157896
+     },
+     {
+      "class": "e_frontage_right",
+      "label": "東側平面側車道右轉中正一路",
+      "n": 5,
+      "avg_wait_s": 12.4
+     }
+    ]
+   },
+   "smart": {
+    "mode": "smart",
+    "arrived": 1104,
+    "passed": 1070,
+    "unfinished": 34,
+    "avg_wait_s": 19.213084112149534,
+    "p50_wait_s": 18.0,
+    "p90_wait_s": 39.0,
+    "p99_wait_s": 56.0,
+    "max_wait_s": 63,
+    "max_queue": {
+     "ns": 0,
+     "ew": 0
+    },
+    "ambulances": 4,
+    "ambulances_passed": 4,
+    "ambulance_avg_s": 3.0,
+    "ambulance_max_s": 4,
+    "avg_wait_by_turn": {
+     "left": null,
+     "straight": null,
+     "right": null
+    },
+    "max_queue_by_junction": {
+     "w": 49,
+     "e": 28
+    },
+    "link_full_s": {
+     "eastbound": 0,
+     "westbound": 2
+    },
+    "weaving_conflicts": 78,
+    "avg_wait_by_route": [
+     {
+      "class": "w_eb",
+      "label": "中正一路東行（西側進入）",
+      "n": 222,
+      "avg_wait_s": 24.346846846846848
+     },
+     {
+      "class": "e_wb",
+      "label": "中正一路西行（東側進入）",
+      "n": 234,
+      "avg_wait_s": 23.243589743589745
+     },
+     {
+      "class": "w_off_ramp_right",
+      "label": "西側下匝道右轉中正一路",
+      "n": 103,
+      "avg_wait_s": 18.038834951456312
+     },
+     {
+      "class": "w_off_ramp_straight",
+      "label": "西側下匝道直行平面道路",
+      "n": 96,
+      "avg_wait_s": 8.916666666666666
+     },
+     {
+      "class": "w_frontage_on_ramp",
+      "label": "西側平面側車道直行上國道",
+      "n": 157,
+      "avg_wait_s": 30.29936305732484
+     },
+     {
+      "class": "w_frontage_straight",
+      "label": "西側平面側車道直行平面道路",
+      "n": 39,
+      "avg_wait_s": 7.769230769230769
+     },
+     {
+      "class": "w_frontage_right",
+      "label": "西側平面側車道右轉中正一路",
+      "n": 12,
+      "avg_wait_s": 10.166666666666666
+     },
+     {
+      "class": "e_off_ramp_right",
+      "label": "東側下匝道右轉中正一路",
+      "n": 61,
+      "avg_wait_s": 9.180327868852459
+     },
+     {
+      "class": "e_off_ramp_straight",
+      "label": "東側下匝道直行平面道路",
+      "n": 51,
+      "avg_wait_s": 6.901960784313726
+     },
+     {
+      "class": "e_frontage_on_ramp",
+      "label": "東側平面側車道直行上國道",
+      "n": 72,
+      "avg_wait_s": 9.63888888888889
+     },
+     {
+      "class": "e_frontage_straight",
+      "label": "東側平面側車道直行平面道路",
+      "n": 18,
+      "avg_wait_s": 7.388888888888889
+     },
+     {
+      "class": "e_frontage_right",
+      "label": "東側平面側車道右轉中正一路",
+      "n": 5,
+      "avg_wait_s": 15.8
+     }
+    ]
+   }
+  },
+  {
+   "scenario": "peak_asymmetric",
+   "layout": "before",
+   "seed": 20261223,
+   "id": 6,
+   "fixed": {
+    "mode": "fixed",
+    "arrived": 1086,
+    "passed": 1033,
+    "unfinished": 53,
+    "avg_wait_s": 25.878993223620522,
+    "p50_wait_s": 26.0,
+    "p90_wait_s": 54.80000000000007,
+    "p99_wait_s": 83.67999999999995,
+    "max_wait_s": 90,
+    "max_queue": {
+     "ns": 0,
+     "ew": 0
+    },
+    "ambulances": 4,
+    "ambulances_passed": 4,
+    "ambulance_avg_s": 12.0,
+    "ambulance_max_s": 34,
+    "avg_wait_by_turn": {
+     "left": null,
+     "straight": null,
+     "right": null
+    },
+    "max_queue_by_junction": {
+     "w": 55,
+     "e": 25
+    },
+    "link_full_s": {
+     "eastbound": 0,
+     "westbound": 0
+    },
+    "weaving_conflicts": 87,
+    "avg_wait_by_route": [
+     {
+      "class": "w_eb",
+      "label": "中正一路東行（西側進入）",
+      "n": 242,
+      "avg_wait_s": 17.59504132231405
+     },
+     {
+      "class": "e_wb",
+      "label": "中正一路西行（東側進入）",
+      "n": 227,
+      "avg_wait_s": 24.87224669603524
+     },
+     {
+      "class": "w_off_ramp_right",
+      "label": "西側下匝道右轉中正一路",
+      "n": 122,
+      "avg_wait_s": 59.47540983606557
+     },
+     {
+      "class": "w_off_ramp_straight",
+      "label": "西側下匝道直行平面道路",
+      "n": 84,
+      "avg_wait_s": 13.726190476190476
+     },
+     {
+      "class": "w_frontage_on_ramp",
+      "label": "西側平面側車道直行上國道",
+      "n": 121,
+      "avg_wait_s": 40.14049586776859
+     },
+     {
+      "class": "w_frontage_straight",
+      "label": "西側平面側車道直行平面道路",
+      "n": 35,
+      "avg_wait_s": 14.314285714285715
+     },
+     {
+      "class": "w_frontage_right",
+      "label": "西側平面側車道右轉中正一路",
+      "n": 14,
+      "avg_wait_s": 17.0
+     },
+     {
+      "class": "e_off_ramp_right",
+      "label": "東側下匝道右轉中正一路",
+      "n": 69,
+      "avg_wait_s": 15.565217391304348
+     },
+     {
+      "class": "e_off_ramp_straight",
+      "label": "東側下匝道直行平面道路",
+      "n": 38,
+      "avg_wait_s": 13.5
+     },
+     {
+      "class": "e_frontage_on_ramp",
+      "label": "東側平面側車道直行上國道",
+      "n": 62,
+      "avg_wait_s": 16.532258064516128
+     },
+     {
+      "class": "e_frontage_straight",
+      "label": "東側平面側車道直行平面道路",
+      "n": 18,
+      "avg_wait_s": 10.166666666666666
+     },
+     {
+      "class": "e_frontage_right",
+      "label": "東側平面側車道右轉中正一路",
+      "n": 1,
+      "avg_wait_s": 29.0
+     }
+    ]
+   },
+   "smart": {
+    "mode": "smart",
+    "arrived": 1086,
+    "passed": 1034,
+    "unfinished": 52,
+    "avg_wait_s": 21.448742746615086,
+    "p50_wait_s": 19.0,
+    "p90_wait_s": 43.0,
+    "p99_wait_s": 55.0,
+    "max_wait_s": 70,
+    "max_queue": {
+     "ns": 0,
+     "ew": 0
+    },
+    "ambulances": 4,
+    "ambulances_passed": 4,
+    "ambulance_avg_s": 3.5,
+    "ambulance_max_s": 4,
+    "avg_wait_by_turn": {
+     "left": null,
+     "straight": null,
+     "right": null
+    },
+    "max_queue_by_junction": {
+     "w": 47,
+     "e": 36
+    },
+    "link_full_s": {
+     "eastbound": 0,
+     "westbound": 0
+    },
+    "weaving_conflicts": 90,
+    "avg_wait_by_route": [
+     {
+      "class": "w_eb",
+      "label": "中正一路東行（西側進入）",
+      "n": 240,
+      "avg_wait_s": 23.279166666666665
+     },
+     {
+      "class": "e_wb",
+      "label": "中正一路西行（東側進入）",
+      "n": 233,
+      "avg_wait_s": 22.836909871244636
+     },
+     {
+      "class": "w_off_ramp_right",
+      "label": "西側下匝道右轉中正一路",
+      "n": 125,
+      "avg_wait_s": 36.632
+     },
+     {
+      "class": "w_off_ramp_straight",
+      "label": "西側下匝道直行平面道路",
+      "n": 84,
+      "avg_wait_s": 10.130952380952381
+     },
+     {
+      "class": "w_frontage_on_ramp",
+      "label": "西側平面側車道直行上國道",
+      "n": 120,
+      "avg_wait_s": 27.616666666666667
+     },
+     {
+      "class": "w_frontage_straight",
+      "label": "西側平面側車道直行平面道路",
+      "n": 35,
+      "avg_wait_s": 10.114285714285714
+     },
+     {
+      "class": "w_frontage_right",
+      "label": "西側平面側車道右轉中正一路",
+      "n": 14,
+      "avg_wait_s": 9.357142857142858
+     },
+     {
+      "class": "e_off_ramp_right",
+      "label": "東側下匝道右轉中正一路",
+      "n": 69,
+      "avg_wait_s": 12.028985507246377
+     },
+     {
+      "class": "e_off_ramp_straight",
+      "label": "東側下匝道直行平面道路",
+      "n": 37,
+      "avg_wait_s": 8.756756756756756
+     },
+     {
+      "class": "e_frontage_on_ramp",
+      "label": "東側平面側車道直行上國道",
+      "n": 58,
+      "avg_wait_s": 11.862068965517242
+     },
+     {
+      "class": "e_frontage_straight",
+      "label": "東側平面側車道直行平面道路",
+      "n": 18,
+      "avg_wait_s": 10.833333333333334
+     },
+     {
+      "class": "e_frontage_right",
+      "label": "東側平面側車道右轉中正一路",
+      "n": 1,
+      "avg_wait_s": 4.0
+     }
+    ]
+   }
+  },
+  {
+   "scenario": "peak_asymmetric",
+   "layout": "before",
+   "seed": 20261224,
+   "id": 7,
+   "fixed": {
+    "mode": "fixed",
+    "arrived": 1053,
+    "passed": 999,
+    "unfinished": 54,
+    "avg_wait_s": 23.60760760760761,
+    "p50_wait_s": 21.0,
+    "p90_wait_s": 51.0,
+    "p99_wait_s": 79.0,
+    "max_wait_s": 92,
+    "max_queue": {
+     "ns": 0,
+     "ew": 0
+    },
+    "ambulances": 4,
+    "ambulances_passed": 4,
+    "ambulance_avg_s": 12.0,
+    "ambulance_max_s": 34,
+    "avg_wait_by_turn": {
+     "left": null,
+     "straight": null,
+     "right": null
+    },
+    "max_queue_by_junction": {
+     "w": 56,
+     "e": 25
+    },
+    "link_full_s": {
+     "eastbound": 0,
+     "westbound": 0
+    },
+    "weaving_conflicts": 77,
+    "avg_wait_by_route": [
+     {
+      "class": "w_eb",
+      "label": "中正一路東行（西側進入）",
+      "n": 213,
+      "avg_wait_s": 14.666666666666666
+     },
+     {
+      "class": "e_wb",
+      "label": "中正一路西行（東側進入）",
+      "n": 221,
+      "avg_wait_s": 24.737556561085974
+     },
+     {
+      "class": "w_off_ramp_right",
+      "label": "西側下匝道右轉中正一路",
+      "n": 111,
+      "avg_wait_s": 54.234234234234236
+     },
+     {
+      "class": "w_off_ramp_straight",
+      "label": "西側下匝道直行平面道路",
+      "n": 90,
+      "avg_wait_s": 16.61111111111111
+     },
+     {
+      "class": "w_frontage_on_ramp",
+      "label": "西側平面側車道直行上國道",
+      "n": 126,
+      "avg_wait_s": 34.698412698412696
+     },
+     {
+      "class": "w_frontage_straight",
+      "label": "西側平面側車道直行平面道路",
+      "n": 32,
+      "avg_wait_s": 14.40625
+     },
+     {
+      "class": "w_frontage_right",
+      "label": "西側平面側車道右轉中正一路",
+      "n": 5,
+      "avg_wait_s": 6.8
+     },
+     {
+      "class": "e_off_ramp_right",
+      "label": "東側下匝道右轉中正一路",
+      "n": 66,
+      "avg_wait_s": 14.924242424242424
+     },
+     {
+      "class": "e_off_ramp_straight",
+      "label": "東側下匝道直行平面道路",
+      "n": 39,
+      "avg_wait_s": 11.35897435897436
+     },
+     {
+      "class": "e_frontage_on_ramp",
+      "label": "東側平面側車道直行上國道",
+      "n": 69,
+      "avg_wait_s": 13.492753623188406
+     },
+     {
+      "class": "e_frontage_straight",
+      "label": "東側平面側車道直行平面道路",
+      "n": 17,
+      "avg_wait_s": 10.941176470588236
+     },
+     {
+      "class": "e_frontage_right",
+      "label": "東側平面側車道右轉中正一路",
+      "n": 10,
+      "avg_wait_s": 6.6
+     }
+    ]
+   },
+   "smart": {
+    "mode": "smart",
+    "arrived": 1053,
+    "passed": 1017,
+    "unfinished": 36,
+    "avg_wait_s": 18.174041297935105,
+    "p50_wait_s": 17.0,
+    "p90_wait_s": 37.0,
+    "p99_wait_s": 52.0,
+    "max_wait_s": 63,
+    "max_queue": {
+     "ns": 0,
+     "ew": 0
+    },
+    "ambulances": 4,
+    "ambulances_passed": 4,
+    "ambulance_avg_s": 2.0,
+    "ambulance_max_s": 4,
+    "avg_wait_by_turn": {
+     "left": null,
+     "straight": null,
+     "right": null
+    },
+    "max_queue_by_junction": {
+     "w": 47,
+     "e": 29
+    },
+    "link_full_s": {
+     "eastbound": 0,
+     "westbound": 0
+    },
+    "weaving_conflicts": 86,
+    "avg_wait_by_route": [
+     {
+      "class": "w_eb",
+      "label": "中正一路東行（西側進入）",
+      "n": 213,
+      "avg_wait_s": 20.586854460093896
+     },
+     {
+      "class": "e_wb",
+      "label": "中正一路西行（東側進入）",
+      "n": 218,
+      "avg_wait_s": 25.137614678899084
+     },
+     {
+      "class": "w_off_ramp_right",
+      "label": "西側下匝道右轉中正一路",
+      "n": 123,
+      "avg_wait_s": 22.08130081300813
+     },
+     {
+      "class": "w_off_ramp_straight",
+      "label": "西側下匝道直行平面道路",
+      "n": 90,
+      "avg_wait_s": 8.022222222222222
+     },
+     {
+      "class": "w_frontage_on_ramp",
+      "label": "西側平面側車道直行上國道",
+      "n": 137,
+      "avg_wait_s": 22.233576642335766
+     },
+     {
+      "class": "w_frontage_straight",
+      "label": "西側平面側車道直行平面道路",
+      "n": 32,
+      "avg_wait_s": 7.65625
+     },
+     {
+      "class": "w_frontage_right",
+      "label": "西側平面側車道右轉中正一路",
+      "n": 5,
+      "avg_wait_s": 7.0
+     },
+     {
+      "class": "e_off_ramp_right",
+      "label": "東側下匝道右轉中正一路",
+      "n": 65,
+      "avg_wait_s": 9.753846153846155
+     },
+     {
+      "class": "e_off_ramp_straight",
+      "label": "東側下匝道直行平面道路",
+      "n": 39,
+      "avg_wait_s": 10.128205128205128
+     },
+     {
+      "class": "e_frontage_on_ramp",
+      "label": "東側平面側車道直行上國道",
+      "n": 68,
+      "avg_wait_s": 8.867647058823529
+     },
+     {
+      "class": "e_frontage_straight",
+      "label": "東側平面側車道直行平面道路",
+      "n": 17,
+      "avg_wait_s": 8.882352941176471
+     },
+     {
+      "class": "e_frontage_right",
+      "label": "東側平面側車道右轉中正一路",
+      "n": 10,
+      "avg_wait_s": 7.1
+     }
+    ]
+   }
+  },
+  {
+   "scenario": "peak_asymmetric",
+   "layout": "before",
+   "seed": 20261225,
+   "id": 8,
+   "fixed": {
+    "mode": "fixed",
+    "arrived": 1112,
+    "passed": 1045,
+    "unfinished": 67,
+    "avg_wait_s": 26.014354066985646,
+    "p50_wait_s": 24.0,
+    "p90_wait_s": 55.0,
+    "p99_wait_s": 97.55999999999995,
+    "max_wait_s": 121,
+    "max_queue": {
+     "ns": 0,
+     "ew": 0
+    },
+    "ambulances": 4,
+    "ambulances_passed": 4,
+    "ambulance_avg_s": 12.0,
+    "ambulance_max_s": 34,
+    "avg_wait_by_turn": {
+     "left": null,
+     "straight": null,
+     "right": null
+    },
+    "max_queue_by_junction": {
+     "w": 64,
+     "e": 31
+    },
+    "link_full_s": {
+     "eastbound": 0,
+     "westbound": 0
+    },
+    "weaving_conflicts": 80,
+    "avg_wait_by_route": [
+     {
+      "class": "w_eb",
+      "label": "中正一路東行（西側進入）",
+      "n": 238,
+      "avg_wait_s": 18.252100840336134
+     },
+     {
+      "class": "e_wb",
+      "label": "中正一路西行（東側進入）",
+      "n": 249,
+      "avg_wait_s": 29.216867469879517
+     },
+     {
+      "class": "w_off_ramp_right",
+      "label": "西側下匝道右轉中正一路",
+      "n": 113,
+      "avg_wait_s": 55.2212389380531
+     },
+     {
+      "class": "w_off_ramp_straight",
+      "label": "西側下匝道直行平面道路",
+      "n": 94,
+      "avg_wait_s": 15.75531914893617
+     },
+     {
+      "class": "w_frontage_on_ramp",
+      "label": "西側平面側車道直行上國道",
+      "n": 120,
+      "avg_wait_s": 38.90833333333333
+     },
+     {
+      "class": "w_frontage_straight",
+      "label": "西側平面側車道直行平面道路",
+      "n": 31,
+      "avg_wait_s": 10.03225806451613
+     },
+     {
+      "class": "w_frontage_right",
+      "label": "西側平面側車道右轉中正一路",
+      "n": 15,
+      "avg_wait_s": 13.8
+     },
+     {
+      "class": "e_off_ramp_right",
+      "label": "東側下匝道右轉中正一路",
+      "n": 68,
+      "avg_wait_s": 13.647058823529411
+     },
+     {
+      "class": "e_off_ramp_straight",
+      "label": "東側下匝道直行平面道路",
+      "n": 35,
+      "avg_wait_s": 11.8
+     },
+     {
+      "class": "e_frontage_on_ramp",
+      "label": "東側平面側車道直行上國道",
+      "n": 64,
+      "avg_wait_s": 17.34375
+     },
+     {
+      "class": "e_frontage_straight",
+      "label": "東側平面側車道直行平面道路",
+      "n": 15,
+      "avg_wait_s": 13.666666666666666
+     },
+     {
+      "class": "e_frontage_right",
+      "label": "東側平面側車道右轉中正一路",
+      "n": 3,
+      "avg_wait_s": 0.6666666666666666
+     }
+    ]
+   },
+   "smart": {
+    "mode": "smart",
+    "arrived": 1112,
+    "passed": 1047,
+    "unfinished": 65,
+    "avg_wait_s": 23.33810888252149,
+    "p50_wait_s": 19.0,
+    "p90_wait_s": 51.0,
+    "p99_wait_s": 77.53999999999996,
+    "max_wait_s": 96,
+    "max_queue": {
+     "ns": 0,
+     "ew": 0
+    },
+    "ambulances": 4,
+    "ambulances_passed": 4,
+    "ambulance_avg_s": 3.5,
+    "ambulance_max_s": 4,
+    "avg_wait_by_turn": {
+     "left": null,
+     "straight": null,
+     "right": null
+    },
+    "max_queue_by_junction": {
+     "w": 65,
+     "e": 41
+    },
+    "link_full_s": {
+     "eastbound": 2,
+     "westbound": 23
+    },
+    "weaving_conflicts": 87,
+    "avg_wait_by_route": [
+     {
+      "class": "w_eb",
+      "label": "中正一路東行（西側進入）",
+      "n": 237,
+      "avg_wait_s": 22.18143459915612
+     },
+     {
+      "class": "e_wb",
+      "label": "中正一路西行（東側進入）",
+      "n": 251,
+      "avg_wait_s": 25.621513944223107
+     },
+     {
+      "class": "w_off_ramp_right",
+      "label": "西側下匝道右轉中正一路",
+      "n": 118,
+      "avg_wait_s": 42.55084745762712
+     },
+     {
+      "class": "w_off_ramp_straight",
+      "label": "西側下匝道直行平面道路",
+      "n": 89,
+      "avg_wait_s": 14.0
+     },
+     {
+      "class": "w_frontage_on_ramp",
+      "label": "西側平面側車道直行上國道",
+      "n": 124,
+      "avg_wait_s": 33.12903225806452
+     },
+     {
+      "class": "w_frontage_straight",
+      "label": "西側平面側車道直行平面道路",
+      "n": 31,
+      "avg_wait_s": 7.354838709677419
+     },
+     {
+      "class": "w_frontage_right",
+      "label": "西側平面側車道右轉中正一路",
+      "n": 15,
+      "avg_wait_s": 9.4
+     },
+     {
+      "class": "e_off_ramp_right",
+      "label": "東側下匝道右轉中正一路",
+      "n": 69,
+      "avg_wait_s": 12.014492753623188
+     },
+     {
+      "class": "e_off_ramp_straight",
+      "label": "東側下匝道直行平面道路",
+      "n": 32,
+      "avg_wait_s": 7.46875
+     },
+     {
+      "class": "e_frontage_on_ramp",
+      "label": "東側平面側車道直行上國道",
+      "n": 64,
+      "avg_wait_s": 12.53125
+     },
+     {
+      "class": "e_frontage_straight",
+      "label": "東側平面側車道直行平面道路",
+      "n": 15,
+      "avg_wait_s": 7.533333333333333
+     },
+     {
+      "class": "e_frontage_right",
+      "label": "東側平面側車道右轉中正一路",
+      "n": 2,
+      "avg_wait_s": 10.0
+     }
+    ]
+   }
+  },
+  {
+   "scenario": "peak_asymmetric",
+   "layout": "before",
+   "seed": 20261226,
+   "id": 9,
+   "fixed": {
+    "mode": "fixed",
+    "arrived": 1017,
+    "passed": 961,
+    "unfinished": 56,
+    "avg_wait_s": 22.788761706555672,
+    "p50_wait_s": 21.0,
+    "p90_wait_s": 44.0,
+    "p99_wait_s": 101.0,
+    "max_wait_s": 120,
+    "max_queue": {
+     "ns": 0,
+     "ew": 0
+    },
+    "ambulances": 4,
+    "ambulances_passed": 4,
+    "ambulance_avg_s": 12.0,
+    "ambulance_max_s": 34,
+    "avg_wait_by_turn": {
+     "left": null,
+     "straight": null,
+     "right": null
+    },
+    "max_queue_by_junction": {
+     "w": 60,
+     "e": 25
+    },
+    "link_full_s": {
+     "eastbound": 0,
+     "westbound": 0
+    },
+    "weaving_conflicts": 83,
+    "avg_wait_by_route": [
+     {
+      "class": "w_eb",
+      "label": "中正一路東行（西側進入）",
+      "n": 196,
+      "avg_wait_s": 14.127551020408163
+     },
+     {
+      "class": "e_wb",
+      "label": "中正一路西行（東側進入）",
+      "n": 223,
+      "avg_wait_s": 25.183856502242154
+     },
+     {
+      "class": "w_off_ramp_right",
+      "label": "西側下匝道右轉中正一路",
+      "n": 126,
+      "avg_wait_s": 33.642857142857146
+     },
+     {
+      "class": "w_off_ramp_straight",
+      "label": "西側下匝道直行平面道路",
+      "n": 66,
+      "avg_wait_s": 13.030303030303031
+     },
+     {
+      "class": "w_frontage_on_ramp",
+      "label": "西側平面側車道直行上國道",
+      "n": 116,
+      "avg_wait_s": 46.89655172413793
+     },
+     {
+      "class": "w_frontage_straight",
+      "label": "西側平面側車道直行平面道路",
+      "n": 35,
+      "avg_wait_s": 9.057142857142857
+     },
+     {
+      "class": "w_frontage_right",
+      "label": "西側平面側車道右轉中正一路",
+      "n": 7,
+      "avg_wait_s": 13.714285714285714
+     },
+     {
+      "class": "e_off_ramp_right",
+      "label": "東側下匝道右轉中正一路",
+      "n": 63,
+      "avg_wait_s": 12.984126984126984
+     },
+     {
+      "class": "e_off_ramp_straight",
+      "label": "東側下匝道直行平面道路",
+      "n": 41,
+      "avg_wait_s": 8.951219512195122
+     },
+     {
+      "class": "e_frontage_on_ramp",
+      "label": "東側平面側車道直行上國道",
+      "n": 68,
+      "avg_wait_s": 16.808823529411764
+     },
+     {
+      "class": "e_frontage_straight",
+      "label": "東側平面側車道直行平面道路",
+      "n": 17,
+      "avg_wait_s": 11.411764705882353
+     },
+     {
+      "class": "e_frontage_right",
+      "label": "東側平面側車道右轉中正一路",
+      "n": 3,
+      "avg_wait_s": 13.666666666666666
+     }
+    ]
+   },
+   "smart": {
+    "mode": "smart",
+    "arrived": 1017,
+    "passed": 962,
+    "unfinished": 55,
+    "avg_wait_s": 20.42099792099792,
+    "p50_wait_s": 18.5,
+    "p90_wait_s": 42.0,
+    "p99_wait_s": 64.77999999999997,
+    "max_wait_s": 75,
+    "max_queue": {
+     "ns": 0,
+     "ew": 0
+    },
+    "ambulances": 4,
+    "ambulances_passed": 4,
+    "ambulance_avg_s": 2.5,
+    "ambulance_max_s": 4,
+    "avg_wait_by_turn": {
+     "left": null,
+     "straight": null,
+     "right": null
+    },
+    "max_queue_by_junction": {
+     "w": 48,
+     "e": 21
+    },
+    "link_full_s": {
+     "eastbound": 0,
+     "westbound": 0
+    },
+    "weaving_conflicts": 91,
+    "avg_wait_by_route": [
+     {
+      "class": "w_eb",
+      "label": "中正一路東行（西側進入）",
+      "n": 189,
+      "avg_wait_s": 20.0
+     },
+     {
+      "class": "e_wb",
+      "label": "中正一路西行（東側進入）",
+      "n": 225,
+      "avg_wait_s": 24.302222222222223
+     },
+     {
+      "class": "w_off_ramp_right",
+      "label": "西側下匝道右轉中正一路",
+      "n": 129,
+      "avg_wait_s": 25.24031007751938
+     },
+     {
+      "class": "w_off_ramp_straight",
+      "label": "西側下匝道直行平面道路",
+      "n": 63,
+      "avg_wait_s": 10.206349206349206
+     },
+     {
+      "class": "w_frontage_on_ramp",
+      "label": "西側平面側車道直行上國道",
+      "n": 122,
+      "avg_wait_s": 33.85245901639344
+     },
+     {
+      "class": "w_frontage_straight",
+      "label": "西側平面側車道直行平面道路",
+      "n": 35,
+      "avg_wait_s": 10.17142857142857
+     },
+     {
+      "class": "w_frontage_right",
+      "label": "西側平面側車道右轉中正一路",
+      "n": 6,
+      "avg_wait_s": 3.5
+     },
+     {
+      "class": "e_off_ramp_right",
+      "label": "東側下匝道右轉中正一路",
+      "n": 65,
+      "avg_wait_s": 10.092307692307692
+     },
+     {
+      "class": "e_off_ramp_straight",
+      "label": "東側下匝道直行平面道路",
+      "n": 41,
+      "avg_wait_s": 9.0
+     },
+     {
+      "class": "e_frontage_on_ramp",
+      "label": "東側平面側車道直行上國道",
+      "n": 67,
+      "avg_wait_s": 12.343283582089553
+     },
+     {
+      "class": "e_frontage_straight",
+      "label": "東側平面側車道直行平面道路",
+      "n": 17,
+      "avg_wait_s": 7.882352941176471
+     },
+     {
+      "class": "e_frontage_right",
+      "label": "東側平面側車道右轉中正一路",
+      "n": 3,
+      "avg_wait_s": 1.6666666666666667
+     }
+    ]
+   }
+  },
+  {
+   "scenario": "peak_asymmetric",
+   "layout": "after",
+   "seed": 20261222,
+   "id": 10,
+   "fixed": {
+    "mode": "fixed",
+    "arrived": 1104,
+    "passed": 1015,
+    "unfinished": 89,
+    "avg_wait_s": 40.66206896551724,
+    "p50_wait_s": 40.0,
+    "p90_wait_s": 73.0,
+    "p99_wait_s": 119.0,
+    "max_wait_s": 147,
+    "max_queue": {
+     "ns": 0,
+     "ew": 0
+    },
+    "ambulances": 4,
+    "ambulances_passed": 4,
+    "ambulance_avg_s": 41.0,
+    "ambulance_max_s": 68,
+    "avg_wait_by_turn": {
+     "left": null,
+     "straight": null,
+     "right": null
+    },
+    "max_queue_by_junction": {
+     "w": 78,
+     "e": 52
+    },
+    "link_full_s": {
+     "eastbound": 0,
+     "westbound": 68
+    },
+    "weaving_conflicts": 0,
+    "avg_wait_by_route": [
+     {
+      "class": "w_eb",
+      "label": "中正一路東行（西側進入）",
+      "n": 209,
+      "avg_wait_s": 37.45933014354067
+     },
+     {
+      "class": "e_wb",
+      "label": "中正一路西行（東側進入）",
+      "n": 199,
+      "avg_wait_s": 64.21105527638191
+     },
+     {
+      "class": "w_off_ramp_right",
+      "label": "西側下匝道右轉中正一路",
+      "n": 104,
+      "avg_wait_s": 37.69230769230769
+     },
+     {
+      "class": "w_off_ramp_straight",
+      "label": "西側下匝道直行平面道路",
+      "n": 89,
+      "avg_wait_s": 40.42696629213483
+     },
+     {
+      "class": "w_frontage_on_ramp",
+      "label": "西側平面側車道直行上國道",
+      "n": 155,
+      "avg_wait_s": 32.84516129032258
+     },
+     {
+      "class": "w_frontage_straight",
+      "label": "西側平面側車道直行平面道路",
+      "n": 39,
+      "avg_wait_s": 24.923076923076923
+     },
+     {
+      "class": "w_frontage_right",
+      "label": "西側平面側車道右轉中正一路",
+      "n": 12,
+      "avg_wait_s": 26.5
+     },
+     {
+      "class": "e_off_ramp_right",
+      "label": "東側下匝道右轉中正一路",
+      "n": 62,
+      "avg_wait_s": 35.32258064516129
+     },
+     {
+      "class": "e_off_ramp_straight",
+      "label": "東側下匝道直行平面道路",
+      "n": 51,
+      "avg_wait_s": 35.745098039215684
+     },
+     {
+      "class": "e_frontage_on_ramp",
+      "label": "東側平面側車道直行上國道",
+      "n": 72,
+      "avg_wait_s": 28.63888888888889
+     },
+     {
+      "class": "e_frontage_straight",
+      "label": "東側平面側車道直行平面道路",
+      "n": 18,
+      "avg_wait_s": 33.72222222222222
+     },
+     {
+      "class": "e_frontage_right",
+      "label": "東側平面側車道右轉中正一路",
+      "n": 5,
+      "avg_wait_s": 16.8
+     }
+    ]
+   },
+   "smart": {
+    "mode": "smart",
+    "arrived": 1104,
+    "passed": 1044,
+    "unfinished": 60,
+    "avg_wait_s": 29.367816091954023,
+    "p50_wait_s": 28.0,
+    "p90_wait_s": 57.0,
+    "p99_wait_s": 77.0,
+    "max_wait_s": 90,
+    "max_queue": {
+     "ns": 0,
+     "ew": 0
+    },
+    "ambulances": 4,
+    "ambulances_passed": 4,
+    "ambulance_avg_s": 4.0,
+    "ambulance_max_s": 4,
+    "avg_wait_by_turn": {
+     "left": null,
+     "straight": null,
+     "right": null
+    },
+    "max_queue_by_junction": {
+     "w": 67,
+     "e": 38
+    },
+    "link_full_s": {
+     "eastbound": 10,
+     "westbound": 0
+    },
+    "weaving_conflicts": 0,
+    "avg_wait_by_route": [
+     {
+      "class": "w_eb",
+      "label": "中正一路東行（西側進入）",
+      "n": 222,
+      "avg_wait_s": 33.6981981981982
+     },
+     {
+      "class": "e_wb",
+      "label": "中正一路西行（東側進入）",
+      "n": 223,
+      "avg_wait_s": 36.10313901345292
+     },
+     {
+      "class": "w_off_ramp_right",
+      "label": "西側下匝道右轉中正一路",
+      "n": 106,
+      "avg_wait_s": 30.99056603773585
+     },
+     {
+      "class": "w_off_ramp_straight",
+      "label": "西側下匝道直行平面道路",
+      "n": 95,
+      "avg_wait_s": 32.915789473684214
+     },
+     {
+      "class": "w_frontage_on_ramp",
+      "label": "西側平面側車道直行上國道",
+      "n": 148,
+      "avg_wait_s": 27.02027027027027
+     },
+     {
+      "class": "w_frontage_straight",
+      "label": "西側平面側車道直行平面道路",
+      "n": 34,
+      "avg_wait_s": 19.764705882352942
+     },
+     {
+      "class": "w_frontage_right",
+      "label": "西側平面側車道右轉中正一路",
+      "n": 11,
+      "avg_wait_s": 13.181818181818182
+     },
+     {
+      "class": "e_off_ramp_right",
+      "label": "東側下匝道右轉中正一路",
+      "n": 60,
+      "avg_wait_s": 15.716666666666667
+     },
+     {
+      "class": "e_off_ramp_straight",
+      "label": "東側下匝道直行平面道路",
+      "n": 48,
+      "avg_wait_s": 18.0625
+     },
+     {
+      "class": "e_frontage_on_ramp",
+      "label": "東側平面側車道直行上國道",
+      "n": 73,
+      "avg_wait_s": 21.273972602739725
+     },
+     {
+      "class": "e_frontage_straight",
+      "label": "東側平面側車道直行平面道路",
+      "n": 19,
+      "avg_wait_s": 22.526315789473685
+     },
+     {
+      "class": "e_frontage_right",
+      "label": "東側平面側車道右轉中正一路",
+      "n": 5,
+      "avg_wait_s": 21.8
+     }
+    ]
+   }
+  },
+  {
+   "scenario": "peak_asymmetric",
+   "layout": "after",
+   "seed": 20261223,
+   "id": 11,
+   "fixed": {
+    "mode": "fixed",
+    "arrived": 1086,
+    "passed": 1003,
+    "unfinished": 83,
+    "avg_wait_s": 42.42671984047856,
+    "p50_wait_s": 44.0,
+    "p90_wait_s": 74.0,
+    "p99_wait_s": 115.94000000000005,
+    "max_wait_s": 134,
+    "max_queue": {
+     "ns": 0,
+     "ew": 0
+    },
+    "ambulances": 4,
+    "ambulances_passed": 4,
+    "ambulance_avg_s": 41.0,
+    "ambulance_max_s": 68,
+    "avg_wait_by_turn": {
+     "left": null,
+     "straight": null,
+     "right": null
+    },
+    "max_queue_by_junction": {
+     "w": 74,
+     "e": 52
+    },
+    "link_full_s": {
+     "eastbound": 0,
+     "westbound": 0
+    },
+    "weaving_conflicts": 0,
+    "avg_wait_by_route": [
+     {
+      "class": "w_eb",
+      "label": "中正一路東行（西側進入）",
+      "n": 223,
+      "avg_wait_s": 44.7085201793722
+     },
+     {
+      "class": "e_wb",
+      "label": "中正一路西行（東側進入）",
+      "n": 200,
+      "avg_wait_s": 69.82
+     },
+     {
+      "class": "w_off_ramp_right",
+      "label": "西側下匝道右轉中正一路",
+      "n": 134,
+      "avg_wait_s": 34.985074626865675
+     },
+     {
+      "class": "w_off_ramp_straight",
+      "label": "西側下匝道直行平面道路",
+      "n": 84,
+      "avg_wait_s": 32.98809523809524
+     },
+     {
+      "class": "w_frontage_on_ramp",
+      "label": "西側平面側車道直行上國道",
+      "n": 129,
+      "avg_wait_s": 32.82945736434109
+     },
+     {
+      "class": "w_frontage_straight",
+      "label": "西側平面側車道直行平面道路",
+      "n": 35,
+      "avg_wait_s": 25.0
+     },
+     {
+      "class": "w_frontage_right",
+      "label": "西側平面側車道右轉中正一路",
+      "n": 14,
+      "avg_wait_s": 29.5
+     },
+     {
+      "class": "e_off_ramp_right",
+      "label": "東側下匝道右轉中正一路",
+      "n": 69,
+      "avg_wait_s": 32.927536231884055
+     },
+     {
+      "class": "e_off_ramp_straight",
+      "label": "東側下匝道直行平面道路",
+      "n": 38,
+      "avg_wait_s": 33.55263157894737
+     },
+     {
+      "class": "e_frontage_on_ramp",
+      "label": "東側平面側車道直行上國道",
+      "n": 58,
+      "avg_wait_s": 28.655172413793103
+     },
+     {
+      "class": "e_frontage_straight",
+      "label": "東側平面側車道直行平面道路",
+      "n": 18,
+      "avg_wait_s": 23.833333333333332
+     },
+     {
+      "class": "e_frontage_right",
+      "label": "東側平面側車道右轉中正一路",
+      "n": 1,
+      "avg_wait_s": 0.0
+     }
+    ]
+   },
+   "smart": {
+    "mode": "smart",
+    "arrived": 1086,
+    "passed": 1016,
+    "unfinished": 70,
+    "avg_wait_s": 31.669291338582678,
+    "p50_wait_s": 32.0,
+    "p90_wait_s": 58.0,
+    "p99_wait_s": 80.0,
+    "max_wait_s": 93,
+    "max_queue": {
+     "ns": 0,
+     "ew": 0
+    },
+    "ambulances": 4,
+    "ambulances_passed": 4,
+    "ambulance_avg_s": 3.75,
+    "ambulance_max_s": 4,
+    "avg_wait_by_turn": {
+     "left": null,
+     "straight": null,
+     "right": null
+    },
+    "max_queue_by_junction": {
+     "w": 71,
+     "e": 47
+    },
+    "link_full_s": {
+     "eastbound": 8,
+     "westbound": 23
+    },
+    "weaving_conflicts": 0,
+    "avg_wait_by_route": [
+     {
+      "class": "w_eb",
+      "label": "中正一路東行（西側進入）",
+      "n": 226,
+      "avg_wait_s": 38.47787610619469
+     },
+     {
+      "class": "e_wb",
+      "label": "中正一路西行（東側進入）",
+      "n": 214,
+      "avg_wait_s": 40.2803738317757
+     },
+     {
+      "class": "w_off_ramp_right",
+      "label": "西側下匝道右轉中正一路",
+      "n": 134,
+      "avg_wait_s": 28.365671641791046
+     },
+     {
+      "class": "w_off_ramp_straight",
+      "label": "西側下匝道直行平面道路",
+      "n": 83,
+      "avg_wait_s": 30.42168674698795
+     },
+     {
+      "class": "w_frontage_on_ramp",
+      "label": "西側平面側車道直行上國道",
+      "n": 128,
+      "avg_wait_s": 29.6015625
+     },
+     {
+      "class": "w_frontage_straight",
+      "label": "西側平面側車道直行平面道路",
+      "n": 35,
+      "avg_wait_s": 22.6
+     },
+     {
+      "class": "w_frontage_right",
+      "label": "西側平面側車道右轉中正一路",
+      "n": 14,
+      "avg_wait_s": 32.57142857142857
+     },
+     {
+      "class": "e_off_ramp_right",
+      "label": "東側下匝道右轉中正一路",
+      "n": 69,
+      "avg_wait_s": 20.391304347826086
+     },
+     {
+      "class": "e_off_ramp_straight",
+      "label": "東側下匝道直行平面道路",
+      "n": 37,
+      "avg_wait_s": 18.2972972972973
+     },
+     {
+      "class": "e_frontage_on_ramp",
+      "label": "東側平面側車道直行上國道",
+      "n": 57,
+      "avg_wait_s": 19.63157894736842
+     },
+     {
+      "class": "e_frontage_straight",
+      "label": "東側平面側車道直行平面道路",
+      "n": 18,
+      "avg_wait_s": 16.055555555555557
+     },
+     {
+      "class": "e_frontage_right",
+      "label": "東側平面側車道右轉中正一路",
+      "n": 1,
+      "avg_wait_s": 6.0
+     }
+    ]
+   }
+  },
+  {
+   "scenario": "peak_asymmetric",
+   "layout": "after",
+   "seed": 20261224,
+   "id": 12,
+   "fixed": {
+    "mode": "fixed",
+    "arrived": 1053,
+    "passed": 977,
+    "unfinished": 76,
+    "avg_wait_s": 38.425793244626405,
+    "p50_wait_s": 36.0,
+    "p90_wait_s": 72.0,
+    "p99_wait_s": 113.24000000000001,
+    "max_wait_s": 125,
+    "max_queue": {
+     "ns": 0,
+     "ew": 0
+    },
+    "ambulances": 4,
+    "ambulances_passed": 4,
+    "ambulance_avg_s": 41.0,
+    "ambulance_max_s": 68,
+    "avg_wait_by_turn": {
+     "left": null,
+     "straight": null,
+     "right": null
+    },
+    "max_queue_by_junction": {
+     "w": 80,
+     "e": 51
+    },
+    "link_full_s": {
+     "eastbound": 0,
+     "westbound": 0
+    },
+    "weaving_conflicts": 0,
+    "avg_wait_by_route": [
+     {
+      "class": "w_eb",
+      "label": "中正一路東行（西側進入）",
+      "n": 197,
+      "avg_wait_s": 39.213197969543145
+     },
+     {
+      "class": "e_wb",
+      "label": "中正一路西行（東側進入）",
+      "n": 195,
+      "avg_wait_s": 63.48205128205128
+     },
+     {
+      "class": "w_off_ramp_right",
+      "label": "西側下匝道右轉中正一路",
+      "n": 123,
+      "avg_wait_s": 37.16260162601626
+     },
+     {
+      "class": "w_off_ramp_straight",
+      "label": "西側下匝道直行平面道路",
+      "n": 90,
+      "avg_wait_s": 36.266666666666666
+     },
+     {
+      "class": "w_frontage_on_ramp",
+      "label": "西側平面側車道直行上國道",
+      "n": 139,
+      "avg_wait_s": 24.56115107913669
+     },
+     {
+      "class": "w_frontage_straight",
+      "label": "西側平面側車道直行平面道路",
+      "n": 31,
+      "avg_wait_s": 27.967741935483872
+     },
+     {
+      "class": "w_frontage_right",
+      "label": "西側平面側車道右轉中正一路",
+      "n": 5,
+      "avg_wait_s": 24.2
+     },
+     {
+      "class": "e_off_ramp_right",
+      "label": "東側下匝道右轉中正一路",
+      "n": 66,
+      "avg_wait_s": 24.28787878787879
+     },
+     {
+      "class": "e_off_ramp_straight",
+      "label": "東側下匝道直行平面道路",
+      "n": 39,
+      "avg_wait_s": 32.23076923076923
+     },
+     {
+      "class": "e_frontage_on_ramp",
+      "label": "東側平面側車道直行上國道",
+      "n": 67,
+      "avg_wait_s": 25.53731343283582
+     },
+     {
+      "class": "e_frontage_straight",
+      "label": "東側平面側車道直行平面道路",
+      "n": 16,
+      "avg_wait_s": 27.8125
+     },
+     {
+      "class": "e_frontage_right",
+      "label": "東側平面側車道右轉中正一路",
+      "n": 9,
+      "avg_wait_s": 20.555555555555557
+     }
+    ]
+   },
+   "smart": {
+    "mode": "smart",
+    "arrived": 1053,
+    "passed": 997,
+    "unfinished": 56,
+    "avg_wait_s": 32.780341023069205,
+    "p50_wait_s": 30.0,
+    "p90_wait_s": 68.0,
+    "p99_wait_s": 84.0,
+    "max_wait_s": 103,
+    "max_queue": {
+     "ns": 0,
+     "ew": 0
+    },
+    "ambulances": 4,
+    "ambulances_passed": 4,
+    "ambulance_avg_s": 3.0,
+    "ambulance_max_s": 4,
+    "avg_wait_by_turn": {
+     "left": null,
+     "straight": null,
+     "right": null
+    },
+    "max_queue_by_junction": {
+     "w": 73,
+     "e": 46
+    },
+    "link_full_s": {
+     "eastbound": 0,
+     "westbound": 16
+    },
+    "weaving_conflicts": 0,
+    "avg_wait_by_route": [
+     {
+      "class": "w_eb",
+      "label": "中正一路東行（西側進入）",
+      "n": 213,
+      "avg_wait_s": 31.87323943661972
+     },
+     {
+      "class": "e_wb",
+      "label": "中正一路西行（東側進入）",
+      "n": 214,
+      "avg_wait_s": 44.37850467289719
+     },
+     {
+      "class": "w_off_ramp_right",
+      "label": "西側下匝道右轉中正一路",
+      "n": 123,
+      "avg_wait_s": 40.22764227642276
+     },
+     {
+      "class": "w_off_ramp_straight",
+      "label": "西側下匝道直行平面道路",
+      "n": 90,
+      "avg_wait_s": 36.84444444444444
+     },
+     {
+      "class": "w_frontage_on_ramp",
+      "label": "西側平面側車道直行上國道",
+      "n": 133,
+      "avg_wait_s": 30.24812030075188
+     },
+     {
+      "class": "w_frontage_straight",
+      "label": "西側平面側車道直行平面道路",
+      "n": 27,
+      "avg_wait_s": 31.444444444444443
+     },
+     {
+      "class": "w_frontage_right",
+      "label": "西側平面側車道右轉中正一路",
+      "n": 5,
+      "avg_wait_s": 25.6
+     },
+     {
+      "class": "e_off_ramp_right",
+      "label": "東側下匝道右轉中正一路",
+      "n": 63,
+      "avg_wait_s": 16.174603174603174
+     },
+     {
+      "class": "e_off_ramp_straight",
+      "label": "東側下匝道直行平面道路",
+      "n": 36,
+      "avg_wait_s": 15.944444444444445
+     },
+     {
+      "class": "e_frontage_on_ramp",
+      "label": "東側平面側車道直行上國道",
+      "n": 67,
+      "avg_wait_s": 15.64179104477612
+     },
+     {
+      "class": "e_frontage_straight",
+      "label": "東側平面側車道直行平面道路",
+      "n": 16,
+      "avg_wait_s": 22.1875
+     },
+     {
+      "class": "e_frontage_right",
+      "label": "東側平面側車道右轉中正一路",
+      "n": 10,
+      "avg_wait_s": 13.6
+     }
+    ]
+   }
+  },
+  {
+   "scenario": "peak_asymmetric",
+   "layout": "after",
+   "seed": 20261225,
+   "id": 13,
+   "fixed": {
+    "mode": "fixed",
+    "arrived": 1112,
+    "passed": 1003,
+    "unfinished": 109,
+    "avg_wait_s": 46.29212362911266,
+    "p50_wait_s": 44.0,
+    "p90_wait_s": 86.80000000000007,
+    "p99_wait_s": 136.98000000000002,
+    "max_wait_s": 148,
+    "max_queue": {
+     "ns": 0,
+     "ew": 0
+    },
+    "ambulances": 4,
+    "ambulances_passed": 4,
+    "ambulance_avg_s": 41.0,
+    "ambulance_max_s": 68,
+    "avg_wait_by_turn": {
+     "left": null,
+     "straight": null,
+     "right": null
+    },
+    "max_queue_by_junction": {
+     "w": 95,
+     "e": 61
+    },
+    "link_full_s": {
+     "eastbound": 11,
+     "westbound": 201
+    },
+    "weaving_conflicts": 0,
+    "avg_wait_by_route": [
+     {
+      "class": "w_eb",
+      "label": "中正一路東行（西側進入）",
+      "n": 215,
+      "avg_wait_s": 50.12093023255814
+     },
+     {
+      "class": "e_wb",
+      "label": "中正一路西行（東側進入）",
+      "n": 204,
+      "avg_wait_s": 79.02941176470588
+     },
+     {
+      "class": "w_off_ramp_right",
+      "label": "西側下匝道右轉中正一路",
+      "n": 129,
+      "avg_wait_s": 41.7906976744186
+     },
+     {
+      "class": "w_off_ramp_straight",
+      "label": "西側下匝道直行平面道路",
+      "n": 92,
+      "avg_wait_s": 33.97826086956522
+     },
+     {
+      "class": "w_frontage_on_ramp",
+      "label": "西側平面側車道直行上國道",
+      "n": 133,
+      "avg_wait_s": 33.421052631578945
+     },
+     {
+      "class": "w_frontage_straight",
+      "label": "西側平面側車道直行平面道路",
+      "n": 30,
+      "avg_wait_s": 31.1
+     },
+     {
+      "class": "w_frontage_right",
+      "label": "西側平面側車道右轉中正一路",
+      "n": 15,
+      "avg_wait_s": 31.333333333333332
+     },
+     {
+      "class": "e_off_ramp_right",
+      "label": "東側下匝道右轉中正一路",
+      "n": 70,
+      "avg_wait_s": 26.7
+     },
+     {
+      "class": "e_off_ramp_straight",
+      "label": "東側下匝道直行平面道路",
+      "n": 35,
+      "avg_wait_s": 24.6
+     },
+     {
+      "class": "e_frontage_on_ramp",
+      "label": "東側平面側車道直行上國道",
+      "n": 63,
+      "avg_wait_s": 31.634920634920636
+     },
+     {
+      "class": "e_frontage_straight",
+      "label": "東側平面側車道直行平面道路",
+      "n": 15,
+      "avg_wait_s": 26.666666666666668
+     },
+     {
+      "class": "e_frontage_right",
+      "label": "東側平面側車道右轉中正一路",
+      "n": 2,
+      "avg_wait_s": 22.5
+     }
+    ]
+   },
+   "smart": {
+    "mode": "smart",
+    "arrived": 1112,
+    "passed": 1028,
+    "unfinished": 84,
+    "avg_wait_s": 36.476653696498055,
+    "p50_wait_s": 34.0,
+    "p90_wait_s": 70.0,
+    "p99_wait_s": 102.0,
+    "max_wait_s": 119,
+    "max_queue": {
+     "ns": 0,
+     "ew": 0
+    },
+    "ambulances": 4,
+    "ambulances_passed": 4,
+    "ambulance_avg_s": 2.0,
+    "ambulance_max_s": 4,
+    "avg_wait_by_turn": {
+     "left": null,
+     "straight": null,
+     "right": null
+    },
+    "max_queue_by_junction": {
+     "w": 77,
+     "e": 64
+    },
+    "link_full_s": {
+     "eastbound": 27,
+     "westbound": 40
+    },
+    "weaving_conflicts": 0,
+    "avg_wait_by_route": [
+     {
+      "class": "w_eb",
+      "label": "中正一路東行（西側進入）",
+      "n": 230,
+      "avg_wait_s": 41.9
+     },
+     {
+      "class": "e_wb",
+      "label": "中正一路西行（東側進入）",
+      "n": 249,
+      "avg_wait_s": 43.373493975903614
+     },
+     {
+      "class": "w_off_ramp_right",
+      "label": "西側下匝道右轉中正一路",
+      "n": 114,
+      "avg_wait_s": 41.51754385964912
+     },
+     {
+      "class": "w_off_ramp_straight",
+      "label": "西側下匝道直行平面道路",
+      "n": 81,
+      "avg_wait_s": 36.46913580246913
+     },
+     {
+      "class": "w_frontage_on_ramp",
+      "label": "西側平面側車道直行上國道",
+      "n": 134,
+      "avg_wait_s": 31.82089552238806
+     },
+     {
+      "class": "w_frontage_straight",
+      "label": "西側平面側車道直行平面道路",
+      "n": 31,
+      "avg_wait_s": 25.0
+     },
+     {
+      "class": "w_frontage_right",
+      "label": "西側平面側車道右轉中正一路",
+      "n": 15,
+      "avg_wait_s": 30.533333333333335
+     },
+     {
+      "class": "e_off_ramp_right",
+      "label": "東側下匝道右轉中正一路",
+      "n": 62,
+      "avg_wait_s": 18.79032258064516
+     },
+     {
+      "class": "e_off_ramp_straight",
+      "label": "東側下匝道直行平面道路",
+      "n": 31,
+      "avg_wait_s": 21.35483870967742
+     },
+     {
+      "class": "e_frontage_on_ramp",
+      "label": "東側平面側車道直行上國道",
+      "n": 64,
+      "avg_wait_s": 25.859375
+     },
+     {
+      "class": "e_frontage_straight",
+      "label": "東側平面側車道直行平面道路",
+      "n": 15,
+      "avg_wait_s": 25.333333333333332
+     },
+     {
+      "class": "e_frontage_right",
+      "label": "東側平面側車道右轉中正一路",
+      "n": 2,
+      "avg_wait_s": 7.5
+     }
+    ]
+   }
+  },
+  {
+   "scenario": "peak_asymmetric",
+   "layout": "after",
+   "seed": 20261226,
+   "id": 14,
+   "fixed": {
+    "mode": "fixed",
+    "arrived": 1017,
+    "passed": 935,
+    "unfinished": 82,
+    "avg_wait_s": 39.53582887700535,
+    "p50_wait_s": 40.0,
+    "p90_wait_s": 72.0,
+    "p99_wait_s": 105.0,
+    "max_wait_s": 116,
+    "max_queue": {
+     "ns": 0,
+     "ew": 0
+    },
+    "ambulances": 4,
+    "ambulances_passed": 4,
+    "ambulance_avg_s": 41.0,
+    "ambulance_max_s": 68,
+    "avg_wait_by_turn": {
+     "left": null,
+     "straight": null,
+     "right": null
+    },
+    "max_queue_by_junction": {
+     "w": 70,
+     "e": 45
+    },
+    "link_full_s": {
+     "eastbound": 0,
+     "westbound": 0
+    },
+    "weaving_conflicts": 0,
+    "avg_wait_by_route": [
+     {
+      "class": "w_eb",
+      "label": "中正一路東行（西側進入）",
+      "n": 185,
+      "avg_wait_s": 35.27567567567568
+     },
+     {
+      "class": "e_wb",
+      "label": "中正一路西行（東側進入）",
+      "n": 191,
+      "avg_wait_s": 63.146596858638745
+     },
+     {
+      "class": "w_off_ramp_right",
+      "label": "西側下匝道右轉中正一路",
+      "n": 136,
+      "avg_wait_s": 37.419117647058826
+     },
+     {
+      "class": "w_off_ramp_straight",
+      "label": "西側下匝道直行平面道路",
+      "n": 62,
+      "avg_wait_s": 35.87096774193548
+     },
+     {
+      "class": "w_frontage_on_ramp",
+      "label": "西側平面側車道直行上國道",
+      "n": 131,
+      "avg_wait_s": 35.16030534351145
+     },
+     {
+      "class": "w_frontage_straight",
+      "label": "西側平面側車道直行平面道路",
+      "n": 34,
+      "avg_wait_s": 33.8235294117647
+     },
+     {
+      "class": "w_frontage_right",
+      "label": "西側平面側車道右轉中正一路",
+      "n": 6,
+      "avg_wait_s": 31.666666666666668
+     },
+     {
+      "class": "e_off_ramp_right",
+      "label": "東側下匝道右轉中正一路",
+      "n": 65,
+      "avg_wait_s": 28.523076923076925
+     },
+     {
+      "class": "e_off_ramp_straight",
+      "label": "東側下匝道直行平面道路",
+      "n": 41,
+      "avg_wait_s": 30.4390243902439
+     },
+     {
+      "class": "e_frontage_on_ramp",
+      "label": "東側平面側車道直行上國道",
+      "n": 65,
+      "avg_wait_s": 25.50769230769231
+     },
+     {
+      "class": "e_frontage_straight",
+      "label": "東側平面側車道直行平面道路",
+      "n": 16,
+      "avg_wait_s": 17.9375
+     },
+     {
+      "class": "e_frontage_right",
+      "label": "東側平面側車道右轉中正一路",
+      "n": 3,
+      "avg_wait_s": 24.333333333333332
+     }
+    ]
+   },
+   "smart": {
+    "mode": "smart",
+    "arrived": 1017,
+    "passed": 951,
+    "unfinished": 66,
+    "avg_wait_s": 30.48159831756046,
+    "p50_wait_s": 28.0,
+    "p90_wait_s": 59.0,
+    "p99_wait_s": 78.5,
+    "max_wait_s": 86,
+    "max_queue": {
+     "ns": 0,
+     "ew": 0
+    },
+    "ambulances": 4,
+    "ambulances_passed": 4,
+    "ambulance_avg_s": 2.0,
+    "ambulance_max_s": 4,
+    "avg_wait_by_turn": {
+     "left": null,
+     "straight": null,
+     "right": null
+    },
+    "max_queue_by_junction": {
+     "w": 67,
+     "e": 38
+    },
+    "link_full_s": {
+     "eastbound": 0,
+     "westbound": 8
+    },
+    "weaving_conflicts": 0,
+    "avg_wait_by_route": [
+     {
+      "class": "w_eb",
+      "label": "中正一路東行（西側進入）",
+      "n": 188,
+      "avg_wait_s": 38.712765957446805
+     },
+     {
+      "class": "e_wb",
+      "label": "中正一路西行（東側進入）",
+      "n": 217,
+      "avg_wait_s": 36.8110599078341
+     },
+     {
+      "class": "w_off_ramp_right",
+      "label": "西側下匝道右轉中正一路",
+      "n": 128,
+      "avg_wait_s": 29.5
+     },
+     {
+      "class": "w_off_ramp_straight",
+      "label": "西側下匝道直行平面道路",
+      "n": 58,
+      "avg_wait_s": 31.20689655172414
+     },
+     {
+      "class": "w_frontage_on_ramp",
+      "label": "西側平面側車道直行上國道",
+      "n": 132,
+      "avg_wait_s": 28.333333333333332
+     },
+     {
+      "class": "w_frontage_straight",
+      "label": "西側平面側車道直行平面道路",
+      "n": 35,
+      "avg_wait_s": 27.97142857142857
+     },
+     {
+      "class": "w_frontage_right",
+      "label": "西側平面側車道右轉中正一路",
+      "n": 6,
+      "avg_wait_s": 13.833333333333334
+     },
+     {
+      "class": "e_off_ramp_right",
+      "label": "東側下匝道右轉中正一路",
+      "n": 61,
+      "avg_wait_s": 18.524590163934427
+     },
+     {
+      "class": "e_off_ramp_straight",
+      "label": "東側下匝道直行平面道路",
+      "n": 39,
+      "avg_wait_s": 18.05128205128205
+     },
+     {
+      "class": "e_frontage_on_ramp",
+      "label": "東側平面側車道直行上國道",
+      "n": 67,
+      "avg_wait_s": 18.074626865671643
+     },
+     {
+      "class": "e_frontage_straight",
+      "label": "東側平面側車道直行平面道路",
+      "n": 17,
+      "avg_wait_s": 14.470588235294118
+     },
+     {
+      "class": "e_frontage_right",
+      "label": "東側平面側車道右轉中正一路",
+      "n": 3,
+      "avg_wait_s": 14.333333333333334
+     }
+    ]
+   }
+  },
+  {
+   "scenario": "off_peak_balanced",
+   "layout": "before",
+   "seed": 20261222,
+   "id": 15,
+   "fixed": {
+    "mode": "fixed",
+    "arrived": 569,
+    "passed": 558,
+    "unfinished": 11,
+    "avg_wait_s": 14.815412186379929,
+    "p50_wait_s": 13.0,
+    "p90_wait_s": 35.0,
+    "p99_wait_s": 40.42999999999995,
+    "max_wait_s": 42,
+    "max_queue": {
+     "ns": 0,
+     "ew": 0
+    },
+    "ambulances": 4,
+    "ambulances_passed": 4,
+    "ambulance_avg_s": 12.0,
+    "ambulance_max_s": 34,
+    "avg_wait_by_turn": {
+     "left": null,
+     "straight": null,
+     "right": null
+    },
+    "max_queue_by_junction": {
+     "w": 19,
+     "e": 15
+    },
+    "link_full_s": {
+     "eastbound": 0,
+     "westbound": 0
+    },
+    "weaving_conflicts": 35,
+    "avg_wait_by_route": [
+     {
+      "class": "w_eb",
+      "label": "中正一路東行（西側進入）",
+      "n": 123,
+      "avg_wait_s": 13.658536585365853
+     },
+     {
+      "class": "e_wb",
+      "label": "中正一路西行（東側進入）",
+      "n": 98,
+      "avg_wait_s": 19.214285714285715
+     },
+     {
+      "class": "w_off_ramp_right",
+      "label": "西側下匝道右轉中正一路",
+      "n": 59,
+      "avg_wait_s": 16.28813559322034
+     },
+     {
+      "class": "w_off_ramp_straight",
+      "label": "西側下匝道直行平面道路",
+      "n": 51,
+      "avg_wait_s": 15.215686274509803
+     },
+     {
+      "class": "w_frontage_on_ramp",
+      "label": "西側平面側車道直行上國道",
+      "n": 58,
+      "avg_wait_s": 13.827586206896552
+     },
+     {
+      "class": "w_frontage_straight",
+      "label": "西側平面側車道直行平面道路",
+      "n": 25,
+      "avg_wait_s": 11.56
+     },
+     {
+      "class": "w_frontage_right",
+      "label": "西側平面側車道右轉中正一路",
+      "n": 3,
+      "avg_wait_s": 16.333333333333332
+     },
+     {
+      "class": "e_off_ramp_right",
+      "label": "東側下匝道右轉中正一路",
+      "n": 38,
+      "avg_wait_s": 13.18421052631579
+     },
+     {
+      "class": "e_off_ramp_straight",
+      "label": "東側下匝道直行平面道路",
+      "n": 29,
+      "avg_wait_s": 10.793103448275861
+     },
+     {
+      "class": "e_frontage_on_ramp",
+      "label": "東側平面側車道直行上國道",
+      "n": 62,
+      "avg_wait_s": 13.548387096774194
+     },
+     {
+      "class": "e_frontage_straight",
+      "label": "東側平面側車道直行平面道路",
+      "n": 9,
+      "avg_wait_s": 9.444444444444445
+     },
+     {
+      "class": "e_frontage_right",
+      "label": "東側平面側車道右轉中正一路",
+      "n": 3,
+      "avg_wait_s": 29.333333333333332
+     }
+    ]
+   },
+   "smart": {
+    "mode": "smart",
+    "arrived": 569,
+    "passed": 551,
+    "unfinished": 18,
+    "avg_wait_s": 11.255898366606171,
+    "p50_wait_s": 10.0,
+    "p90_wait_s": 22.0,
+    "p99_wait_s": 36.0,
+    "max_wait_s": 40,
+    "max_queue": {
+     "ns": 0,
+     "ew": 0
+    },
+    "ambulances": 4,
+    "ambulances_passed": 4,
+    "ambulance_avg_s": 1.0,
+    "ambulance_max_s": 4,
+    "avg_wait_by_turn": {
+     "left": null,
+     "straight": null,
+     "right": null
+    },
+    "max_queue_by_junction": {
+     "w": 15,
+     "e": 16
+    },
+    "link_full_s": {
+     "eastbound": 0,
+     "westbound": 0
+    },
+    "weaving_conflicts": 34,
+    "avg_wait_by_route": [
+     {
+      "class": "w_eb",
+      "label": "中正一路東行（西側進入）",
+      "n": 128,
+      "avg_wait_s": 13.4765625
+     },
+     {
+      "class": "e_wb",
+      "label": "中正一路西行（東側進入）",
+      "n": 99,
+      "avg_wait_s": 15.181818181818182
+     },
+     {
+      "class": "w_off_ramp_right",
+      "label": "西側下匝道右轉中正一路",
+      "n": 55,
+      "avg_wait_s": 10.218181818181819
+     },
+     {
+      "class": "w_off_ramp_straight",
+      "label": "西側下匝道直行平面道路",
+      "n": 51,
+      "avg_wait_s": 9.764705882352942
+     },
+     {
+      "class": "w_frontage_on_ramp",
+      "label": "西側平面側車道直行上國道",
+      "n": 56,
+      "avg_wait_s": 8.732142857142858
+     },
+     {
+      "class": "w_frontage_straight",
+      "label": "西側平面側車道直行平面道路",
+      "n": 24,
+      "avg_wait_s": 8.208333333333334
+     },
+     {
+      "class": "w_frontage_right",
+      "label": "西側平面側車道右轉中正一路",
+      "n": 3,
+      "avg_wait_s": 15.0
+     },
+     {
+      "class": "e_off_ramp_right",
+      "label": "東側下匝道右轉中正一路",
+      "n": 36,
+      "avg_wait_s": 8.083333333333334
+     },
+     {
+      "class": "e_off_ramp_straight",
+      "label": "東側下匝道直行平面道路",
+      "n": 29,
+      "avg_wait_s": 8.931034482758621
+     },
+     {
+      "class": "e_frontage_on_ramp",
+      "label": "東側平面側車道直行上國道",
+      "n": 59,
+      "avg_wait_s": 9.76271186440678
+     },
+     {
+      "class": "e_frontage_straight",
+      "label": "東側平面側車道直行平面道路",
+      "n": 8,
+      "avg_wait_s": 5.625
+     },
+     {
+      "class": "e_frontage_right",
+      "label": "東側平面側車道右轉中正一路",
+      "n": 3,
+      "avg_wait_s": 4.0
+     }
+    ]
+   }
+  },
+  {
+   "scenario": "off_peak_balanced",
+   "layout": "before",
+   "seed": 20261223,
+   "id": 16,
+   "fixed": {
+    "mode": "fixed",
+    "arrived": 555,
+    "passed": 541,
+    "unfinished": 14,
+    "avg_wait_s": 16.11275415896488,
+    "p50_wait_s": 14.0,
+    "p90_wait_s": 36.0,
+    "p99_wait_s": 41.0,
+    "max_wait_s": 42,
+    "max_queue": {
+     "ns": 0,
+     "ew": 0
+    },
+    "ambulances": 4,
+    "ambulances_passed": 4,
+    "ambulance_avg_s": 12.0,
+    "ambulance_max_s": 34,
+    "avg_wait_by_turn": {
+     "left": null,
+     "straight": null,
+     "right": null
+    },
+    "max_queue_by_junction": {
+     "w": 18,
+     "e": 18
+    },
+    "link_full_s": {
+     "eastbound": 0,
+     "westbound": 0
+    },
+    "weaving_conflicts": 31,
+    "avg_wait_by_route": [
+     {
+      "class": "w_eb",
+      "label": "中正一路東行（西側進入）",
+      "n": 124,
+      "avg_wait_s": 13.685483870967742
+     },
+     {
+      "class": "e_wb",
+      "label": "中正一路西行（東側進入）",
+      "n": 116,
+      "avg_wait_s": 21.06896551724138
+     },
+     {
+      "class": "w_off_ramp_right",
+      "label": "西側下匝道右轉中正一路",
+      "n": 46,
+      "avg_wait_s": 14.347826086956522
+     },
+     {
+      "class": "w_off_ramp_straight",
+      "label": "西側下匝道直行平面道路",
+      "n": 31,
+      "avg_wait_s": 14.870967741935484
+     },
+     {
+      "class": "w_frontage_on_ramp",
+      "label": "西側平面側車道直行上國道",
+      "n": 67,
+      "avg_wait_s": 16.507462686567163
+     },
+     {
+      "class": "w_frontage_straight",
+      "label": "西側平面側車道直行平面道路",
+      "n": 14,
+      "avg_wait_s": 11.214285714285714
+     },
+     {
+      "class": "w_frontage_right",
+      "label": "西側平面側車道右轉中正一路",
+      "n": 9,
+      "avg_wait_s": 18.77777777777778
+     },
+     {
+      "class": "e_off_ramp_right",
+      "label": "東側下匝道右轉中正一路",
+      "n": 45,
+      "avg_wait_s": 15.266666666666667
+     },
+     {
+      "class": "e_off_ramp_straight",
+      "label": "東側下匝道直行平面道路",
+      "n": 40,
+      "avg_wait_s": 14.575
+     },
+     {
+      "class": "e_frontage_on_ramp",
+      "label": "東側平面側車道直行上國道",
+      "n": 40,
+      "avg_wait_s": 16.2
+     },
+     {
+      "class": "e_frontage_straight",
+      "label": "東側平面側車道直行平面道路",
+      "n": 6,
+      "avg_wait_s": 9.833333333333334
+     },
+     {
+      "class": "e_frontage_right",
+      "label": "東側平面側車道右轉中正一路",
+      "n": 3,
+      "avg_wait_s": 15.333333333333334
+     }
+    ]
+   },
+   "smart": {
+    "mode": "smart",
+    "arrived": 555,
+    "passed": 544,
+    "unfinished": 11,
+    "avg_wait_s": 10.314338235294118,
+    "p50_wait_s": 8.0,
+    "p90_wait_s": 21.0,
+    "p99_wait_s": 34.0,
+    "max_wait_s": 45,
+    "max_queue": {
+     "ns": 0,
+     "ew": 0
+    },
+    "ambulances": 4,
+    "ambulances_passed": 4,
+    "ambulance_avg_s": 2.75,
+    "ambulance_max_s": 4,
+    "avg_wait_by_turn": {
+     "left": null,
+     "straight": null,
+     "right": null
+    },
+    "max_queue_by_junction": {
+     "w": 15,
+     "e": 12
+    },
+    "link_full_s": {
+     "eastbound": 0,
+     "westbound": 0
+    },
+    "weaving_conflicts": 38,
+    "avg_wait_by_route": [
+     {
+      "class": "w_eb",
+      "label": "中正一路東行（西側進入）",
+      "n": 126,
+      "avg_wait_s": 10.61111111111111
+     },
+     {
+      "class": "e_wb",
+      "label": "中正一路西行（東側進入）",
+      "n": 120,
+      "avg_wait_s": 16.075
+     },
+     {
+      "class": "w_off_ramp_right",
+      "label": "西側下匝道右轉中正一路",
+      "n": 45,
+      "avg_wait_s": 9.444444444444445
+     },
+     {
+      "class": "w_off_ramp_straight",
+      "label": "西側下匝道直行平面道路",
+      "n": 31,
+      "avg_wait_s": 5.967741935483871
+     },
+     {
+      "class": "w_frontage_on_ramp",
+      "label": "西側平面側車道直行上國道",
+      "n": 67,
+      "avg_wait_s": 7.402985074626866
+     },
+     {
+      "class": "w_frontage_straight",
+      "label": "西側平面側車道直行平面道路",
+      "n": 14,
+      "avg_wait_s": 6.857142857142857
+     },
+     {
+      "class": "w_frontage_right",
+      "label": "西側平面側車道右轉中正一路",
+      "n": 9,
+      "avg_wait_s": 4.555555555555555
+     },
+     {
+      "class": "e_off_ramp_right",
+      "label": "東側下匝道右轉中正一路",
+      "n": 44,
+      "avg_wait_s": 6.75
+     },
+     {
+      "class": "e_off_ramp_straight",
+      "label": "東側下匝道直行平面道路",
+      "n": 39,
+      "avg_wait_s": 7.9743589743589745
+     },
+     {
+      "class": "e_frontage_on_ramp",
+      "label": "東側平面側車道直行上國道",
+      "n": 40,
+      "avg_wait_s": 11.325
+     },
+     {
+      "class": "e_frontage_straight",
+      "label": "東側平面側車道直行平面道路",
+      "n": 6,
+      "avg_wait_s": 2.5
+     },
+     {
+      "class": "e_frontage_right",
+      "label": "東側平面側車道右轉中正一路",
+      "n": 3,
+      "avg_wait_s": 8.666666666666666
+     }
+    ]
+   }
+  },
+  {
+   "scenario": "off_peak_balanced",
+   "layout": "before",
+   "seed": 20261224,
+   "id": 17,
+   "fixed": {
+    "mode": "fixed",
+    "arrived": 525,
+    "passed": 514,
+    "unfinished": 11,
+    "avg_wait_s": 14.463035019455253,
+    "p50_wait_s": 13.0,
+    "p90_wait_s": 34.0,
+    "p99_wait_s": 39.870000000000005,
+    "max_wait_s": 41,
+    "max_queue": {
+     "ns": 0,
+     "ew": 0
+    },
+    "ambulances": 4,
+    "ambulances_passed": 4,
+    "ambulance_avg_s": 12.0,
+    "ambulance_max_s": 34,
+    "avg_wait_by_turn": {
+     "left": null,
+     "straight": null,
+     "right": null
+    },
+    "max_queue_by_junction": {
+     "w": 21,
+     "e": 16
+    },
+    "link_full_s": {
+     "eastbound": 0,
+     "westbound": 0
+    },
+    "weaving_conflicts": 27,
+    "avg_wait_by_route": [
+     {
+      "class": "w_eb",
+      "label": "中正一路東行（西側進入）",
+      "n": 115,
+      "avg_wait_s": 13.4
+     },
+     {
+      "class": "e_wb",
+      "label": "中正一路西行（東側進入）",
+      "n": 115,
+      "avg_wait_s": 18.504347826086956
+     },
+     {
+      "class": "w_off_ramp_right",
+      "label": "西側下匝道右轉中正一路",
+      "n": 46,
+      "avg_wait_s": 13.695652173913043
+     },
+     {
+      "class": "w_off_ramp_straight",
+      "label": "西側下匝道直行平面道路",
+      "n": 34,
+      "avg_wait_s": 13.441176470588236
+     },
+     {
+      "class": "w_frontage_on_ramp",
+      "label": "西側平面側車道直行上國道",
+      "n": 52,
+      "avg_wait_s": 15.23076923076923
+     },
+     {
+      "class": "w_frontage_straight",
+      "label": "西側平面側車道直行平面道路",
+      "n": 20,
+      "avg_wait_s": 6.85
+     },
+     {
+      "class": "w_frontage_right",
+      "label": "西側平面側車道右轉中正一路",
+      "n": 3,
+      "avg_wait_s": 10.666666666666666
+     },
+     {
+      "class": "e_off_ramp_right",
+      "label": "東側下匝道右轉中正一路",
+      "n": 46,
+      "avg_wait_s": 16.304347826086957
+     },
+     {
+      "class": "e_off_ramp_straight",
+      "label": "東側下匝道直行平面道路",
+      "n": 29,
+      "avg_wait_s": 13.275862068965518
+     },
+     {
+      "class": "e_frontage_on_ramp",
+      "label": "東側平面側車道直行上國道",
+      "n": 40,
+      "avg_wait_s": 11.05
+     },
+     {
+      "class": "e_frontage_straight",
+      "label": "東側平面側車道直行平面道路",
+      "n": 12,
+      "avg_wait_s": 10.333333333333334
+     },
+     {
+      "class": "e_frontage_right",
+      "label": "東側平面側車道右轉中正一路",
+      "n": 2,
+      "avg_wait_s": 8.0
+     }
+    ]
+   },
+   "smart": {
+    "mode": "smart",
+    "arrived": 525,
+    "passed": 518,
+    "unfinished": 7,
+    "avg_wait_s": 11.594594594594595,
+    "p50_wait_s": 11.0,
+    "p90_wait_s": 23.30000000000001,
+    "p99_wait_s": 41.0,
+    "max_wait_s": 47,
+    "max_queue": {
+     "ns": 0,
+     "ew": 0
+    },
+    "ambulances": 4,
+    "ambulances_passed": 4,
+    "ambulance_avg_s": 1.0,
+    "ambulance_max_s": 4,
+    "avg_wait_by_turn": {
+     "left": null,
+     "straight": null,
+     "right": null
+    },
+    "max_queue_by_junction": {
+     "w": 22,
+     "e": 13
+    },
+    "link_full_s": {
+     "eastbound": 0,
+     "westbound": 0
+    },
+    "weaving_conflicts": 32,
+    "avg_wait_by_route": [
+     {
+      "class": "w_eb",
+      "label": "中正一路東行（西側進入）",
+      "n": 120,
+      "avg_wait_s": 11.65
+     },
+     {
+      "class": "e_wb",
+      "label": "中正一路西行（東側進入）",
+      "n": 117,
+      "avg_wait_s": 18.188034188034187
+     },
+     {
+      "class": "w_off_ramp_right",
+      "label": "西側下匝道右轉中正一路",
+      "n": 46,
+      "avg_wait_s": 10.326086956521738
+     },
+     {
+      "class": "w_off_ramp_straight",
+      "label": "西側下匝道直行平面道路",
+      "n": 34,
+      "avg_wait_s": 7.117647058823529
+     },
+     {
+      "class": "w_frontage_on_ramp",
+      "label": "西側平面側車道直行上國道",
+      "n": 51,
+      "avg_wait_s": 10.058823529411764
+     },
+     {
+      "class": "w_frontage_straight",
+      "label": "西側平面側車道直行平面道路",
+      "n": 20,
+      "avg_wait_s": 5.9
+     },
+     {
+      "class": "w_frontage_right",
+      "label": "西側平面側車道右轉中正一路",
+      "n": 3,
+      "avg_wait_s": 10.0
+     },
+     {
+      "class": "e_off_ramp_right",
+      "label": "東側下匝道右轉中正一路",
+      "n": 46,
+      "avg_wait_s": 9.565217391304348
+     },
+     {
+      "class": "e_off_ramp_straight",
+      "label": "東側下匝道直行平面道路",
+      "n": 29,
+      "avg_wait_s": 6.827586206896552
+     },
+     {
+      "class": "e_frontage_on_ramp",
+      "label": "東側平面側車道直行上國道",
+      "n": 39,
+      "avg_wait_s": 9.538461538461538
+     },
+     {
+      "class": "e_frontage_straight",
+      "label": "東側平面側車道直行平面道路",
+      "n": 11,
+      "avg_wait_s": 7.0
+     },
+     {
+      "class": "e_frontage_right",
+      "label": "東側平面側車道右轉中正一路",
+      "n": 2,
+      "avg_wait_s": 7.5
+     }
+    ]
+   }
+  },
+  {
+   "scenario": "off_peak_balanced",
+   "layout": "before",
+   "seed": 20261225,
+   "id": 18,
+   "fixed": {
+    "mode": "fixed",
+    "arrived": 560,
+    "passed": 550,
+    "unfinished": 10,
+    "avg_wait_s": 14.530909090909091,
+    "p50_wait_s": 12.0,
+    "p90_wait_s": 35.10000000000002,
+    "p99_wait_s": 41.0,
+    "max_wait_s": 42,
+    "max_queue": {
+     "ns": 0,
+     "ew": 0
+    },
+    "ambulances": 4,
+    "ambulances_passed": 4,
+    "ambulance_avg_s": 12.0,
+    "ambulance_max_s": 34,
+    "avg_wait_by_turn": {
+     "left": null,
+     "straight": null,
+     "right": null
+    },
+    "max_queue_by_junction": {
+     "w": 20,
+     "e": 17
+    },
+    "link_full_s": {
+     "eastbound": 0,
+     "westbound": 0
+    },
+    "weaving_conflicts": 38,
+    "avg_wait_by_route": [
+     {
+      "class": "w_eb",
+      "label": "中正一路東行（西側進入）",
+      "n": 124,
+      "avg_wait_s": 12.137096774193548
+     },
+     {
+      "class": "e_wb",
+      "label": "中正一路西行（東側進入）",
+      "n": 106,
+      "avg_wait_s": 18.367924528301888
+     },
+     {
+      "class": "w_off_ramp_right",
+      "label": "西側下匝道右轉中正一路",
+      "n": 53,
+      "avg_wait_s": 13.415094339622641
+     },
+     {
+      "class": "w_off_ramp_straight",
+      "label": "西側下匝道直行平面道路",
+      "n": 43,
+      "avg_wait_s": 10.953488372093023
+     },
+     {
+      "class": "w_frontage_on_ramp",
+      "label": "西側平面側車道直行上國道",
+      "n": 57,
+      "avg_wait_s": 18.649122807017545
+     },
+     {
+      "class": "w_frontage_straight",
+      "label": "西側平面側車道直行平面道路",
+      "n": 14,
+      "avg_wait_s": 9.214285714285714
+     },
+     {
+      "class": "w_frontage_right",
+      "label": "西側平面側車道右轉中正一路",
+      "n": 10,
+      "avg_wait_s": 13.0
+     },
+     {
+      "class": "e_off_ramp_right",
+      "label": "東側下匝道右轉中正一路",
+      "n": 47,
+      "avg_wait_s": 13.51063829787234
+     },
+     {
+      "class": "e_off_ramp_straight",
+      "label": "東側下匝道直行平面道路",
+      "n": 32,
+      "avg_wait_s": 11.625
+     },
+     {
+      "class": "e_frontage_on_ramp",
+      "label": "東側平面側車道直行上國道",
+      "n": 48,
+      "avg_wait_s": 17.1875
+     },
+     {
+      "class": "e_frontage_straight",
+      "label": "東側平面側車道直行平面道路",
+      "n": 11,
+      "avg_wait_s": 16.272727272727273
+     },
+     {
+      "class": "e_frontage_right",
+      "label": "東側平面側車道右轉中正一路",
+      "n": 5,
+      "avg_wait_s": 5.0
+     }
+    ]
+   },
+   "smart": {
+    "mode": "smart",
+    "arrived": 560,
+    "passed": 548,
+    "unfinished": 12,
+    "avg_wait_s": 11.613138686131387,
+    "p50_wait_s": 11.0,
+    "p90_wait_s": 24.0,
+    "p99_wait_s": 37.0,
+    "max_wait_s": 47,
+    "max_queue": {
+     "ns": 0,
+     "ew": 0
+    },
+    "ambulances": 4,
+    "ambulances_passed": 4,
+    "ambulance_avg_s": 3.5,
+    "ambulance_max_s": 4,
+    "avg_wait_by_turn": {
+     "left": null,
+     "straight": null,
+     "right": null
+    },
+    "max_queue_by_junction": {
+     "w": 16,
+     "e": 15
+    },
+    "link_full_s": {
+     "eastbound": 0,
+     "westbound": 0
+    },
+    "weaving_conflicts": 38,
+    "avg_wait_by_route": [
+     {
+      "class": "w_eb",
+      "label": "中正一路東行（西側進入）",
+      "n": 126,
+      "avg_wait_s": 12.738095238095237
+     },
+     {
+      "class": "e_wb",
+      "label": "中正一路西行（東側進入）",
+      "n": 109,
+      "avg_wait_s": 15.761467889908257
+     },
+     {
+      "class": "w_off_ramp_right",
+      "label": "西側下匝道右轉中正一路",
+      "n": 52,
+      "avg_wait_s": 12.442307692307692
+     },
+     {
+      "class": "w_off_ramp_straight",
+      "label": "西側下匝道直行平面道路",
+      "n": 41,
+      "avg_wait_s": 9.707317073170731
+     },
+     {
+      "class": "w_frontage_on_ramp",
+      "label": "西側平面側車道直行上國道",
+      "n": 54,
+      "avg_wait_s": 10.962962962962964
+     },
+     {
+      "class": "w_frontage_straight",
+      "label": "西側平面側車道直行平面道路",
+      "n": 13,
+      "avg_wait_s": 7.923076923076923
+     },
+     {
+      "class": "w_frontage_right",
+      "label": "西側平面側車道右轉中正一路",
+      "n": 10,
+      "avg_wait_s": 8.7
+     },
+     {
+      "class": "e_off_ramp_right",
+      "label": "東側下匝道右轉中正一路",
+      "n": 46,
+      "avg_wait_s": 8.326086956521738
+     },
+     {
+      "class": "e_off_ramp_straight",
+      "label": "東側下匝道直行平面道路",
+      "n": 32,
+      "avg_wait_s": 7.0
+     },
+     {
+      "class": "e_frontage_on_ramp",
+      "label": "東側平面側車道直行上國道",
+      "n": 49,
+      "avg_wait_s": 10.224489795918368
+     },
+     {
+      "class": "e_frontage_straight",
+      "label": "東側平面側車道直行平面道路",
+      "n": 11,
+      "avg_wait_s": 8.0
+     },
+     {
+      "class": "e_frontage_right",
+      "label": "東側平面側車道右轉中正一路",
+      "n": 5,
+      "avg_wait_s": 3.6
+     }
+    ]
+   }
+  },
+  {
+   "scenario": "off_peak_balanced",
+   "layout": "before",
+   "seed": 20261226,
+   "id": 19,
+   "fixed": {
+    "mode": "fixed",
+    "arrived": 530,
+    "passed": 525,
+    "unfinished": 5,
+    "avg_wait_s": 13.377142857142857,
+    "p50_wait_s": 11.0,
+    "p90_wait_s": 32.0,
+    "p99_wait_s": 39.75999999999999,
+    "max_wait_s": 42,
+    "max_queue": {
+     "ns": 0,
+     "ew": 0
+    },
+    "ambulances": 4,
+    "ambulances_passed": 4,
+    "ambulance_avg_s": 12.0,
+    "ambulance_max_s": 34,
+    "avg_wait_by_turn": {
+     "left": null,
+     "straight": null,
+     "right": null
+    },
+    "max_queue_by_junction": {
+     "w": 22,
+     "e": 17
+    },
+    "link_full_s": {
+     "eastbound": 0,
+     "westbound": 0
+    },
+    "weaving_conflicts": 32,
+    "avg_wait_by_route": [
+     {
+      "class": "w_eb",
+      "label": "中正一路東行（西側進入）",
+      "n": 123,
+      "avg_wait_s": 12.1869918699187
+     },
+     {
+      "class": "e_wb",
+      "label": "中正一路西行（東側進入）",
+      "n": 104,
+      "avg_wait_s": 19.692307692307693
+     },
+     {
+      "class": "w_off_ramp_right",
+      "label": "西側下匝道右轉中正一路",
+      "n": 61,
+      "avg_wait_s": 12.950819672131148
+     },
+     {
+      "class": "w_off_ramp_straight",
+      "label": "西側下匝道直行平面道路",
+      "n": 33,
+      "avg_wait_s": 11.606060606060606
+     },
+     {
+      "class": "w_frontage_on_ramp",
+      "label": "西側平面側車道直行上國道",
+      "n": 60,
+      "avg_wait_s": 12.816666666666666
+     },
+     {
+      "class": "w_frontage_straight",
+      "label": "西側平面側車道直行平面道路",
+      "n": 18,
+      "avg_wait_s": 5.555555555555555
+     },
+     {
+      "class": "w_frontage_right",
+      "label": "西側平面側車道右轉中正一路",
+      "n": 2,
+      "avg_wait_s": 17.5
+     },
+     {
+      "class": "e_off_ramp_right",
+      "label": "東側下匝道右轉中正一路",
+      "n": 41,
+      "avg_wait_s": 10.560975609756097
+     },
+     {
+      "class": "e_off_ramp_straight",
+      "label": "東側下匝道直行平面道路",
+      "n": 30,
+      "avg_wait_s": 8.266666666666667
+     },
+     {
+      "class": "e_frontage_on_ramp",
+      "label": "東側平面側車道直行上國道",
+      "n": 38,
+      "avg_wait_s": 15.105263157894736
+     },
+     {
+      "class": "e_frontage_straight",
+      "label": "東側平面側車道直行平面道路",
+      "n": 9,
+      "avg_wait_s": 8.333333333333334
+     },
+     {
+      "class": "e_frontage_right",
+      "label": "東側平面側車道右轉中正一路",
+      "n": 6,
+      "avg_wait_s": 11.5
+     }
+    ]
+   },
+   "smart": {
+    "mode": "smart",
+    "arrived": 530,
+    "passed": 523,
+    "unfinished": 7,
+    "avg_wait_s": 12.560229445506693,
+    "p50_wait_s": 12.0,
+    "p90_wait_s": 26.0,
+    "p99_wait_s": 35.0,
+    "max_wait_s": 37,
+    "max_queue": {
+     "ns": 0,
+     "ew": 0
+    },
+    "ambulances": 4,
+    "ambulances_passed": 4,
+    "ambulance_avg_s": 3.5,
+    "ambulance_max_s": 4,
+    "avg_wait_by_turn": {
+     "left": null,
+     "straight": null,
+     "right": null
+    },
+    "max_queue_by_junction": {
+     "w": 19,
+     "e": 20
+    },
+    "link_full_s": {
+     "eastbound": 0,
+     "westbound": 0
+    },
+    "weaving_conflicts": 39,
+    "avg_wait_by_route": [
+     {
+      "class": "w_eb",
+      "label": "中正一路東行（西側進入）",
+      "n": 123,
+      "avg_wait_s": 16.878048780487806
+     },
+     {
+      "class": "e_wb",
+      "label": "中正一路西行（東側進入）",
+      "n": 105,
+      "avg_wait_s": 14.466666666666667
+     },
+     {
+      "class": "w_off_ramp_right",
+      "label": "西側下匝道右轉中正一路",
+      "n": 61,
+      "avg_wait_s": 11.01639344262295
+     },
+     {
+      "class": "w_off_ramp_straight",
+      "label": "西側下匝道直行平面道路",
+      "n": 33,
+      "avg_wait_s": 8.727272727272727
+     },
+     {
+      "class": "w_frontage_on_ramp",
+      "label": "西側平面側車道直行上國道",
+      "n": 60,
+      "avg_wait_s": 11.9
+     },
+     {
+      "class": "w_frontage_straight",
+      "label": "西側平面側車道直行平面道路",
+      "n": 18,
+      "avg_wait_s": 10.444444444444445
+     },
+     {
+      "class": "w_frontage_right",
+      "label": "西側平面側車道右轉中正一路",
+      "n": 2,
+      "avg_wait_s": 5.0
+     },
+     {
+      "class": "e_off_ramp_right",
+      "label": "東側下匝道右轉中正一路",
+      "n": 40,
+      "avg_wait_s": 9.775
+     },
+     {
+      "class": "e_off_ramp_straight",
+      "label": "東側下匝道直行平面道路",
+      "n": 29,
+      "avg_wait_s": 8.137931034482758
+     },
+     {
+      "class": "e_frontage_on_ramp",
+      "label": "東側平面側車道直行上國道",
+      "n": 38,
+      "avg_wait_s": 8.68421052631579
+     },
+     {
+      "class": "e_frontage_straight",
+      "label": "東側平面側車道直行平面道路",
+      "n": 8,
+      "avg_wait_s": 12.625
+     },
+     {
+      "class": "e_frontage_right",
+      "label": "東側平面側車道右轉中正一路",
+      "n": 6,
+      "avg_wait_s": 7.333333333333333
+     }
+    ]
+   }
+  },
+  {
+   "scenario": "off_peak_balanced",
+   "layout": "after",
+   "seed": 20261222,
+   "id": 20,
+   "fixed": {
+    "mode": "fixed",
+    "arrived": 569,
+    "passed": 537,
+    "unfinished": 32,
+    "avg_wait_s": 29.573556797020483,
+    "p50_wait_s": 28.0,
+    "p90_wait_s": 66.0,
+    "p99_wait_s": 73.63999999999999,
+    "max_wait_s": 80,
+    "max_queue": {
+     "ns": 0,
+     "ew": 0
+    },
+    "ambulances": 4,
+    "ambulances_passed": 4,
+    "ambulance_avg_s": 41.0,
+    "ambulance_max_s": 68,
+    "avg_wait_by_turn": {
+     "left": null,
+     "straight": null,
+     "right": null
+    },
+    "max_queue_by_junction": {
+     "w": 34,
+     "e": 25
+    },
+    "link_full_s": {
+     "eastbound": 0,
+     "westbound": 0
+    },
+    "weaving_conflicts": 0,
+    "avg_wait_by_route": [
+     {
+      "class": "w_eb",
+      "label": "中正一路東行（西側進入）",
+      "n": 116,
+      "avg_wait_s": 26.79310344827586
+     },
+     {
+      "class": "e_wb",
+      "label": "中正一路西行（東側進入）",
+      "n": 91,
+      "avg_wait_s": 37.67032967032967
+     },
+     {
+      "class": "w_off_ramp_right",
+      "label": "西側下匝道右轉中正一路",
+      "n": 59,
+      "avg_wait_s": 25.23728813559322
+     },
+     {
+      "class": "w_off_ramp_straight",
+      "label": "西側下匝道直行平面道路",
+      "n": 51,
+      "avg_wait_s": 37.705882352941174
+     },
+     {
+      "class": "w_frontage_on_ramp",
+      "label": "西側平面側車道直行上國道",
+      "n": 56,
+      "avg_wait_s": 27.678571428571427
+     },
+     {
+      "class": "w_frontage_straight",
+      "label": "西側平面側車道直行平面道路",
+      "n": 24,
+      "avg_wait_s": 23.833333333333332
+     },
+     {
+      "class": "w_frontage_right",
+      "label": "西側平面側車道右轉中正一路",
+      "n": 3,
+      "avg_wait_s": 37.0
+     },
+     {
+      "class": "e_off_ramp_right",
+      "label": "東側下匝道右轉中正一路",
+      "n": 38,
+      "avg_wait_s": 21.026315789473685
+     },
+     {
+      "class": "e_off_ramp_straight",
+      "label": "東側下匝道直行平面道路",
+      "n": 29,
+      "avg_wait_s": 30.517241379310345
+     },
+     {
+      "class": "e_frontage_on_ramp",
+      "label": "東側平面側車道直行上國道",
+      "n": 59,
+      "avg_wait_s": 28.23728813559322
+     },
+     {
+      "class": "e_frontage_straight",
+      "label": "東側平面側車道直行平面道路",
+      "n": 8,
+      "avg_wait_s": 35.625
+     },
+     {
+      "class": "e_frontage_right",
+      "label": "東側平面側車道右轉中正一路",
+      "n": 3,
+      "avg_wait_s": 21.666666666666668
+     }
+    ]
+   },
+   "smart": {
+    "mode": "smart",
+    "arrived": 569,
+    "passed": 545,
+    "unfinished": 24,
+    "avg_wait_s": 20.372477064220185,
+    "p50_wait_s": 19.0,
+    "p90_wait_s": 38.0,
+    "p99_wait_s": 58.11999999999989,
+    "max_wait_s": 94,
+    "max_queue": {
+     "ns": 0,
+     "ew": 0
+    },
+    "ambulances": 4,
+    "ambulances_passed": 4,
+    "ambulance_avg_s": 1.75,
+    "ambulance_max_s": 4,
+    "avg_wait_by_turn": {
+     "left": null,
+     "straight": null,
+     "right": null
+    },
+    "max_queue_by_junction": {
+     "w": 26,
+     "e": 26
+    },
+    "link_full_s": {
+     "eastbound": 0,
+     "westbound": 0
+    },
+    "weaving_conflicts": 0,
+    "avg_wait_by_route": [
+     {
+      "class": "w_eb",
+      "label": "中正一路東行（西側進入）",
+      "n": 121,
+      "avg_wait_s": 24.198347107438018
+     },
+     {
+      "class": "e_wb",
+      "label": "中正一路西行（東側進入）",
+      "n": 99,
+      "avg_wait_s": 29.585858585858585
+     },
+     {
+      "class": "w_off_ramp_right",
+      "label": "西側下匝道右轉中正一路",
+      "n": 57,
+      "avg_wait_s": 13.929824561403509
+     },
+     {
+      "class": "w_off_ramp_straight",
+      "label": "西側下匝道直行平面道路",
+      "n": 51,
+      "avg_wait_s": 17.019607843137255
+     },
+     {
+      "class": "w_frontage_on_ramp",
+      "label": "西側平面側車道直行上國道",
+      "n": 56,
+      "avg_wait_s": 20.392857142857142
+     },
+     {
+      "class": "w_frontage_straight",
+      "label": "西側平面側車道直行平面道路",
+      "n": 24,
+      "avg_wait_s": 15.666666666666666
+     },
+     {
+      "class": "w_frontage_right",
+      "label": "西側平面側車道右轉中正一路",
+      "n": 3,
+      "avg_wait_s": 16.0
+     },
+     {
+      "class": "e_off_ramp_right",
+      "label": "東側下匝道右轉中正一路",
+      "n": 36,
+      "avg_wait_s": 17.72222222222222
+     },
+     {
+      "class": "e_off_ramp_straight",
+      "label": "東側下匝道直行平面道路",
+      "n": 29,
+      "avg_wait_s": 12.344827586206897
+     },
+     {
+      "class": "e_frontage_on_ramp",
+      "label": "東側平面側車道直行上國道",
+      "n": 58,
+      "avg_wait_s": 14.689655172413794
+     },
+     {
+      "class": "e_frontage_straight",
+      "label": "東側平面側車道直行平面道路",
+      "n": 8,
+      "avg_wait_s": 17.0
+     },
+     {
+      "class": "e_frontage_right",
+      "label": "東側平面側車道右轉中正一路",
+      "n": 3,
+      "avg_wait_s": 11.333333333333334
+     }
+    ]
+   }
+  },
+  {
+   "scenario": "off_peak_balanced",
+   "layout": "after",
+   "seed": 20261223,
+   "id": 21,
+   "fixed": {
+    "mode": "fixed",
+    "arrived": 555,
+    "passed": 525,
+    "unfinished": 30,
+    "avg_wait_s": 32.72761904761905,
+    "p50_wait_s": 32.0,
+    "p90_wait_s": 68.0,
+    "p99_wait_s": 87.51999999999998,
+    "max_wait_s": 90,
+    "max_queue": {
+     "ns": 0,
+     "ew": 0
+    },
+    "ambulances": 4,
+    "ambulances_passed": 4,
+    "ambulance_avg_s": 41.0,
+    "ambulance_max_s": 68,
+    "avg_wait_by_turn": {
+     "left": null,
+     "straight": null,
+     "right": null
+    },
+    "max_queue_by_junction": {
+     "w": 33,
+     "e": 28
+    },
+    "link_full_s": {
+     "eastbound": 0,
+     "westbound": 0
+    },
+    "weaving_conflicts": 0,
+    "avg_wait_by_route": [
+     {
+      "class": "w_eb",
+      "label": "中正一路東行（西側進入）",
+      "n": 119,
+      "avg_wait_s": 32.57983193277311
+     },
+     {
+      "class": "e_wb",
+      "label": "中正一路西行（東側進入）",
+      "n": 106,
+      "avg_wait_s": 42.320754716981135
+     },
+     {
+      "class": "w_off_ramp_right",
+      "label": "西側下匝道右轉中正一路",
+      "n": 46,
+      "avg_wait_s": 31.91304347826087
+     },
+     {
+      "class": "w_off_ramp_straight",
+      "label": "西側下匝道直行平面道路",
+      "n": 31,
+      "avg_wait_s": 26.70967741935484
+     },
+     {
+      "class": "w_frontage_on_ramp",
+      "label": "西側平面側車道直行上國道",
+      "n": 66,
+      "avg_wait_s": 29.075757575757574
+     },
+     {
+      "class": "w_frontage_straight",
+      "label": "西側平面側車道直行平面道路",
+      "n": 14,
+      "avg_wait_s": 33.57142857142857
+     },
+     {
+      "class": "w_frontage_right",
+      "label": "西側平面側車道右轉中正一路",
+      "n": 9,
+      "avg_wait_s": 22.22222222222222
+     },
+     {
+      "class": "e_off_ramp_right",
+      "label": "東側下匝道右轉中正一路",
+      "n": 45,
+      "avg_wait_s": 28.8
+     },
+     {
+      "class": "e_off_ramp_straight",
+      "label": "東側下匝道直行平面道路",
+      "n": 40,
+      "avg_wait_s": 26.975
+     },
+     {
+      "class": "e_frontage_on_ramp",
+      "label": "東側平面側車道直行上國道",
+      "n": 40,
+      "avg_wait_s": 30.725
+     },
+     {
+      "class": "e_frontage_straight",
+      "label": "東側平面側車道直行平面道路",
+      "n": 6,
+      "avg_wait_s": 36.666666666666664
+     },
+     {
+      "class": "e_frontage_right",
+      "label": "東側平面側車道右轉中正一路",
+      "n": 3,
+      "avg_wait_s": 36.666666666666664
+     }
+    ]
+   },
+   "smart": {
+    "mode": "smart",
+    "arrived": 555,
+    "passed": 537,
+    "unfinished": 18,
+    "avg_wait_s": 21.115456238361265,
+    "p50_wait_s": 21.0,
+    "p90_wait_s": 39.0,
+    "p99_wait_s": 59.639999999999986,
+    "max_wait_s": 67,
+    "max_queue": {
+     "ns": 0,
+     "ew": 0
+    },
+    "ambulances": 4,
+    "ambulances_passed": 4,
+    "ambulance_avg_s": 3.0,
+    "ambulance_max_s": 4,
+    "avg_wait_by_turn": {
+     "left": null,
+     "straight": null,
+     "right": null
+    },
+    "max_queue_by_junction": {
+     "w": 30,
+     "e": 21
+    },
+    "link_full_s": {
+     "eastbound": 0,
+     "westbound": 0
+    },
+    "weaving_conflicts": 0,
+    "avg_wait_by_route": [
+     {
+      "class": "w_eb",
+      "label": "中正一路東行（西側進入）",
+      "n": 121,
+      "avg_wait_s": 25.239669421487605
+     },
+     {
+      "class": "e_wb",
+      "label": "中正一路西行（東側進入）",
+      "n": 115,
+      "avg_wait_s": 29.869565217391305
+     },
+     {
+      "class": "w_off_ramp_right",
+      "label": "西側下匝道右轉中正一路",
+      "n": 46,
+      "avg_wait_s": 13.41304347826087
+     },
+     {
+      "class": "w_off_ramp_straight",
+      "label": "西側下匝道直行平面道路",
+      "n": 31,
+      "avg_wait_s": 18.483870967741936
+     },
+     {
+      "class": "w_frontage_on_ramp",
+      "label": "西側平面側車道直行上國道",
+      "n": 67,
+      "avg_wait_s": 17.62686567164179
+     },
+     {
+      "class": "w_frontage_straight",
+      "label": "西側平面側車道直行平面道路",
+      "n": 14,
+      "avg_wait_s": 17.285714285714285
+     },
+     {
+      "class": "w_frontage_right",
+      "label": "西側平面側車道右轉中正一路",
+      "n": 9,
+      "avg_wait_s": 19.555555555555557
+     },
+     {
+      "class": "e_off_ramp_right",
+      "label": "東側下匝道右轉中正一路",
+      "n": 45,
+      "avg_wait_s": 11.6
+     },
+     {
+      "class": "e_off_ramp_straight",
+      "label": "東側下匝道直行平面道路",
+      "n": 40,
+      "avg_wait_s": 18.125
+     },
+     {
+      "class": "e_frontage_on_ramp",
+      "label": "東側平面側車道直行上國道",
+      "n": 40,
+      "avg_wait_s": 16.925
+     },
+     {
+      "class": "e_frontage_straight",
+      "label": "東側平面側車道直行平面道路",
+      "n": 6,
+      "avg_wait_s": 11.5
+     },
+     {
+      "class": "e_frontage_right",
+      "label": "東側平面側車道右轉中正一路",
+      "n": 3,
+      "avg_wait_s": 22.666666666666668
+     }
+    ]
+   }
+  },
+  {
+   "scenario": "off_peak_balanced",
+   "layout": "after",
+   "seed": 20261224,
+   "id": 22,
+   "fixed": {
+    "mode": "fixed",
+    "arrived": 525,
+    "passed": 483,
+    "unfinished": 42,
+    "avg_wait_s": 30.434782608695652,
+    "p50_wait_s": 30.0,
+    "p90_wait_s": 65.0,
+    "p99_wait_s": 74.18,
+    "max_wait_s": 89,
+    "max_queue": {
+     "ns": 0,
+     "ew": 0
+    },
+    "ambulances": 4,
+    "ambulances_passed": 4,
+    "ambulance_avg_s": 41.0,
+    "ambulance_max_s": 68,
+    "avg_wait_by_turn": {
+     "left": null,
+     "straight": null,
+     "right": null
+    },
+    "max_queue_by_junction": {
+     "w": 33,
+     "e": 28
+    },
+    "link_full_s": {
+     "eastbound": 0,
+     "westbound": 0
+    },
+    "weaving_conflicts": 0,
+    "avg_wait_by_route": [
+     {
+      "class": "w_eb",
+      "label": "中正一路東行（西側進入）",
+      "n": 109,
+      "avg_wait_s": 26.68807339449541
+     },
+     {
+      "class": "e_wb",
+      "label": "中正一路西行（東側進入）",
+      "n": 99,
+      "avg_wait_s": 41.96969696969697
+     },
+     {
+      "class": "w_off_ramp_right",
+      "label": "西側下匝道右轉中正一路",
+      "n": 46,
+      "avg_wait_s": 28.434782608695652
+     },
+     {
+      "class": "w_off_ramp_straight",
+      "label": "西側下匝道直行平面道路",
+      "n": 34,
+      "avg_wait_s": 27.88235294117647
+     },
+     {
+      "class": "w_frontage_on_ramp",
+      "label": "西側平面側車道直行上國道",
+      "n": 48,
+      "avg_wait_s": 30.270833333333332
+     },
+     {
+      "class": "w_frontage_straight",
+      "label": "西側平面側車道直行平面道路",
+      "n": 18,
+      "avg_wait_s": 25.444444444444443
+     },
+     {
+      "class": "w_frontage_right",
+      "label": "西側平面側車道右轉中正一路",
+      "n": 2,
+      "avg_wait_s": 21.5
+     },
+     {
+      "class": "e_off_ramp_right",
+      "label": "東側下匝道右轉中正一路",
+      "n": 46,
+      "avg_wait_s": 28.956521739130434
+     },
+     {
+      "class": "e_off_ramp_straight",
+      "label": "東側下匝道直行平面道路",
+      "n": 29,
+      "avg_wait_s": 30.413793103448278
+     },
+     {
+      "class": "e_frontage_on_ramp",
+      "label": "東側平面側車道直行上國道",
+      "n": 39,
+      "avg_wait_s": 24.641025641025642
+     },
+     {
+      "class": "e_frontage_straight",
+      "label": "東側平面側車道直行平面道路",
+      "n": 11,
+      "avg_wait_s": 19.181818181818183
+     },
+     {
+      "class": "e_frontage_right",
+      "label": "東側平面側車道右轉中正一路",
+      "n": 2,
+      "avg_wait_s": 20.0
+     }
+    ]
+   },
+   "smart": {
+    "mode": "smart",
+    "arrived": 525,
+    "passed": 504,
+    "unfinished": 21,
+    "avg_wait_s": 19.375,
+    "p50_wait_s": 18.0,
+    "p90_wait_s": 37.0,
+    "p99_wait_s": 61.93999999999994,
+    "max_wait_s": 67,
+    "max_queue": {
+     "ns": 0,
+     "ew": 0
+    },
+    "ambulances": 4,
+    "ambulances_passed": 4,
+    "ambulance_avg_s": 1.25,
+    "ambulance_max_s": 4,
+    "avg_wait_by_turn": {
+     "left": null,
+     "straight": null,
+     "right": null
+    },
+    "max_queue_by_junction": {
+     "w": 27,
+     "e": 23
+    },
+    "link_full_s": {
+     "eastbound": 0,
+     "westbound": 0
+    },
+    "weaving_conflicts": 0,
+    "avg_wait_by_route": [
+     {
+      "class": "w_eb",
+      "label": "中正一路東行（西側進入）",
+      "n": 115,
+      "avg_wait_s": 23.46086956521739
+     },
+     {
+      "class": "e_wb",
+      "label": "中正一路西行（東側進入）",
+      "n": 110,
+      "avg_wait_s": 27.3
+     },
+     {
+      "class": "w_off_ramp_right",
+      "label": "西側下匝道右轉中正一路",
+      "n": 46,
+      "avg_wait_s": 16.91304347826087
+     },
+     {
+      "class": "w_off_ramp_straight",
+      "label": "西側下匝道直行平面道路",
+      "n": 34,
+      "avg_wait_s": 16.08823529411765
+     },
+     {
+      "class": "w_frontage_on_ramp",
+      "label": "西側平面側車道直行上國道",
+      "n": 50,
+      "avg_wait_s": 15.24
+     },
+     {
+      "class": "w_frontage_straight",
+      "label": "西側平面側車道直行平面道路",
+      "n": 19,
+      "avg_wait_s": 13.526315789473685
+     },
+     {
+      "class": "w_frontage_right",
+      "label": "西側平面側車道右轉中正一路",
+      "n": 3,
+      "avg_wait_s": 11.666666666666666
+     },
+     {
+      "class": "e_off_ramp_right",
+      "label": "東側下匝道右轉中正一路",
+      "n": 46,
+      "avg_wait_s": 11.543478260869565
+     },
+     {
+      "class": "e_off_ramp_straight",
+      "label": "東側下匝道直行平面道路",
+      "n": 29,
+      "avg_wait_s": 13.413793103448276
+     },
+     {
+      "class": "e_frontage_on_ramp",
+      "label": "東側平面側車道直行上國道",
+      "n": 39,
+      "avg_wait_s": 14.076923076923077
+     },
+     {
+      "class": "e_frontage_straight",
+      "label": "東側平面側車道直行平面道路",
+      "n": 11,
+      "avg_wait_s": 19.272727272727273
+     },
+     {
+      "class": "e_frontage_right",
+      "label": "東側平面側車道右轉中正一路",
+      "n": 2,
+      "avg_wait_s": 2.0
+     }
+    ]
+   }
+  },
+  {
+   "scenario": "off_peak_balanced",
+   "layout": "after",
+   "seed": 20261225,
+   "id": 23,
+   "fixed": {
+    "mode": "fixed",
+    "arrived": 560,
+    "passed": 531,
+    "unfinished": 29,
+    "avg_wait_s": 29.252354048964218,
+    "p50_wait_s": 26.0,
+    "p90_wait_s": 65.0,
+    "p99_wait_s": 73.0,
+    "max_wait_s": 75,
+    "max_queue": {
+     "ns": 0,
+     "ew": 0
+    },
+    "ambulances": 4,
+    "ambulances_passed": 4,
+    "ambulance_avg_s": 41.0,
+    "ambulance_max_s": 68,
+    "avg_wait_by_turn": {
+     "left": null,
+     "straight": null,
+     "right": null
+    },
+    "max_queue_by_junction": {
+     "w": 28,
+     "e": 29
+    },
+    "link_full_s": {
+     "eastbound": 0,
+     "westbound": 0
+    },
+    "weaving_conflicts": 0,
+    "avg_wait_by_route": [
+     {
+      "class": "w_eb",
+      "label": "中正一路東行（西側進入）",
+      "n": 116,
+      "avg_wait_s": 29.732758620689655
+     },
+     {
+      "class": "e_wb",
+      "label": "中正一路西行（東側進入）",
+      "n": 100,
+      "avg_wait_s": 36.01
+     },
+     {
+      "class": "w_off_ramp_right",
+      "label": "西側下匝道右轉中正一路",
+      "n": 53,
+      "avg_wait_s": 27.471698113207548
+     },
+     {
+      "class": "w_off_ramp_straight",
+      "label": "西側下匝道直行平面道路",
+      "n": 43,
+      "avg_wait_s": 19.441860465116278
+     },
+     {
+      "class": "w_frontage_on_ramp",
+      "label": "西側平面側車道直行上國道",
+      "n": 54,
+      "avg_wait_s": 27.22222222222222
+     },
+     {
+      "class": "w_frontage_straight",
+      "label": "西側平面側車道直行平面道路",
+      "n": 12,
+      "avg_wait_s": 11.916666666666666
+     },
+     {
+      "class": "w_frontage_right",
+      "label": "西側平面側車道右轉中正一路",
+      "n": 10,
+      "avg_wait_s": 30.1
+     },
+     {
+      "class": "e_off_ramp_right",
+      "label": "東側下匝道右轉中正一路",
+      "n": 47,
+      "avg_wait_s": 30.51063829787234
+     },
+     {
+      "class": "e_off_ramp_straight",
+      "label": "東側下匝道直行平面道路",
+      "n": 32,
+      "avg_wait_s": 30.75
+     },
+     {
+      "class": "e_frontage_on_ramp",
+      "label": "東側平面側車道直行上國道",
+      "n": 48,
+      "avg_wait_s": 27.291666666666668
+     },
+     {
+      "class": "e_frontage_straight",
+      "label": "東側平面側車道直行平面道路",
+      "n": 11,
+      "avg_wait_s": 35.90909090909091
+     },
+     {
+      "class": "e_frontage_right",
+      "label": "東側平面側車道右轉中正一路",
+      "n": 5,
+      "avg_wait_s": 30.8
+     }
+    ]
+   },
+   "smart": {
+    "mode": "smart",
+    "arrived": 560,
+    "passed": 540,
+    "unfinished": 20,
+    "avg_wait_s": 19.016666666666666,
+    "p50_wait_s": 18.0,
+    "p90_wait_s": 37.0,
+    "p99_wait_s": 55.610000000000014,
+    "max_wait_s": 67,
+    "max_queue": {
+     "ns": 0,
+     "ew": 0
+    },
+    "ambulances": 4,
+    "ambulances_passed": 4,
+    "ambulance_avg_s": 2.0,
+    "ambulance_max_s": 4,
+    "avg_wait_by_turn": {
+     "left": null,
+     "straight": null,
+     "right": null
+    },
+    "max_queue_by_junction": {
+     "w": 24,
+     "e": 17
+    },
+    "link_full_s": {
+     "eastbound": 0,
+     "westbound": 0
+    },
+    "weaving_conflicts": 0,
+    "avg_wait_by_route": [
+     {
+      "class": "w_eb",
+      "label": "中正一路東行（西側進入）",
+      "n": 124,
+      "avg_wait_s": 18.233870967741936
+     },
+     {
+      "class": "e_wb",
+      "label": "中正一路西行（東側進入）",
+      "n": 106,
+      "avg_wait_s": 29.78301886792453
+     },
+     {
+      "class": "w_off_ramp_right",
+      "label": "西側下匝道右轉中正一路",
+      "n": 52,
+      "avg_wait_s": 14.75
+     },
+     {
+      "class": "w_off_ramp_straight",
+      "label": "西側下匝道直行平面道路",
+      "n": 41,
+      "avg_wait_s": 17.73170731707317
+     },
+     {
+      "class": "w_frontage_on_ramp",
+      "label": "西側平面側車道直行上國道",
+      "n": 53,
+      "avg_wait_s": 15.49056603773585
+     },
+     {
+      "class": "w_frontage_straight",
+      "label": "西側平面側車道直行平面道路",
+      "n": 12,
+      "avg_wait_s": 10.416666666666666
+     },
+     {
+      "class": "w_frontage_right",
+      "label": "西側平面側車道右轉中正一路",
+      "n": 10,
+      "avg_wait_s": 14.1
+     },
+     {
+      "class": "e_off_ramp_right",
+      "label": "東側下匝道右轉中正一路",
+      "n": 46,
+      "avg_wait_s": 16.0
+     },
+     {
+      "class": "e_off_ramp_straight",
+      "label": "東側下匝道直行平面道路",
+      "n": 32,
+      "avg_wait_s": 17.15625
+     },
+     {
+      "class": "e_frontage_on_ramp",
+      "label": "東側平面側車道直行上國道",
+      "n": 48,
+      "avg_wait_s": 16.520833333333332
+     },
+     {
+      "class": "e_frontage_straight",
+      "label": "東側平面側車道直行平面道路",
+      "n": 11,
+      "avg_wait_s": 14.545454545454545
+     },
+     {
+      "class": "e_frontage_right",
+      "label": "東側平面側車道右轉中正一路",
+      "n": 5,
+      "avg_wait_s": 6.4
+     }
+    ]
+   }
+  },
+  {
+   "scenario": "off_peak_balanced",
+   "layout": "after",
+   "seed": 20261226,
+   "id": 24,
+   "fixed": {
+    "mode": "fixed",
+    "arrived": 530,
+    "passed": 509,
+    "unfinished": 21,
+    "avg_wait_s": 35.216110019646365,
+    "p50_wait_s": 36.0,
+    "p90_wait_s": 67.0,
+    "p99_wait_s": 76.92000000000002,
+    "max_wait_s": 114,
+    "max_queue": {
+     "ns": 0,
+     "ew": 0
+    },
+    "ambulances": 4,
+    "ambulances_passed": 4,
+    "ambulance_avg_s": 41.0,
+    "ambulance_max_s": 68,
+    "avg_wait_by_turn": {
+     "left": null,
+     "straight": null,
+     "right": null
+    },
+    "max_queue_by_junction": {
+     "w": 41,
+     "e": 30
+    },
+    "link_full_s": {
+     "eastbound": 0,
+     "westbound": 0
+    },
+    "weaving_conflicts": 0,
+    "avg_wait_by_route": [
+     {
+      "class": "w_eb",
+      "label": "中正一路東行（西側進入）",
+      "n": 115,
+      "avg_wait_s": 36.07826086956522
+     },
+     {
+      "class": "e_wb",
+      "label": "中正一路西行（東側進入）",
+      "n": 100,
+      "avg_wait_s": 46.81
+     },
+     {
+      "class": "w_off_ramp_right",
+      "label": "西側下匝道右轉中正一路",
+      "n": 61,
+      "avg_wait_s": 36.09836065573771
+     },
+     {
+      "class": "w_off_ramp_straight",
+      "label": "西側下匝道直行平面道路",
+      "n": 33,
+      "avg_wait_s": 38.121212121212125
+     },
+     {
+      "class": "w_frontage_on_ramp",
+      "label": "西側平面側車道直行上國道",
+      "n": 60,
+      "avg_wait_s": 27.166666666666668
+     },
+     {
+      "class": "w_frontage_straight",
+      "label": "西側平面側車道直行平面道路",
+      "n": 15,
+      "avg_wait_s": 21.733333333333334
+     },
+     {
+      "class": "w_frontage_right",
+      "label": "西側平面側車道右轉中正一路",
+      "n": 2,
+      "avg_wait_s": 34.0
+     },
+     {
+      "class": "e_off_ramp_right",
+      "label": "東側下匝道右轉中正一路",
+      "n": 41,
+      "avg_wait_s": 28.585365853658537
+     },
+     {
+      "class": "e_off_ramp_straight",
+      "label": "東側下匝道直行平面道路",
+      "n": 30,
+      "avg_wait_s": 31.133333333333333
+     },
+     {
+      "class": "e_frontage_on_ramp",
+      "label": "東側平面側車道直行上國道",
+      "n": 38,
+      "avg_wait_s": 27.710526315789473
+     },
+     {
+      "class": "e_frontage_straight",
+      "label": "東側平面側車道直行平面道路",
+      "n": 8,
+      "avg_wait_s": 31.0
+     },
+     {
+      "class": "e_frontage_right",
+      "label": "東側平面側車道右轉中正一路",
+      "n": 6,
+      "avg_wait_s": 34.0
+     }
+    ]
+   },
+   "smart": {
+    "mode": "smart",
+    "arrived": 530,
+    "passed": 511,
+    "unfinished": 19,
+    "avg_wait_s": 20.545988258317024,
+    "p50_wait_s": 21.0,
+    "p90_wait_s": 39.0,
+    "p99_wait_s": 58.69999999999993,
+    "max_wait_s": 64,
+    "max_queue": {
+     "ns": 0,
+     "ew": 0
+    },
+    "ambulances": 4,
+    "ambulances_passed": 4,
+    "ambulance_avg_s": 2.0,
+    "ambulance_max_s": 4,
+    "avg_wait_by_turn": {
+     "left": null,
+     "straight": null,
+     "right": null
+    },
+    "max_queue_by_junction": {
+     "w": 26,
+     "e": 23
+    },
+    "link_full_s": {
+     "eastbound": 0,
+     "westbound": 0
+    },
+    "weaving_conflicts": 0,
+    "avg_wait_by_route": [
+     {
+      "class": "w_eb",
+      "label": "中正一路東行（西側進入）",
+      "n": 117,
+      "avg_wait_s": 29.145299145299145
+     },
+     {
+      "class": "e_wb",
+      "label": "中正一路西行（東側進入）",
+      "n": 104,
+      "avg_wait_s": 23.53846153846154
+     },
+     {
+      "class": "w_off_ramp_right",
+      "label": "西側下匝道右轉中正一路",
+      "n": 59,
+      "avg_wait_s": 17.084745762711865
+     },
+     {
+      "class": "w_off_ramp_straight",
+      "label": "西側下匝道直行平面道路",
+      "n": 33,
+      "avg_wait_s": 20.363636363636363
+     },
+     {
+      "class": "w_frontage_on_ramp",
+      "label": "西側平面側車道直行上國道",
+      "n": 58,
+      "avg_wait_s": 17.379310344827587
+     },
+     {
+      "class": "w_frontage_straight",
+      "label": "西側平面側車道直行平面道路",
+      "n": 15,
+      "avg_wait_s": 17.6
+     },
+     {
+      "class": "w_frontage_right",
+      "label": "西側平面側車道右轉中正一路",
+      "n": 2,
+      "avg_wait_s": 12.5
+     },
+     {
+      "class": "e_off_ramp_right",
+      "label": "東側下匝道右轉中正一路",
+      "n": 41,
+      "avg_wait_s": 10.975609756097562
+     },
+     {
+      "class": "e_off_ramp_straight",
+      "label": "東側下匝道直行平面道路",
+      "n": 30,
+      "avg_wait_s": 13.4
+     },
+     {
+      "class": "e_frontage_on_ramp",
+      "label": "東側平面側車道直行上國道",
+      "n": 38,
+      "avg_wait_s": 15.763157894736842
+     },
+     {
+      "class": "e_frontage_straight",
+      "label": "東側平面側車道直行平面道路",
+      "n": 8,
+      "avg_wait_s": 15.375
+     },
+     {
+      "class": "e_frontage_right",
+      "label": "東側平面側車道右轉中正一路",
+      "n": 6,
+      "avg_wait_s": 15.0
+     }
+    ]
+   }
+  }
+ ]
+}
