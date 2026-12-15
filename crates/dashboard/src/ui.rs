@@ -14,6 +14,7 @@ use signalforge_shared::{
 use wasm_bindgen::JsValue;
 
 use crate::anim::{perf_now, prefers_reduced_motion};
+use crate::link_fmt::{fmt_rtt, fmt_size_compare, short_fingerprint};
 use crate::net::{ConnStatus, post_empty, post_json};
 use crate::state::{Refs, Sig, ToastKind, toast};
 
@@ -600,6 +601,19 @@ fn HealthCard() -> impl IntoView {
             })
         }
     };
+    // transport 為 None（感知層還沒連上過）或健康資料未到時顯示「—」
+    let transport_line = move |f: fn(&signalforge_shared::api::TransportInfo) -> String| {
+        move || {
+            health.with(|h| {
+                h.as_ref()
+                    .and_then(|h| h.sensor.transport.as_ref())
+                    .map(f)
+                    .unwrap_or_else(|| "—".to_string())
+            })
+        }
+    };
+    let transport_title =
+        move |f: fn(&signalforge_shared::api::TransportInfo) -> String| move || transport_line(f)();
     let ctrl_line = move |f: fn(&signalforge_shared::api::ControllerHealth) -> String| {
         move || {
             health.with(|h| {
@@ -645,6 +659,23 @@ fn HealthCard() -> impl IntoView {
                 <dt class="text-slate-500">"已收上報／遲到丟棄"</dt>
                 <dd class="text-right tabular-nums text-slate-200">
                     {sensor_line(|s| format!("{} ／ {}", s.reports_received, s.reports_stale))}
+                </dd>
+                <dt class="text-slate-500">"對端位址"</dt>
+                <dd class="truncate text-right font-mono text-slate-200" title=transport_title(|t| t.peer.clone())>
+                    {transport_line(|t| t.peer.clone())}
+                </dd>
+                <dt class="text-slate-500">"對端憑證指紋"</dt>
+                <dd
+                    class="truncate text-right font-mono text-slate-200"
+                    title=transport_title(|t| t.peer_sha256.clone())
+                >
+                    {transport_line(|t| short_fingerprint(&t.peer_sha256))}
+                </dd>
+                <dt class="text-slate-500">"握手次數"</dt>
+                <dd class="text-right tabular-nums text-slate-200">{transport_line(|t| t.handshakes.to_string())}</dd>
+                <dt class="text-slate-500">"回應大小"</dt>
+                <dd class="text-right tabular-nums text-slate-200">
+                    {transport_line(|t| format!("{} B", t.ack_cbor_bytes))}
                 </dd>
                 <dt class="text-slate-500">"感知層版本・運行"</dt>
                 <dd class="truncate text-right tabular-nums text-slate-200">
@@ -1074,11 +1105,22 @@ pub fn FeaturesPanel() -> impl IntoView {
         v
     });
 
-    // 3 CoAP over DTLS 1.3 + CBOR：感知層實際連線方式
+    // 3 CoAP over DTLS 1.3 + CBOR：感知層實際連線方式（全部是 /api/health 的實測值）
     let coap = Signal::derive(move || {
         let mut v: Facts = Vec::new();
         if let Some(h) = sig.health.get() {
             v.push(("連線", h.sensor.link.clone()));
+            match &h.sensor.transport {
+                Some(t) => {
+                    v.push(("加密", t.dtls_version.clone()));
+                    v.push((
+                        "上報大小",
+                        fmt_size_compare(t.report_cbor_bytes, t.report_json_bytes),
+                    ));
+                    v.push(("CoAP 往返", fmt_rtt(t.rtt_us)));
+                }
+                None => v.push(("狀態", "等待感知層連線".to_string())),
+            }
             v.push(("已收上報", h.sensor.reports_received.to_string()));
             v.push(("遲到丟棄", h.sensor.reports_stale.to_string()));
         }

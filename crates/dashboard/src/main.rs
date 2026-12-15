@@ -7,6 +7,7 @@ mod app;
 mod chart;
 mod draw;
 mod gfx;
+mod link_fmt;
 mod net;
 mod perf;
 mod scene;
