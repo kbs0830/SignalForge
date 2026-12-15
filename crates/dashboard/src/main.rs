@@ -14,6 +14,7 @@ mod experiment;
 mod follow;
 mod gesture;
 mod gfx;
+mod lab;
 mod link_fmt;
 mod net;
 mod perf;

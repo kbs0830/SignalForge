@@ -81,6 +81,102 @@
     }
   }
 
+
+  /* 路口實驗室 */
+  .lab-wrap {
+    aspect-ratio: 16 / 10;
+    width: 100%;
+    max-height: calc(100svh - 12rem);
+    margin-inline: auto;
+  }
+  @media (max-width: 639px) {
+    .lab-wrap {
+      aspect-ratio: 1 / 1;
+      max-height: none;
+    }
+  }
+  .nav-tab {
+    display: inline-flex;
+    min-height: 2.5rem;
+    align-items: center;
+    border-radius: 0.55rem;
+    padding: 0.2rem 0.85rem;
+    font-size: 0.8125rem;
+    color: #94a3b8;
+    border: 1px solid transparent;
+  }
+  .nav-tab:hover {
+    color: #fff;
+    background: #1a232d;
+  }
+  .nav-tab-on {
+    color: #fff;
+    background: rgb(56 189 248 / 0.16);
+    border-color: rgb(56 189 248 / 0.5);
+  }
+  .nav-tab:focus-visible {
+    outline: 2px solid #38bdf8;
+    outline-offset: 2px;
+  }
+  .fld {
+    min-height: 2.75rem;
+    width: 100%;
+    min-width: 0;
+    border-radius: 0.6rem;
+    border: 1px solid rgb(255 255 255 / 0.12);
+    background: #121921;
+    padding: 0.35rem 0.6rem;
+    font-size: 0.8125rem;
+    color: #e2e8f0;
+  }
+  .fld:focus-visible {
+    outline: 2px solid #38bdf8;
+    outline-offset: 2px;
+  }
+  .cite summary {
+    display: inline-flex;
+    min-height: 1.75rem;
+    cursor: pointer;
+    align-items: center;
+    font-size: 0.6875rem;
+    color: #7dd3fc;
+    text-decoration: underline;
+    text-decoration-color: rgb(125 211 252 / 0.4);
+    text-underline-offset: 3px;
+  }
+  .cite summary:focus-visible {
+    outline: 2px solid #38bdf8;
+    outline-offset: 2px;
+  }
+  .cite-body {
+    margin-top: 0.25rem;
+    border-radius: 0.5rem;
+    border: 1px solid rgb(255 255 255 / 0.07);
+    background: #0a0e13;
+    padding: 0.5rem 0.65rem;
+    font-size: 0.75rem;
+    line-height: 1.55;
+    color: #94a3b8;
+  }
+  .num-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 0.6875rem;
+    font-variant-numeric: tabular-nums;
+  }
+  .num-table th,
+  .num-table td {
+    padding: 0.2rem 0.45rem;
+    text-align: right;
+    vertical-align: top;
+    border-bottom: 1px solid rgb(255 255 255 / 0.05);
+    color: #aab6c6;
+  }
+  .num-table thead th {
+    font-weight: 600;
+    color: #94a3b8;
+  }
+
   /* 分段按鈕 */
   .seg-group {
     display: inline-flex;
