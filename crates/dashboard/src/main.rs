@@ -8,8 +8,11 @@ mod app;
 mod chart;
 mod controls;
 mod draw;
+mod epoch;
 mod exp_fmt;
 mod experiment;
+mod follow;
+mod gesture;
 mod gfx;
 mod link_fmt;
 mod net;
@@ -17,9 +20,14 @@ mod perf;
 mod scene;
 mod state;
 mod ui;
+mod viewctl;
 mod world;
 
 fn main() {
     console_error_panic_hook::set_once();
     leptos::mount::mount_to_body(app::App);
+    // WASM 起來了：移除 index.html 的載入提示
+    if let Some(el) = leptos::prelude::document().get_element_by_id("boot") {
+        el.remove();
+    }
 }

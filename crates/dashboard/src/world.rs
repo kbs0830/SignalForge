@@ -221,6 +221,17 @@ impl Path {
     }
 }
 
+impl Path {
+    /// 同 `at`，但 `d < 0`（還在起點後面的車道上）時沿第一段往回延伸，不夾在起點。
+    pub fn at_ext(&self, d: f64) -> (f64, f64, f64) {
+        if d >= 0.0 {
+            return self.at(d);
+        }
+        let (x, y, h) = self.at(0.0);
+        (x + d * h.cos(), y + d * h.sin(), h)
+    }
+}
+
 struct Builder {
     pts: Vec<(f64, f64)>,
 }
@@ -428,6 +439,15 @@ mod tests {
         // 往西轉完，朝向接近 π
         let (_, _, h_end) = p.at(p.len);
         assert!((h_end.abs() - PI).abs() < 0.2, "{h_end}");
+    }
+
+    #[test]
+    fn 軌跡往回延伸_起點後面仍在車道直線上() {
+        let p = build_path(Arm::Frontage, 1, Dest::OnRamp, true);
+        let (x0, y0, h0) = p.at(0.0);
+        let (x, y, h) = p.at_ext(-23.0);
+        assert!((x - x0).abs() < 1e-9 && ((y0 - y) - 23.0).abs() < 1e-9 && h == h0);
+        assert_eq!(p.at_ext(5.0), p.at(5.0));
     }
 
     #[test]

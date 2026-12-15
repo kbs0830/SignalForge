@@ -20,11 +20,13 @@ console_error_panic_hook.workspace = true
 [dependencies.web-sys]
 workspace = true
 features = [
+    "AddEventListenerOptions",
     "CanvasGradient",
     "CanvasRenderingContext2d",
     "console",
     "CssStyleDeclaration",
     "Document",
+    "DomRect",
     "Element",
     "Event",
     "EventSource",
@@ -34,9 +36,12 @@ features = [
     "HtmlElement",
     "MediaQueryList",
     "MessageEvent",
+    "MouseEvent",
     "Performance",
+    "PointerEvent",
     "RequestCache",
     "TextMetrics",
+    "WheelEvent",
     "Window",
 ]
 

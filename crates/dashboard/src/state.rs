@@ -53,7 +53,7 @@ pub struct Sig {
     pub latency_avg: RwSignal<Option<f64>>,
     pub latency_n: RwSignal<usize>,
     pub clock: RwSignal<Option<ClockSample>>,
-    pub fps: RwSignal<Option<f64>>,
+    pub fps: RwSignal<Option<crate::perf::FpsSummary>>,
     pub frame: RwSignal<Option<FrameSummary>>,
     pub geometry: RwSignal<Option<GeometryResponse>>,
     /// 有控制請求正在送，避免連按。
@@ -67,6 +67,10 @@ pub struct Sig {
     /// 倒數用的時鐘：每 250 ms 更新一次的 `performance.now()`。
     pub tick_ms: RwSignal<f64>,
     pub view: RwSignal<View>,
+    /// 最近一次切換情境的累計基準；`None` 表示開頁後還沒切換過（顯示全部累計）。
+    pub epoch: RwSignal<Option<crate::epoch::Epoch>>,
+    /// 使用者在場景上的縮放與平移（拖曳、滾輪、雙指）。
+    pub user_view: RwSignal<crate::viewctl::UserView>,
     /// 對照實驗列表（`GET /api/experiments`）；`None` 表示還沒讀到。
     pub experiments: RwSignal<Option<ExperimentList>>,
     pub exp_error: RwSignal<Option<String>>,
@@ -94,6 +98,8 @@ impl Sig {
             local_cd: RwSignal::new([0.0; 6]),
             tick_ms: RwSignal::new(0.0),
             view: RwSignal::new(View::Full),
+            epoch: RwSignal::new(None),
+            user_view: RwSignal::new(crate::viewctl::UserView::RESET),
             experiments: RwSignal::new(None),
             exp_error: RwSignal::new(None),
             exp_busy: RwSignal::new(false),
@@ -142,6 +148,8 @@ pub struct Rt {
     pub stream: Option<Stream>,
     /// 收到最近一筆 `state` 時的 `performance.now()`；0 表示還沒收過。
     pub state_recv_ms: f64,
+    /// 上一筆狀態的情境，偵測切換用。
+    pub last_scenario: Option<signalforge_shared::types::Scenario>,
 }
 
 impl Rt {
@@ -159,6 +167,7 @@ impl Rt {
             frames: FrameStats::default(),
             stream: None,
             state_recv_ms: 0.0,
+            last_scenario: None,
         }
     }
 }

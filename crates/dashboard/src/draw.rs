@@ -18,6 +18,7 @@ use crate::gfx::{
 };
 use crate::scene::{Car, Mode, Scene};
 use crate::state::View;
+use crate::viewctl::UserView;
 use crate::world::{
     self, BOX_B, BOX_L, BOX_R, BOX_T, CAR_L, CAR_W, CX, CY, EB_STOP, Frame, GAP, LW, N_STOP,
     ROAD_Y, WB_STOP, WORLD_BOTTOM, WORLD_H, WORLD_TOP, WORLD_W, XW, XWALK, build_path, guide_rgb,
@@ -53,14 +54,18 @@ struct Cam {
     ty: f64,
 }
 
-fn camera(fit: Fit, view: View) -> Cam {
+fn camera(fit: Fit, view: View, uv: UserView) -> Cam {
     let (vx, vy, vw, vh) = view_rect(view);
     let scale = (fit.css_w / vw).min(fit.css_h / vh);
-    Cam {
+    let base = (
         scale,
-        tx: (fit.css_w - vw * scale) / 2.0 - vx * scale,
-        ty: (fit.css_h - vh * scale) / 2.0 - vy * scale,
-    }
+        (fit.css_w - vw * scale) / 2.0 - vx * scale,
+        (fit.css_h - vh * scale) / 2.0 - vy * scale,
+    );
+    let (scale, tx, ty) = uv
+        .clamped(fit.css_w, fit.css_h)
+        .compose(base, fit.css_w, fit.css_h);
+    Cam { scale, tx, ty }
 }
 
 fn apply_cam(ctx: &CanvasRenderingContext2d, fit: Fit, cam: Cam) {
@@ -74,6 +79,8 @@ struct LayerKey {
     px_h: u32,
     view: View,
     after: bool,
+    /// 鏡頭（縮放、平移）量化後的值，變了就重畫快取層。
+    cam_q: [i64; 3],
 }
 
 struct Layer {
@@ -101,16 +108,28 @@ impl SceneRenderer {
         }
     }
 
-    pub fn draw(&mut self, canvas: &HtmlCanvasElement, scene: &Scene, view: View, now_ms: f64) {
+    pub fn draw(
+        &mut self,
+        canvas: &HtmlCanvasElement,
+        scene: &Scene,
+        view: View,
+        uv: UserView,
+        now_ms: f64,
+    ) {
         let (Some(ctx), Some(fit)) = (context_2d(canvas), fit_canvas(canvas)) else {
             return;
         };
-        let cam = camera(fit, view);
+        let cam = camera(fit, view, uv);
         let key = LayerKey {
             px_w: fit.px_w,
             px_h: fit.px_h,
             view,
             after: scene.after,
+            cam_q: [
+                (cam.scale * 1000.0).round() as i64,
+                (cam.tx * 4.0).round() as i64,
+                (cam.ty * 4.0).round() as i64,
+            ],
         };
         if self.key != Some(key) || self.base.is_none() || self.fg.is_none() {
             self.rebuild(key, fit, cam);
@@ -122,7 +141,7 @@ impl SceneRenderer {
             let _ = ctx.draw_image_with_html_canvas_element(&b.canvas, 0.0, 0.0);
         }
         apply_cam(&ctx, fit, cam);
-        paint_dynamic(&ctx, scene, now_ms);
+        paint_dynamic(&ctx, scene, now_ms, cam.scale);
         ctx.xform(1.0, 0.0, 0.0, 1.0, 0.0, 0.0);
         if let Some(f) = &self.fg {
             let _ = ctx.draw_image_with_html_canvas_element(&f.canvas, 0.0, 0.0);
@@ -130,7 +149,7 @@ impl SceneRenderer {
         apply_cam(&ctx, fit, cam);
         paint_overlay(&ctx, scene, now_ms);
         ctx.xform(fit.dpr, 0.0, 0.0, fit.dpr, 0.0, 0.0);
-        paint_hud(&ctx, scene, fit);
+        paint_hud(&ctx, scene, fit, cam);
     }
 
     fn rebuild(&mut self, key: LayerKey, fit: Fit, cam: Cam) {
@@ -488,14 +507,15 @@ fn paint_labels(ctx: &CanvasRenderingContext2d) {
     let t = |s: &str, x: f64, y: f64| ctx.text_at(s, x, y, 11.0, "500", LABEL, "center");
     t("中正一路", 120.0, 598.0);
     t("中正一路", 1080.0, 442.0);
-    t("平面側車道", 300.0, 192.0);
-    t("下匝道", 420.0, 214.0);
-    t("武營路・三多路", 300.0, 868.0);
-    t("上匝道", 452.0, 776.0);
-    t("平面側車道", 900.0, 848.0);
-    t("下匝道", 780.0, 826.0);
-    t("東側便道", 900.0, 172.0);
-    t("上匝道", 748.0, 264.0);
+    // 路名標籤放在四周的狀態牌、左上／右上／左下的浮層（HUD）都碰不到的位置
+    t("平面側車道", 300.0, 268.0);
+    t("下匝道", 420.0, 290.0);
+    t("武營路・三多路", 300.0, 812.0);
+    t("上匝道", 452.0, 752.0);
+    t("平面側車道", 900.0, 772.0);
+    t("下匝道", 780.0, 750.0);
+    t("東側便道", 900.0, 228.0);
+    t("上匝道", 748.0, 288.0);
 }
 
 fn paint_viaduct(ctx: &CanvasRenderingContext2d) {
@@ -610,7 +630,7 @@ fn lane_span(arm: Arm) -> (f64, f64) {
     (a.min(b) - LW / 2.0, a.max(b) + LW / 2.0)
 }
 
-fn paint_dynamic(ctx: &CanvasRenderingContext2d, scene: &Scene, now_ms: f64) {
+fn paint_dynamic(ctx: &CanvasRenderingContext2d, scene: &Scene, now_ms: f64, scale: f64) {
     let Some(st) = &scene.live else {
         return;
     };
@@ -629,7 +649,9 @@ fn paint_dynamic(ctx: &CanvasRenderingContext2d, scene: &Scene, now_ms: f64) {
         }
     }
     paint_overflow(ctx, scene);
+    paint_ped_zones(ctx, scene, st, scale);
     paint_peds(ctx, scene, st);
+    paint_ambulance_mark(ctx, scene, scale);
     for f in &scene.flashes {
         let k = f.age / crate::scene::FLASH_S;
         let r = 10.0 + k * 38.0;
@@ -919,14 +941,110 @@ fn paint_overflow(ctx: &CanvasRenderingContext2d, scene: &Scene) {
     }
 }
 
+/// 世界座標下的救護車位置（排隊中或在路上）。
+fn ambulance_pos(scene: &Scene) -> Option<(f64, f64)> {
+    scene
+        .lanes
+        .iter()
+        .flat_map(|l| l.cars.iter())
+        .chain(scene.movers.iter())
+        .find(|c| c.amb)
+        .map(|c| (c.x, c.y))
+}
+
+/// 救護車的光暈與標籤：全景縮得很小時也要一眼看到（大小以螢幕像素為準）。
+fn paint_ambulance_mark(ctx: &CanvasRenderingContext2d, scene: &Scene, scale: f64) {
+    let Some((x, y)) = ambulance_pos(scene) else {
+        return;
+    };
+    let k = (1.0 / scale).max(1.0);
+    let pulse = 0.5 + 0.5 * (scene.time * 6.0).sin();
+    let rgb = if (scene.time * 5.0) % 1.0 < 0.5 {
+        AMB_RED
+    } else {
+        AMB_BLUE
+    };
+    ctx.glow(x, y, (26.0 + 10.0 * pulse) * k, rgb, 0.55);
+    ctx.stroke_c(&rgba(rgb, 0.55 + 0.4 * pulse), 2.0 * k);
+    ctx.circle_path(x, y, (15.0 + 6.0 * pulse) * k);
+    ctx.stroke();
+    let (w, h) = (52.0 * k, 17.0 * k);
+    let (cx, cy) = (x, y - 24.0 * k);
+    ctx.fill_rrect(
+        "rgba(190,18,60,0.95)",
+        cx - w / 2.0,
+        cy - h / 2.0,
+        w,
+        h,
+        8.0 * k,
+    );
+    ctx.text_at(
+        "救護車",
+        cx,
+        cy + 0.5 * k,
+        11.0 * k,
+        "700",
+        "#fff",
+        "center",
+    );
+}
+
+/// 行人按鈕觸發後：亮起正在放行行人的斑馬線（脈動的黃色帶），並標明「行人過街中」。
+fn paint_ped_zones(ctx: &CanvasRenderingContext2d, scene: &Scene, st: &LiveState, scale: f64) {
+    let w = st.intersection(Junction::W);
+    let ped_phase = matches!(w.signal, SignalState::Pedestrian { .. });
+    let hold = w.ped_hold_s > 0;
+    if !ped_phase && !hold {
+        return;
+    }
+    let pulse = 0.5 + 0.5 * (scene.time * 4.0).sin();
+    let k = (1.0 / scale).max(1.0);
+    let lines = crate::scene::ped_lines(ped_phase);
+    for (a, b) in &lines {
+        ctx.save();
+        ctx.set_line_cap("round");
+        ctx.stroke_c(&rgba(YELLOW, 0.22 + 0.2 * pulse), 13.0);
+        ctx.begin_path();
+        ctx.move_to(a.0, a.1);
+        ctx.line_to(b.0, b.1);
+        ctx.stroke();
+        ctx.stroke_c(&rgba((255, 244, 200), 0.85), 1.6);
+        dash(ctx, 5.0, 4.0);
+        ctx.begin_path();
+        ctx.move_to(a.0, a.1);
+        ctx.line_to(b.0, b.1);
+        ctx.stroke();
+        ctx.restore();
+    }
+    let (a, b) = lines[0];
+    let (mx, my) = ((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0 - 20.0 * k);
+    let text = if ped_phase {
+        "行人過街中・四向停止"
+    } else {
+        "行人過街中・右轉暫停"
+    };
+    let fs = 11.0 * k;
+    let tw = ctx.text_width(text, fs, "700") + 16.0 * k;
+    ctx.fill_rrect(
+        "rgba(120,90,10,0.95)",
+        mx - tw / 2.0,
+        my - 9.0 * k,
+        tw,
+        18.0 * k,
+        9.0 * k,
+    );
+    ctx.text_at(text, mx, my + 0.5 * k, fs, "700", "#fef08a", "center");
+}
+
 fn paint_peds(ctx: &CanvasRenderingContext2d, scene: &Scene, st: &LiveState) {
     const TONES: [&str; 4] = ["#fcd34d", "#f9a8d4", "#93c5fd", "#fdba74"];
     for p in &scene.peds {
         let x = p.from.0 + (p.to.0 - p.from.0) * p.t;
         let y = p.from.1 + (p.to.1 - p.from.1) * p.t;
         let bob = (p.phase).sin() * 0.5;
-        ctx.fill_circle(TONES[p.tone % 4], x + bob, y, 2.4);
-        ctx.fill_circle("rgba(10,15,21,0.65)", x + bob, y, 1.0);
+        ctx.fill_circle("rgba(255,255,255,0.9)", x + bob, y, 3.6);
+        ctx.fill_circle(TONES[p.tone % 4], x + bob, y, 2.9);
+        ctx.fill_circle("rgba(10,15,21,0.65)", x + bob, y, 1.1);
     }
     if st.pedestrian_pending {
         let pulse = 0.5 + 0.5 * (scene.time * 5.0).sin();
@@ -1054,7 +1172,7 @@ fn paint_overlay(ctx: &CanvasRenderingContext2d, scene: &Scene, now_ms: f64) {
     }
 }
 
-fn paint_hud(ctx: &CanvasRenderingContext2d, scene: &Scene, fit: Fit) {
+fn paint_hud(ctx: &CanvasRenderingContext2d, scene: &Scene, fit: Fit, cam: Cam) {
     let Some(st) = &scene.live else {
         ctx.text_at(
             "等待第一筆資料…",
@@ -1173,5 +1291,55 @@ fn paint_hud(ctx: &CanvasRenderingContext2d, scene: &Scene, fit: Fit) {
             "center",
         );
     }
+    paint_ambulance_edge(ctx, scene, fit, cam);
     let _ = (y_eb(0), y_wb(0));
+}
+
+/// 救護車在畫面外（放大或平移後）：在邊緣畫一個指向它的箭頭。
+fn paint_ambulance_edge(ctx: &CanvasRenderingContext2d, scene: &Scene, fit: Fit, cam: Cam) {
+    let Some((ax, ay)) = ambulance_pos(scene) else {
+        return;
+    };
+    let (sx, sy) = (cam.scale * ax + cam.tx, cam.scale * ay + cam.ty);
+    let m = 22.0;
+    if sx >= m && sx <= fit.css_w - m && sy >= m && sy <= fit.css_h - m {
+        return;
+    }
+    let (cx, cy) = (fit.css_w / 2.0, fit.css_h / 2.0);
+    let (dx, dy) = (sx - cx, sy - cy);
+    let kx = if dx.abs() > 1e-6 {
+        (cx - m) / dx.abs()
+    } else {
+        f64::INFINITY
+    };
+    let ky = if dy.abs() > 1e-6 {
+        (cy - m) / dy.abs()
+    } else {
+        f64::INFINITY
+    };
+    let k = kx.min(ky).min(1.0);
+    let (px, py) = (cx + dx * k, cy + dy * k);
+    let ang = dy.atan2(dx);
+    let pulse = 0.5 + 0.5 * (scene.time * 6.0).sin();
+    ctx.save();
+    let _ = ctx.translate(px, py);
+    let _ = ctx.rotate(ang);
+    ctx.glow(0.0, 0.0, 26.0, AMB_RED, 0.5 + 0.3 * pulse);
+    ctx.begin_path();
+    ctx.move_to(12.0, 0.0);
+    ctx.line_to(-8.0, -9.0);
+    ctx.line_to(-8.0, 9.0);
+    ctx.close_path();
+    ctx.fill_c("#ef2d4f");
+    ctx.fill();
+    ctx.stroke_c("#fff", 1.5);
+    ctx.stroke();
+    ctx.restore();
+    let (lx, ly) = (px - ang.cos() * 34.0, py - ang.sin() * 22.0);
+    let (lx, ly) = (
+        lx.clamp(30.0, fit.css_w - 30.0),
+        ly.clamp(14.0, fit.css_h - 14.0),
+    );
+    ctx.fill_rrect("rgba(190,18,60,0.95)", lx - 24.0, ly - 9.0, 48.0, 18.0, 9.0);
+    ctx.text_at("救護車", lx, ly + 0.5, 11.0, "700", "#fff", "center");
 }
