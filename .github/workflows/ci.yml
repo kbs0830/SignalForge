@@ -31,6 +31,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: backend
+          # 測試失敗時也存快取，重跑才不必重編 DuckDB
+          cache-on-failure: true
       - run: cargo fmt --all -- --check
       - run: >
           cargo clippy
@@ -39,6 +41,7 @@ jobs:
       - run: >
           cargo test
           -p signalforge-shared -p signalforge-controller -p signalforge-link -p signalforge-simulator
+          --no-fail-fast
 
   # 儀表板（WASM）：clippy 與主機端純邏輯測試
   dashboard-check:
