@@ -179,3 +179,137 @@ pub struct ApiError {
     pub message: String,
     pub retry_after_s: Option<u32>,
 }
+
+// ───────────────────────── 對照實驗（階段 3） ─────────────────────────
+
+/// 實驗預設的模擬時長：規格第 9 節「各 10 分鐘模擬時間」。
+pub const EXPERIMENT_DEFAULT_DURATION_S: u32 = 600;
+/// 實驗預設每隔幾秒排一台救護車（兩模式同一份時刻表，方向南北、東西輪流）。
+pub const EXPERIMENT_DEFAULT_AMBULANCE_EVERY_S: u32 = 120;
+/// 等待分布直方圖每格的寬度（秒）。
+pub const WAIT_HISTOGRAM_BIN_S: u32 = 10;
+
+const fn default_duration_s() -> u32 {
+    EXPERIMENT_DEFAULT_DURATION_S
+}
+
+const fn default_ambulance_every_s() -> u32 {
+    EXPERIMENT_DEFAULT_AMBULANCE_EVERY_S
+}
+
+/// `POST /api/experiments/run` 的請求：同一個種子、同一個情境，固定與智慧各跑一次。
+///
+/// 只接受穩態情境（尖峰不對稱、離峰均衡）；突發壅塞是暫態展示，不做穩態對照（規格第 5 節）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExperimentRequest {
+    pub scenario: Scenario,
+    pub seed: u64,
+    /// 模擬時長（秒），60–3600。
+    #[serde(default = "default_duration_s")]
+    pub duration_s: u32,
+    /// 每隔幾秒排一台救護車；0 表示這次實驗不放救護車。
+    #[serde(default = "default_ambulance_every_s")]
+    pub ambulance_every_s: u32,
+}
+
+/// 等待分布的一格：等待秒數落在 `[from_s, to_s)` 的一般車輛數。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HistogramBin {
+    pub from_s: u32,
+    pub to_s: u32,
+    pub count: u64,
+}
+
+/// 一個配時模式在一次實驗裡的指標。等待時間只算一般車輛，救護車另計。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ModeMetrics {
+    pub mode: Mode,
+    /// 實驗期間到達的一般車輛。
+    pub arrived: u64,
+    /// 實驗期間駛離的一般車輛（總通過）。
+    pub passed: u64,
+    /// 實驗結束時還在排隊的一般車輛；它們沒有駛離時間，不算進等待統計，數量照實列出。
+    pub unfinished: u64,
+    /// 已駛離一般車輛的平均等待（秒）。沒有任何車駛離時為 `None`。
+    pub avg_wait_s: Option<f64>,
+    pub p50_wait_s: Option<f64>,
+    pub p90_wait_s: Option<f64>,
+    pub p99_wait_s: Option<f64>,
+    pub max_wait_s: Option<u32>,
+    /// 等待分布，每格 [`WAIT_HISTOGRAM_BIN_S`] 秒，從 0 開始連續到最大等待所在的那一格。
+    pub wait_histogram: Vec<HistogramBin>,
+    /// 實驗期間兩向各自的最大排隊數。
+    pub max_queue: PerDir<u32>,
+    /// 排進來的救護車數與其中已駛離的數量。
+    pub ambulances: u32,
+    pub ambulances_passed: u32,
+    /// 救護車從出現在路口到駛離的平均與最長秒數（只算已駛離的）。
+    pub ambulance_avg_s: Option<f64>,
+    pub ambulance_max_s: Option<u32>,
+}
+
+/// 一次實驗各步驟實際花的時間（毫秒，實測）。
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct ExperimentTimings {
+    /// 兩個模式的批次模擬（虛擬時鐘、不 sleep）。
+    pub simulate_ms: f64,
+    /// 寫入 SQLite。
+    pub store_ms: f64,
+    /// DuckDB 載入、算指標、匯出 Parquet 與 CSV。
+    pub analyze_ms: f64,
+    /// 模擬秒數總和（兩模式）÷ 模擬實際花的秒數，即實測加速倍率。
+    pub speedup: f64,
+}
+
+/// 一次實驗的摘要（`GET /api/experiments` 的列表項目，也是 `run` 的回應）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ExperimentSummary {
+    pub id: u64,
+    /// 建立時間（Unix 毫秒）。
+    pub created_ms: u64,
+    pub scenario: Scenario,
+    pub seed: u64,
+    pub duration_s: u32,
+    pub ambulance_every_s: u32,
+    pub fixed: ModeMetrics,
+    pub smart: ModeMetrics,
+    pub timings: ExperimentTimings,
+    /// 寫進 SQLite 的列數：每秒時序與逐台紀錄（兩模式合計）。
+    pub tick_rows: u64,
+    pub vehicle_rows: u64,
+    /// 分析用的 DuckDB 版本（`SELECT version()` 的實際值）。
+    pub duckdb_version: String,
+}
+
+/// `GET /api/experiments` 的回應。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ExperimentList {
+    /// `run` 端點是否開放（有設定管理 token）。儀表板據此決定要不要顯示執行說明。
+    pub run_enabled: bool,
+    /// 新的在前。
+    pub experiments: Vec<ExperimentSummary>,
+}
+
+/// `GET /api/experiments/{id}/export` 的查詢參數。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExportFormat {
+    Csv,
+    Parquet,
+}
+
+/// 匯出哪一張表：逐台紀錄或每秒時序。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExportTable {
+    #[default]
+    Vehicles,
+    Ticks,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExportQuery {
+    pub format: ExportFormat,
+    #[serde(default)]
+    pub table: ExportTable,
+}

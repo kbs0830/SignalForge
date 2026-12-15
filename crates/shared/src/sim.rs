@@ -211,6 +211,16 @@ impl Intersection {
         Some((id, dir, self.now_s - v.arrival_s))
     }
 
+    /// 目前還在排隊的所有車（含等待中的救護車），依方向、再依隊伍順序（隊首在前）列出。
+    ///
+    /// 唯讀。實驗結束時用它把「還沒駛離」的車也記進逐台紀錄。
+    pub fn queued_vehicles(&self) -> Vec<(Direction, Vehicle)> {
+        Direction::ALL
+            .into_iter()
+            .flat_map(|dir| self.lanes[dir].queue.iter().map(move |v| (dir, *v)))
+            .collect()
+    }
+
     /// 救護車到達：排到該方向隊首（前車讓道）。已有救護車在等時不重複加入。
     pub fn spawn_ambulance(&mut self, direction: Direction) -> Option<u64> {
         if self.ambulance.is_some() {
@@ -495,6 +505,36 @@ mod tests {
         assert_eq!(s.ambulance(), None);
         // 救護車不計入一般車輛統計
         assert_eq!(s.stats(Direction::NorthSouth).passed, 0);
+    }
+
+    #[test]
+    fn 列出排隊中的車_與排隊數及統計一致() {
+        let mut s = sim(21, Scenario::PeakAsymmetric);
+        for t in 0..90 {
+            s.tick(fixed_light(t, 20));
+        }
+        let amb = s.spawn_ambulance(Direction::EastWest).unwrap();
+        let queued = s.queued_vehicles();
+        for dir in Direction::ALL {
+            let n = queued.iter().filter(|(d, _)| *d == dir).count();
+            assert_eq!(n as u32, s.queue_len(dir));
+        }
+        // 救護車在該方向隊首
+        let first_ew = queued
+            .iter()
+            .find(|(d, _)| *d == Direction::EastWest)
+            .unwrap();
+        assert_eq!(first_ew.1.id, amb);
+        assert_eq!(first_ew.1.kind, VehicleKind::Ambulance);
+        // 車輛守恆：到達 = 通過 + 還在排的一般車輛
+        for dir in Direction::ALL {
+            let waiting_cars = queued
+                .iter()
+                .filter(|(d, v)| *d == dir && v.kind == VehicleKind::Car)
+                .count() as u64;
+            let st = s.stats(dir);
+            assert_eq!(st.arrived, st.passed + waiting_cars);
+        }
     }
 
     #[test]

@@ -6,10 +6,14 @@
 //!
 //! DTLS 金鑰來自 `--env-file`（或環境變數 `SF_ENV_FILE`）指到的檔案，沒給就讀環境變數 `SF_DTLS_*`。
 //! 缺金鑰時直接結束，沒有任何「改走行程內模擬」或明文的後備。
+//!
+//! 管理 token（保護 `POST /api/experiments/run`）：環境變數 `SF_ADMIN_TOKEN`，或同一個 env 檔裡的同名鍵。
+//! 沒設定或少於 32 字元時實驗端點關閉；controller 其他功能照常。
 
 mod coap;
 mod config;
 mod engine;
+mod experiment;
 mod http;
 mod machine;
 
@@ -25,6 +29,8 @@ use tracing_subscriber::EnvFilter;
 
 use crate::config::Config;
 use crate::engine::Engine;
+use crate::experiment::ExperimentService;
+use crate::experiment::auth::{AdminAuth, AuthStatus, ENV_ADMIN_TOKEN, MIN_TOKEN_LEN};
 
 #[tokio::main]
 async fn main() -> ExitCode {
@@ -66,11 +72,31 @@ async fn run() -> Result<()> {
         .await
         .with_context(|| format!("無法綁定 {}", cfg.server.bind))?;
 
+    let admin = AdminAuth::new(experiment::auth::resolve_token(env_file.as_deref())?.as_deref());
+    match admin.status() {
+        AuthStatus::Enabled => {
+            tracing::info!("管理 token 已設定：實驗端點開放（需帶 Bearer token）")
+        }
+        AuthStatus::NotSet => tracing::warn!(
+            "未設定管理 token（{ENV_ADMIN_TOKEN}），實驗端點關閉；可用 `sf-keygen --admin-token` 產生"
+        ),
+        AuthStatus::TooShort => {
+            tracing::warn!("管理 token（{ENV_ADMIN_TOKEN}）少於 {MIN_TOKEN_LEN} 字元，實驗端點關閉")
+        }
+    }
+    let experiments = ExperimentService::open(cfg.storage.data_dir.clone(), cfg.timing.clone())
+        .await
+        .with_context(|| format!("無法開啟實驗資料夾 {}", cfg.storage.data_dir.display()))?;
+    tracing::info!(
+        data_dir = %experiments.data_dir().display(),
+        "實驗儲存就緒（SQLite WAL）"
+    );
+
     let (engine, handle) = Engine::new(&cfg, coap::LINK);
     tokio::spawn(engine.run());
     let (coap_local, _coap_tasks) = coap::start(coap_server, handle.clone());
 
-    let app = http::router(handle, &cfg);
+    let app = http::router(handle, experiments, admin, &cfg);
     tracing::info!(
         http = %listener.local_addr()?,
         coap = %coap_local,

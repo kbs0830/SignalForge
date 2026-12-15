@@ -2,6 +2,10 @@
 //!
 //! 展示期間控制端點不驗 token（要讓老師也能按），防濫用做在這裡：
 //! 每 IP 限流在本檔，救護車與情境的 20 秒全站冷卻在引擎裡。
+//!
+//! 對照實驗端點（階段 3）：`POST /api/experiments/run` **必須帶管理 token**（`Authorization: Bearer`），
+//! 沒設定 token 時端點關閉；它與控制端點共用每 IP 限流，但不受 20 秒冷卻影響。
+//! `GET /api/experiments` 與匯出是公開的唯讀端點。
 
 use std::convert::Infallible;
 use std::net::{IpAddr, Ipv6Addr, SocketAddr};
@@ -9,7 +13,9 @@ use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::time::Duration;
 
-use axum::extract::{ConnectInfo, Request, State};
+use axum::body::{Body, Bytes};
+use axum::extract::rejection::{JsonRejection, PathRejection, QueryRejection};
+use axum::extract::{ConnectInfo, Path, Query, Request, State};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::sse::{Event, KeepAlive, Sse};
@@ -21,26 +27,41 @@ use governor::clock::{Clock, DefaultClock};
 use governor::{DefaultKeyedRateLimiter, Quota, RateLimiter};
 use serde::Serialize;
 use signalforge_shared::api::{
-    AmbulanceRequest, ApiError, ControlOk, ModeRequest, ScenarioRequest,
+    AmbulanceRequest, ApiError, ControlOk, ExperimentList, ExperimentRequest, ExportQuery,
+    ModeRequest, ScenarioRequest,
 };
+use tokio::io::AsyncReadExt;
 use tokio_stream::wrappers::{BroadcastStream, WatchStream};
 use tower_http::compression::CompressionLayer;
 use tower_http::services::ServeDir;
 
 use crate::config::{Config, LimitsConfig};
 use crate::engine::{Control, ControlError, EngineHandle, now_ms};
+use crate::experiment::auth::AdminAuth;
+use crate::experiment::{ExperimentError, ExperimentService};
 
 /// SSE 心跳間隔：避免 Cloudflare Tunnel 中間層把閒置連線切掉。
 const SSE_PING: Duration = Duration::from_secs(15);
 
+/// 匯出檔串流時每次讀多少位元組。
+const EXPORT_CHUNK: usize = 64 * 1024;
+
 #[derive(Clone)]
 struct AppState {
     engine: EngineHandle,
+    experiments: ExperimentService,
+    admin: Arc<AdminAuth>,
 }
 
-pub fn router(engine: EngineHandle, cfg: &Config) -> Router {
+pub fn router(
+    engine: EngineHandle,
+    experiments: ExperimentService,
+    admin: AdminAuth,
+    cfg: &Config,
+) -> Router {
     let limiter = Arc::new(Limiter::new(&cfg.limits));
     tokio::spawn(limiter.clone().cleanup_loop());
+    let admin = Arc::new(admin);
 
     let control = Router::new()
         .route("/mode", post(set_mode))
@@ -48,6 +69,12 @@ pub fn router(engine: EngineHandle, cfg: &Config) -> Router {
         .route("/ambulance", post(ambulance))
         .route("/pedestrian", post(pedestrian))
         .route("/reset", post(reset))
+        .route_layer(middleware::from_fn_with_state(limiter.clone(), rate_limit));
+
+    // 執行實驗：先過每 IP 限流（外層），再驗管理 token（內層），最後才解析 body
+    let run = Router::new()
+        .route("/api/experiments/run", post(run_experiment))
+        .route_layer(middleware::from_fn_with_state(admin.clone(), require_admin))
         .route_layer(middleware::from_fn_with_state(limiter, rate_limit));
 
     if !cfg.server.static_dir.join("index.html").exists() {
@@ -61,11 +88,18 @@ pub fn router(engine: EngineHandle, cfg: &Config) -> Router {
         .route("/api/state", get(get_state))
         .route("/api/stream", get(stream_sse))
         .route("/api/health", get(get_health))
+        .route("/api/experiments", get(list_experiments))
+        .route("/api/experiments/{id}/export", get(export_experiment))
+        .merge(run)
         .nest("/api/control", control)
         .fallback_service(ServeDir::new(&cfg.server.static_dir))
         // 壓縮傳輸（WASM、JS、CSS、JSON）；預設不壓 SSE，不會造成推播被緩衝
         .layer(CompressionLayer::new())
-        .with_state(AppState { engine })
+        .with_state(AppState {
+            engine,
+            experiments,
+            admin,
+        })
 }
 
 // ---------- 狀態與健康 ----------
@@ -189,6 +223,165 @@ fn api_error(
             .insert(header::RETRY_AFTER, HeaderValue::from(secs));
     }
     response
+}
+
+// ---------- 對照實驗 ----------
+
+/// 驗證管理 token。沒設定 token 時端點關閉（403），帶錯一律 401，不透露錯在哪。
+async fn require_admin(
+    State(admin): State<Arc<AdminAuth>>,
+    request: Request,
+    next: Next,
+) -> Response {
+    if !admin.enabled() {
+        return api_error(
+            StatusCode::FORBIDDEN,
+            "experiments_disabled",
+            "未設定管理 token，實驗端點關閉".to_owned(),
+            None,
+        );
+    }
+    let presented = request
+        .headers()
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok());
+    if !admin.verify(presented) {
+        let mut response = api_error(
+            StatusCode::UNAUTHORIZED,
+            "unauthorized",
+            "未授權".to_owned(),
+            None,
+        );
+        response
+            .headers_mut()
+            .insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
+        return response;
+    }
+    next.run(request).await
+}
+
+async fn run_experiment(
+    State(app): State<AppState>,
+    body: Result<Json<ExperimentRequest>, JsonRejection>,
+) -> Response {
+    let Json(req) = match body {
+        Ok(json) => json,
+        Err(e) => {
+            return api_error(
+                StatusCode::BAD_REQUEST,
+                "invalid_request",
+                format!(
+                    "請求內容不是合法的實驗參數（需要 scenario、seed，可選 duration_s、ambulance_every_s）：{}",
+                    e.body_text()
+                ),
+                None,
+            );
+        }
+    };
+    match app.experiments.run(req).await {
+        Ok(summary) => no_store(Json(summary)),
+        Err(e) => experiment_error(e),
+    }
+}
+
+fn experiment_error(e: ExperimentError) -> Response {
+    match e {
+        ExperimentError::Invalid(message) => {
+            api_error(StatusCode::BAD_REQUEST, "invalid_request", message, None)
+        }
+        ExperimentError::Busy => api_error(
+            StatusCode::CONFLICT,
+            "experiment_busy",
+            "已有實驗在執行，請等它跑完再試".to_owned(),
+            None,
+        ),
+        ExperimentError::Internal(e) => {
+            tracing::error!(error = %format!("{e:#}"), "實驗執行失敗");
+            api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "experiment_failed",
+                "實驗執行失敗，詳見伺服器紀錄".to_owned(),
+                None,
+            )
+        }
+    }
+}
+
+async fn list_experiments(State(app): State<AppState>) -> Response {
+    match app.experiments.list().await {
+        Ok(experiments) => no_store(Json(ExperimentList {
+            run_enabled: app.admin.enabled(),
+            experiments,
+        })),
+        Err(e) => experiment_error(ExperimentError::Internal(e)),
+    }
+}
+
+async fn export_experiment(
+    State(app): State<AppState>,
+    id: Result<Path<u64>, PathRejection>,
+    query: Result<Query<ExportQuery>, QueryRejection>,
+) -> Response {
+    let not_found = || {
+        api_error(
+            StatusCode::NOT_FOUND,
+            "not_found",
+            "找不到這次實驗或它的匯出檔".to_owned(),
+            None,
+        )
+    };
+    // 編號不是數字：一律當作找不到，不透露路徑解析的細節
+    let Ok(Path(id)) = id else {
+        return not_found();
+    };
+    let Ok(Query(query)) = query else {
+        return api_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_request",
+            "查詢參數不合法：format 必須是 csv 或 parquet，table 必須是 vehicles 或 ticks"
+                .to_owned(),
+            None,
+        );
+    };
+    let file = match app
+        .experiments
+        .export_file(id, query.format, query.table)
+        .await
+    {
+        Ok(Some(file)) => file,
+        Ok(None) => return not_found(),
+        Err(e) => return experiment_error(ExperimentError::Internal(e)),
+    };
+    let opened = match tokio::fs::File::open(&file.path).await {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return not_found(),
+        Err(e) => return experiment_error(ExperimentError::Internal(e.into())),
+    };
+    // 一塊一塊讀、一塊一塊送；讀到錯誤就送出錯誤並結束，不重試
+    let stream = stream::unfold(Some(opened), |state| async move {
+        let mut f = state?;
+        let mut buf = vec![0u8; EXPORT_CHUNK];
+        match f.read(&mut buf).await {
+            Ok(0) => None,
+            Ok(n) => {
+                buf.truncate(n);
+                Some((Ok::<_, std::io::Error>(Bytes::from(buf)), Some(f)))
+            }
+            Err(e) => Some((Err(e), None)),
+        }
+    });
+    let disposition = format!("attachment; filename=\"{}\"", file.filename);
+    (
+        [
+            (header::CONTENT_TYPE, file.content_type.to_owned()),
+            (header::CONTENT_DISPOSITION, disposition),
+            (header::CONTENT_LENGTH, file.len.to_string()),
+            (header::CACHE_CONTROL, "no-store".to_owned()),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_owned()),
+        ],
+        Body::from_stream(stream),
+    )
+        .into_response()
 }
 
 // ---------- 每 IP 限流 ----------
@@ -332,5 +525,463 @@ mod tests {
         let local: SocketAddr = "127.0.0.1:50000".parse().unwrap();
         assert_eq!(client_ip(local, &headers(None)), local.ip());
         assert_eq!(client_ip(local, &headers(Some("not-an-ip"))), local.ip());
+    }
+
+    // ---------- 對照實驗端點 ----------
+
+    use axum::body::to_bytes;
+    use signalforge_shared::api::ExperimentSummary;
+    use tower::ServiceExt;
+
+    use crate::engine::Engine;
+    use crate::experiment::test_support::{TempDir, temp_dir};
+
+    /// 測試用管理 token：在測試內自己組，不讀任何 secrets。
+    const TEST_TOKEN: &str = "0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0";
+
+    struct TestApp {
+        router: Router,
+        experiments: ExperimentService,
+        /// 最後一個欄位：其他欄位（含資料庫連線）先釋放，才刪資料夾。
+        dir: TempDir,
+    }
+
+    async fn test_app(token: Option<&str>) -> TestApp {
+        let dir = temp_dir("http");
+        let cfg = Config::default();
+        let (_engine, handle) = Engine::new(&cfg, "test");
+        let experiments = ExperimentService::open(dir.to_path_buf(), cfg.timing.clone())
+            .await
+            .unwrap();
+        let router = router(handle, experiments.clone(), AdminAuth::new(token), &cfg);
+        TestApp {
+            router,
+            experiments,
+            dir,
+        }
+    }
+
+    fn req(method: &str, uri: &str, auth: Option<&str>, body: Option<&str>) -> Request {
+        let mut builder = axum::http::Request::builder().method(method).uri(uri);
+        if let Some(a) = auth {
+            builder = builder.header(header::AUTHORIZATION, a);
+        }
+        if body.is_some() {
+            builder = builder.header(header::CONTENT_TYPE, "application/json");
+        }
+        let mut request = builder
+            .body(Body::from(body.unwrap_or_default().to_owned()))
+            .unwrap();
+        request.extensions_mut().insert(ConnectInfo(
+            "203.0.113.7:4000".parse::<SocketAddr>().unwrap(),
+        ));
+        request
+    }
+
+    async fn send(app: &TestApp, request: Request) -> (StatusCode, HeaderMap, Bytes) {
+        let response = app.router.clone().oneshot(request).await.unwrap();
+        let (parts, body) = response.into_parts();
+        let bytes = to_bytes(body, 64 * 1024 * 1024).await.unwrap();
+        (parts.status, parts.headers, bytes)
+    }
+
+    fn bearer(token: &str) -> String {
+        format!("Bearer {token}")
+    }
+
+    fn run_body(scenario: &str, seed: u64, duration_s: u32) -> String {
+        format!(r#"{{"scenario":"{scenario}","seed":{seed},"duration_s":{duration_s}}}"#)
+    }
+
+    fn api_error_of(bytes: &Bytes) -> ApiError {
+        serde_json::from_slice(bytes).unwrap_or_else(|e| panic!("不是 ApiError：{e}"))
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn 沒設定_token_實驗端點關閉() {
+        let app = test_app(None).await;
+        let (status, _, body) = send(
+            &app,
+            req(
+                "POST",
+                "/api/experiments/run",
+                Some(&bearer(TEST_TOKEN)),
+                Some(&run_body("peak_asymmetric", 1, 60)),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        let e = api_error_of(&body);
+        assert_eq!(e.error, "experiments_disabled");
+        assert!(
+            e.message.contains("未設定管理 token，實驗端點關閉"),
+            "{}",
+            e.message
+        );
+
+        // 列表仍可讀，並告知 run 沒開
+        let (status, _, body) = send(&app, req("GET", "/api/experiments", None, None)).await;
+        assert_eq!(status, StatusCode::OK);
+        let list: ExperimentList = serde_json::from_slice(&body).unwrap();
+        assert!(!list.run_enabled);
+        assert!(list.experiments.is_empty());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn token_太短也是關閉() {
+        let app = test_app(Some("short-token")).await;
+        let (status, _, _) = send(
+            &app,
+            req(
+                "POST",
+                "/api/experiments/run",
+                Some(&bearer("short-token")),
+                Some(&run_body("peak_asymmetric", 1, 60)),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn 錯的或沒帶_token_一律_401_不透露差別() {
+        let app = test_app(Some(TEST_TOKEN)).await;
+        let body = run_body("peak_asymmetric", 1, 60);
+        let wrong_same_len = TEST_TOKEN.replace('0', "9");
+        let cases: Vec<Option<String>> = vec![
+            None,
+            Some(String::new()),
+            Some("Bearer".to_owned()),
+            Some(bearer("")),
+            Some(bearer("x")),
+            Some(bearer(&wrong_same_len)),
+            Some(bearer(&format!("{TEST_TOKEN}x"))),
+            Some(bearer(&TEST_TOKEN[1..])),
+            Some(format!("Basic {TEST_TOKEN}")),
+            Some(TEST_TOKEN.to_owned()),
+        ];
+        let mut bodies = Vec::new();
+        for auth in cases {
+            let (status, headers, bytes) = send(
+                &app,
+                req("POST", "/api/experiments/run", auth.as_deref(), Some(&body)),
+            )
+            .await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED, "{auth:?}");
+            assert_eq!(headers[header::WWW_AUTHENTICATE], "Bearer");
+            bodies.push(bytes);
+        }
+        // 每種錯法的回應內容完全一樣：看不出錯在哪、長度對不對
+        assert!(bodies.windows(2).all(|w| w[0] == w[1]));
+        assert_eq!(api_error_of(&bodies[0]).error, "unauthorized");
+        // 一次實驗都沒跑
+        assert!(app.experiments.list().await.unwrap().is_empty());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn 驗證在解析內容之前_沒帶_token_的壞_body_也是_401() {
+        let app = test_app(Some(TEST_TOKEN)).await;
+        let (status, _, _) = send(
+            &app,
+            req("POST", "/api/experiments/run", None, Some("不是 json")),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn 對的_token_跑出摘要_列表與重跑一致() {
+        let app = test_app(Some(TEST_TOKEN)).await;
+        let auth = bearer(TEST_TOKEN);
+        let body = run_body("peak_asymmetric", 20261222, 600);
+
+        let (status, headers, bytes) = send(
+            &app,
+            req("POST", "/api/experiments/run", Some(&auth), Some(&body)),
+        )
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "{}",
+            String::from_utf8_lossy(&bytes)
+        );
+        assert_eq!(headers[header::CACHE_CONTROL], "no-store");
+        let first: ExperimentSummary = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(first.seed, 20261222);
+        assert_eq!(first.duration_s, 600);
+        assert_eq!(first.ambulance_every_s, 120, "預設值");
+        assert_eq!(first.tick_rows, 1200);
+        assert!(first.timings.speedup > 0.0);
+
+        // 不受 20 秒冷卻影響：緊接著再跑一次，結果指標完全相同
+        let (status, _, bytes) = send(
+            &app,
+            req("POST", "/api/experiments/run", Some(&auth), Some(&body)),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let second: ExperimentSummary = serde_json::from_slice(&bytes).unwrap();
+        assert_ne!(first.id, second.id);
+        assert_eq!(first.fixed, second.fixed);
+        assert_eq!(first.smart, second.smart);
+
+        let (_, _, bytes) = send(&app, req("GET", "/api/experiments", None, None)).await;
+        let list: ExperimentList = serde_json::from_slice(&bytes).unwrap();
+        assert!(list.run_enabled);
+        assert_eq!(
+            list.experiments.iter().map(|e| e.id).collect::<Vec<_>>(),
+            vec![second.id, first.id],
+            "新的在前"
+        );
+        assert_eq!(list.experiments[1], first);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn 不合法的實驗請求回_400() {
+        let app = test_app(Some(TEST_TOKEN)).await;
+        let auth = bearer(TEST_TOKEN);
+        let bad = [
+            run_body("surge", 1, 600),
+            run_body("peak_asymmetric", 1, 59),
+            run_body("peak_asymmetric", 1, 3601),
+            r#"{"scenario":"off_peak_balanced","seed":1,"ambulance_every_s":3}"#.to_owned(),
+            r#"{"scenario":"不存在","seed":1}"#.to_owned(),
+            r#"{"seed":1}"#.to_owned(),
+            "不是 json".to_owned(),
+            String::new(),
+        ];
+        for body in bad {
+            let (status, _, bytes) = send(
+                &app,
+                req("POST", "/api/experiments/run", Some(&auth), Some(&body)),
+            )
+            .await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+            let e = api_error_of(&bytes);
+            assert_eq!(e.error, "invalid_request");
+            assert!(!e.message.is_empty());
+        }
+        let (_, _, bytes) = send(
+            &app,
+            req(
+                "POST",
+                "/api/experiments/run",
+                Some(&auth),
+                Some(&run_body("surge", 1, 600)),
+            ),
+        )
+        .await;
+        assert!(api_error_of(&bytes).message.contains("暫態"));
+        assert!(app.experiments.list().await.unwrap().is_empty());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn 已有實驗在跑_第二個請求回_409() {
+        let app = test_app(Some(TEST_TOKEN)).await;
+        let auth = bearer(TEST_TOKEN);
+        let body = run_body("peak_asymmetric", 1, 60);
+
+        // 手動占住名額，等同有實驗在跑
+        let guard = app.experiments.try_begin().unwrap();
+        let (status, _, bytes) = send(
+            &app,
+            req("POST", "/api/experiments/run", Some(&auth), Some(&body)),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(api_error_of(&bytes).error, "experiment_busy");
+        drop(guard);
+        let (status, _, _) = send(
+            &app,
+            req("POST", "/api/experiments/run", Some(&auth), Some(&body)),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn 真正並行的兩個請求_一個_200_一個_409() {
+        let app = test_app(Some(TEST_TOKEN)).await;
+        let auth = bearer(TEST_TOKEN);
+        let a = req(
+            "POST",
+            "/api/experiments/run",
+            Some(&auth),
+            Some(&run_body("peak_asymmetric", 1, 600)),
+        );
+        let b = req(
+            "POST",
+            "/api/experiments/run",
+            Some(&auth),
+            Some(&run_body("off_peak_balanced", 2, 600)),
+        );
+        let ((sa, _, _), (sb, _, _)) = tokio::join!(send(&app, a), send(&app, b));
+        let mut got = [sa.as_u16(), sb.as_u16()];
+        got.sort_unstable();
+        assert_eq!(got, [200, 409]);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn 執行實驗仍走每_ip_限流() {
+        let app = test_app(Some(TEST_TOKEN)).await;
+        let body = run_body("peak_asymmetric", 1, 60);
+        let mut statuses = Vec::new();
+        // 預設瞬間上限 10 次；亂猜 token 也算次數
+        for _ in 0..12 {
+            let (status, _, _) = send(
+                &app,
+                req(
+                    "POST",
+                    "/api/experiments/run",
+                    Some("Bearer wrong-guess"),
+                    Some(&body),
+                ),
+            )
+            .await;
+            statuses.push(status);
+        }
+        assert_eq!(statuses[..10], [StatusCode::UNAUTHORIZED; 10]);
+        assert_eq!(statuses[10], StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(statuses[11], StatusCode::TOO_MANY_REQUESTS);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn 匯出_標頭與內容() {
+        let app = test_app(Some(TEST_TOKEN)).await;
+        let (_, _, bytes) = send(
+            &app,
+            req(
+                "POST",
+                "/api/experiments/run",
+                Some(&bearer(TEST_TOKEN)),
+                Some(&run_body("off_peak_balanced", 20261222, 120)),
+            ),
+        )
+        .await;
+        let sum: ExperimentSummary = serde_json::from_slice(&bytes).unwrap();
+        let id = sum.id;
+
+        let cases = [
+            ("csv", "vehicles", "text/csv; charset=utf-8", "csv"),
+            ("csv", "ticks", "text/csv; charset=utf-8", "csv"),
+            (
+                "parquet",
+                "vehicles",
+                "application/vnd.apache.parquet",
+                "parquet",
+            ),
+            (
+                "parquet",
+                "ticks",
+                "application/vnd.apache.parquet",
+                "parquet",
+            ),
+        ];
+        for (format, table, content_type, ext) in cases {
+            let uri = format!("/api/experiments/{id}/export?format={format}&table={table}");
+            let (status, headers, body) = send(&app, req("GET", &uri, None, None)).await;
+            assert_eq!(status, StatusCode::OK, "{uri}");
+            assert_eq!(headers[header::CONTENT_TYPE], content_type, "{uri}");
+            assert_eq!(
+                headers[header::CONTENT_DISPOSITION],
+                format!("attachment; filename=\"signalforge-exp{id}-{table}.{ext}\""),
+                "{uri}"
+            );
+            assert_eq!(
+                headers[header::CONTENT_LENGTH],
+                body.len().to_string(),
+                "{uri}"
+            );
+            assert!(!body.is_empty());
+            if format == "parquet" {
+                assert_eq!(&body[..4], b"PAR1");
+                assert_eq!(&body[body.len() - 4..], b"PAR1");
+            } else {
+                let text = std::str::from_utf8(&body).unwrap();
+                let rows = text.lines().count() as u64 - 1;
+                let expect = if table == "ticks" {
+                    sum.tick_rows
+                } else {
+                    sum.vehicle_rows
+                };
+                assert_eq!(rows, expect, "{uri}");
+            }
+        }
+
+        // table 預設是 vehicles
+        let (status, headers, _) = send(
+            &app,
+            req(
+                "GET",
+                &format!("/api/experiments/{id}/export?format=csv"),
+                None,
+                None,
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(
+            headers[header::CONTENT_DISPOSITION]
+                .to_str()
+                .unwrap()
+                .contains("-vehicles.csv")
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn 匯出_不存在的編號_404_壞參數_400_路徑穿越無效() {
+        let app = test_app(Some(TEST_TOKEN)).await;
+        for uri in [
+            "/api/experiments/999/export?format=csv&table=ticks",
+            "/api/experiments/0/export?format=csv",
+            "/api/experiments/abc/export?format=csv",
+            "/api/experiments/..%2F..%2FCargo.toml/export?format=csv",
+            "/api/experiments/..%5C..%5Csignalforge.db/export?format=csv",
+            "/api/experiments/1%2F..%2F..%2Fx/export?format=parquet",
+            "/api/experiments/-1/export?format=csv",
+        ] {
+            let (status, _, bytes) = send(&app, req("GET", uri, None, None)).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{uri}");
+            assert_eq!(api_error_of(&bytes).error, "not_found", "{uri}");
+        }
+        for uri in [
+            "/api/experiments/1/export",
+            "/api/experiments/1/export?format=xlsx",
+            "/api/experiments/1/export?format=csv&table=../../etc/passwd",
+            "/api/experiments/1/export?format=csv&table=secrets",
+        ] {
+            let (status, _, bytes) = send(&app, req("GET", uri, None, None)).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{uri}");
+            assert_eq!(api_error_of(&bytes).error, "invalid_request", "{uri}");
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn 匯出_檔案被刪掉就_404() {
+        let app = test_app(Some(TEST_TOKEN)).await;
+        let (_, _, bytes) = send(
+            &app,
+            req(
+                "POST",
+                "/api/experiments/run",
+                Some(&bearer(TEST_TOKEN)),
+                Some(&run_body("peak_asymmetric", 5, 60)),
+            ),
+        )
+        .await;
+        let id = serde_json::from_slice::<ExperimentSummary>(&bytes)
+            .unwrap()
+            .id;
+        std::fs::remove_file(
+            app.dir
+                .join("experiments")
+                .join(id.to_string())
+                .join("ticks.csv"),
+        )
+        .unwrap();
+        let uri = format!("/api/experiments/{id}/export?format=csv&table=ticks");
+        let (status, _, _) = send(&app, req("GET", &uri, None, None)).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
     }
 }

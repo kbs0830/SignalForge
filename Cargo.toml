@@ -48,6 +48,15 @@ tracing = "0.1.45"
 tracing-subscriber = { version = "0.3.24", features = ["env-filter"] }
 anyhow = "1.0.105"
 
+# 對照實驗（階段 3）：SQLite（WAL）存原始紀錄，DuckDB 做分析並匯出 Parquet／CSV
+# sqlx 0.9.1：只開 tokio runtime、內嵌編譯的 SQLite、migrations；不開預設的 any／json，
+# 也不用編譯期檢查的 query! 巨集（一律用執行期的 sqlx::query）。`macros` 只為了 `sqlx::migrate!` 內嵌 SQL。
+sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "sqlite-bundled", "migrate", "macros"] }
+# duckdb 1.20001.0：bundled 從原始碼編進去、parquet 靜態連結（不在執行期下載 extension）
+duckdb = { version = "1.20001.0", features = ["bundled", "parquet"] }
+# 測試用：不啟動 TCP，直接對 Router 送請求
+tower = { version = "0.5.3", default-features = false, features = ["util"] }
+
 # 前端（WASM）
 leptos = { version = "0.8.23", features = ["csr"] }
 wasm-bindgen = "0.2.130"

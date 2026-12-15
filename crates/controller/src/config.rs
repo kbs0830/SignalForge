@@ -2,7 +2,7 @@
 //!
 //! - 設定檔路徑：環境變數 `SF_CONFIG`，沒設就找 `config/signalforge.toml`，都沒有就用預設值。
 //! - 環境變數覆寫：`SF__區段__欄位=值`，例如 `SF__SERVER__BIND=0.0.0.0:8787`、`SF__COAP__BIND=0.0.0.0:5684`。
-//! - DTLS 金鑰不在這裡：由 `main.rs` 用 `--env-file`／`SF_ENV_FILE` 或環境變數 `SF_DTLS_*` 載入。
+//! - 管理 token 與 DTLS 金鑰不在這裡：由 `main.rs` 用 `--env-file`／`SF_ENV_FILE` 或環境變數 `SF_DTLS_*` 載入。
 
 use std::path::PathBuf;
 
@@ -22,6 +22,7 @@ pub struct Config {
     pub timing: TimingConfig,
     pub sim: SimSection,
     pub limits: LimitsConfig,
+    pub storage: StorageConfig,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -75,6 +76,22 @@ impl Default for SimSection {
         Self {
             scenario: Scenario::PeakAsymmetric,
             mode: Mode::Smart,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct StorageConfig {
+    /// 實驗資料夾：`signalforge.db`（SQLite，WAL）與 `experiments/<編號>/` 匯出檔都放在這裡。
+    /// 相對路徑以 controller 的工作目錄為準（在 repo 根目錄啟動時就是 `data/`，已被 gitignore）。
+    pub data_dir: PathBuf,
+}
+
+impl Default for StorageConfig {
+    fn default() -> Self {
+        Self {
+            data_dir: PathBuf::from("data"),
         }
     }
 }
@@ -186,6 +203,7 @@ mod tests {
         assert_eq!(c.timing.all_red_s, 1);
         assert_eq!(c.timing.fixed_green_s, 30);
         assert_eq!(c.limits.cooldown_s, 20);
+        assert_eq!(c.storage.data_dir, PathBuf::from("data"));
     }
 
     #[test]
@@ -214,6 +232,7 @@ mod tests {
                 ("SF__SERVER__BIND", "0.0.0.0:8787"),
                 ("SF__COAP__BIND", "0.0.0.0:5684"),
                 ("SF__TIMING__FIXED_MODE_AMBULANCE_PRIORITY", "true"),
+                ("SF__STORAGE__DATA_DIR", "D:/tmp/sf-data"),
                 ("PATH", "不相干的變數"),
             ]),
         )
@@ -224,5 +243,6 @@ mod tests {
         assert_eq!(c.sim.mode, Mode::Fixed);
         assert_eq!(c.timing.fixed_green_s, 25);
         assert!(c.timing.fixed_mode_ambulance_priority);
+        assert_eq!(c.storage.data_dir, PathBuf::from("D:/tmp/sf-data"));
     }
 }

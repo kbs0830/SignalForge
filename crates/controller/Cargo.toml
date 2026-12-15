@@ -9,21 +9,26 @@ publish.workspace = true
 [dependencies]
 signalforge-shared.workspace = true
 signalforge-link.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["fs", "io-util"] }
 tokio-stream.workspace = true
 futures-util.workspace = true
 axum.workspace = true
 tower-http.workspace = true
 governor.workspace = true
 serde.workspace = true
-serde_json.workspace = true
+# float_roundtrip：摘要存成 JSON 再讀回，浮點數要逐位元相同
+serde_json = { workspace = true, features = ["float_roundtrip"] }
 toml.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 anyhow.workspace = true
+sha2.workspace = true
+sqlx.workspace = true
+duckdb.workspace = true
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util"] }
+tower.workspace = true
 
 [lints]
 workspace = true

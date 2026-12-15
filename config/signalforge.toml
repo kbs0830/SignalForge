@@ -2,6 +2,8 @@
 # 環境變數可以覆寫任何欄位：SF__區段__欄位=值，例如 SF__COAP__BIND=0.0.0.0:5684。
 # 機密（DTLS 金鑰、管理 token）不寫在這個檔：金鑰用 `--env-file secrets/controller.env`
 # （或環境變數 SF_ENV_FILE、SF_DTLS_*）載入，先跑 sf-keygen 產生。
+# 管理 token（保護 POST /api/experiments/run）是環境變數 SF_ADMIN_TOKEN，或同一個 env 檔裡的同名鍵；
+# `sf-keygen --admin-token` 會產生並寫進 secrets/controller.env。沒設定或少於 32 字元時，實驗端點關閉。
 
 [server]
 # 只綁本機：對外一律經 Cloudflare Tunnel
@@ -49,3 +51,8 @@ per_ip_burst = 10
 cooldown_s = 20
 # 保留多少秒的排隊歷史給折線圖
 history_len = 300
+
+[storage]
+# 對照實驗的資料夾：signalforge.db（SQLite，WAL）與 experiments/<編號>/ 底下的 Parquet、CSV 匯出檔。
+# 相對路徑以 controller 的工作目錄為準；data/ 已被 gitignore。
+data_dir = "data"
