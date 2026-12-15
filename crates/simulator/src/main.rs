@@ -12,23 +12,21 @@ use std::process::ExitCode;
 use anyhow::{Context, Result, anyhow};
 use signalforge_link::dtls::{DtlsConfig, read_env_file};
 use signalforge_simulator::config::{SimulatorConfig, env_file_arg};
-use tracing_subscriber::EnvFilter;
 
 #[tokio::main]
 async fn main() -> ExitCode {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
-        )
-        .init();
+    // 有設 OTEL_EXPORTER_OTLP_ENDPOINT 才匯出 OpenTelemetry，否則與先前的 tracing 輸出相同
+    let telemetry = signalforge_simulator::telemetry::init();
 
-    match real_main().await {
+    let code = match real_main().await {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("錯誤：{e:#}");
             ExitCode::FAILURE
         }
-    }
+    };
+    telemetry.shutdown().await;
+    code
 }
 
 async fn real_main() -> Result<()> {

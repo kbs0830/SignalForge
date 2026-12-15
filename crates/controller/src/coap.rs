@@ -129,6 +129,7 @@ async fn bad_payload(engine: &EngineHandle, req: &CoapRequest, error: &WireError
     CoapOutcome::BadRequest
 }
 
+#[tracing::instrument(name = "coap.on_queue", skip_all, fields(peer = %req.peer))]
 async fn on_queue(engine: &EngineHandle, req: &CoapRequest) -> CoapOutcome {
     let report = match decode_report(&req.payload) {
         Ok(r) => r,

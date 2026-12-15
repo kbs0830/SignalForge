@@ -1,13 +1,13 @@
 # 技術版本＋特色對照表
 
 > 規格第 0 節與驗收清單要求的交付物。
-> 目前狀態：**階段 3 完成（2026-12-15）。dimpl、coap-lite、minicbor（階段 2）與 sqlx、duckdb（階段 3）已實際使用並跑過。** 後端與前端版本是 `Cargo.lock` 與實際建置的值；尚未加入依賴的（OpenTelemetry 系列、cloudflared）仍是 2026-12-15 查 crates.io 與各專案 GitHub release 的查詢值。完成時回來補上「這一版新在哪」。
+> 目前狀態：**階段 3 完成（2026-12-15）。dimpl、coap-lite、minicbor（階段 2）與 sqlx、duckdb（階段 3）已實際使用並跑過。** 後端與前端版本是 `Cargo.lock` 與實際建置的值；尚未加入依賴的（cloudflared）仍是 2026-12-15 查 crates.io 與各專案 GitHub release 的查詢值。完成時回來補上「這一版新在哪」。
 
 ## 1. 版本表
 
 「特色」欄只寫已確認的事實；標「待補」的是還沒讀該版 release notes，不先亂寫。
 
-**已對照 Cargo.lock，版本與下表一致（實際值）：** Tokio 1.54.2、Axum 0.8.9、tower-http 0.7.1、governor 0.10.4、toml 1.2.3、tracing 0.1.45、serde 1.0.230、serde_json 1.0.157、Leptos 0.8.23、wasm-bindgen 0.2.130、web-sys 0.3.107。Rust 1.100.1、Trunk 0.22.2 為已安裝的實際版本。前端已建置確認：Tailwind 4.3.5（Trunk 建置輸出）、gloo-net 0.8.0。dimpl 0.9.0、coap-lite 0.13.3、minicbor 2.3.1 已加入並實際使用（階段 2）。sqlx 0.9.1、duckdb 1.20001.0 已加入並實際使用（階段 3）；dev-dependency tower 0.5.3。OpenTelemetry 系列、cloudflared 尚未加入依賴，仍為查詢值。
+**已對照 Cargo.lock，版本與下表一致（實際值）：** Tokio 1.54.2、Axum 0.8.9、tower-http 0.7.1、governor 0.10.4、toml 1.2.3、tracing 0.1.45、serde 1.0.230、serde_json 1.0.157、Leptos 0.8.23、wasm-bindgen 0.2.130、web-sys 0.3.107。Rust 1.100.1、Trunk 0.22.2 為已安裝的實際版本。前端已建置確認：Tailwind 4.3.5（Trunk 建置輸出）、gloo-net 0.8.0。dimpl 0.9.0、coap-lite 0.13.3、minicbor 2.3.1 已加入並實際使用（階段 2）。sqlx 0.9.1、duckdb 1.20001.0 已加入並實際使用（階段 3）；dev-dependency tower 0.5.3。OpenTelemetry 系列 0.33.1／0.34.0 已加入並實際跑過（階段 4 基礎建設，匯出到自寫的最小 OTLP 接收器驗證）；cloudflared 尚未列入依賴，仍為查詢值。
 
 ### 語言與執行環境
 
@@ -60,8 +60,8 @@
 |---|---|---|---|---|
 | tracing | 0.1.45 | 2026-12-14 | 結構化日誌 | — |
 | tracing-subscriber | 0.3.24（Cargo.toml 指定） | — | 日誌輸出與 `EnvFilter` | simulator 與 controller 共用 |
-| opentelemetry／opentelemetry_sdk／opentelemetry-otlp | 0.33.1 | 2026-10-09 | traces、metrics（OTLP） | 廠商中立的標準，跨 Pi 與桌機串成同一條 trace |
-| tracing-opentelemetry | 0.34.0 | 2026-09-23 | 把 tracing 的 span 接到 OpenTelemetry | — |
+| opentelemetry／opentelemetry_sdk／opentelemetry-otlp | 0.33.1（Cargo.lock 實際值） | 2026-10-09 | traces、metrics，經 OTLP HTTP／protobuf 匯出（`crates/link/src/telemetry.rs`） | 廠商中立的標準，跨 Pi 與桌機串成同一條 trace。**只用 `http-proto` ＋ 阻塞式 reqwest、不開 gRPC 與任何 TLS 後端**：不拉 tonic／prost／h2／ring，Windows x64 與 aarch64-musl 靜態連結都編得過（simulator 的 Pi 執行檔 2.60 → 4.27 MB）；批次匯出（span 佇列 512、批次 128、每 5 秒；metrics 每 10 秒），佇列滿了丟棄新 span，不阻塞主流程。**只有設了標準環境變數 `OTEL_EXPORTER_OTLP_ENDPOINT` 才啟用**，沒設時維持原本的 tracing 輸出 |
+| tracing-opentelemetry | 0.34.0（Cargo.lock 實際值） | 2026-09-23 | 把 tracing 的 span 接到 OpenTelemetry | 現有的 `#[tracing::instrument]` 與 `tracing::info_span!` 直接變成 OTLP span；跨裝置用 W3C traceparent 的二進位形式（26 位元組）接成同一條 trace |
 
 ### 其他
 

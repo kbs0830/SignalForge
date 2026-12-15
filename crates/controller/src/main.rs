@@ -19,6 +19,7 @@ mod experiment;
 mod host_metrics;
 mod http;
 mod machine;
+mod telemetry;
 
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -28,7 +29,6 @@ use anyhow::{Context, Result, anyhow, bail};
 use signalforge_link::coap::CoapServer;
 use signalforge_link::dtls::{DtlsConfig, fingerprint_hex};
 use tokio::net::TcpListener;
-use tracing_subscriber::EnvFilter;
 
 use crate::config::Config;
 use crate::engine::Engine;
@@ -37,19 +37,18 @@ use crate::experiment::auth::{AdminAuth, AuthStatus, ENV_ADMIN_TOKEN, MIN_TOKEN_
 
 #[tokio::main]
 async fn main() -> ExitCode {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
-        )
-        .init();
+    // 有設 OTEL_EXPORTER_OTLP_ENDPOINT 才匯出 OpenTelemetry，否則與先前的 tracing 輸出相同
+    let telemetry = telemetry::init();
 
-    match run().await {
+    let code = match run().await {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("錯誤：{e:#}");
             ExitCode::FAILURE
         }
-    }
+    };
+    telemetry.shutdown().await;
+    code
 }
 
 async fn run() -> Result<()> {
