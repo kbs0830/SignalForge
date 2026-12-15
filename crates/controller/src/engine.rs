@@ -10,13 +10,14 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use signalforge_shared::api::{
-    AmbulanceView, ControllerHealth, Cooldowns, EventKind, Health, HistoryPoint, LiveEvent,
-    LiveState, SensorHealth, SensorView, StateSnapshot, TransportInfo,
+    AmbulanceView, ControllerHealth, Cooldowns, EventKind, Health, HistoryPoint, LaneView,
+    LiveEvent, LiveState, SensorHealth, SensorView, StateSnapshot, TransportInfo,
 };
+use signalforge_shared::node::per_mille;
 use signalforge_shared::wire::{
     CommandKind, DownCommand, EventReport, HealthReport, QueueReport, ReportAck, SensorEvent,
 };
-use signalforge_shared::{Direction, Mode, PerDir, Scenario, SignalState};
+use signalforge_shared::{Approach, Direction, Mode, PerDir, Scenario, SignalState, Turn};
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio::time::{Instant, MissedTickBehavior};
 
@@ -81,6 +82,50 @@ pub struct WireSample {
     /// 同一筆上報若用 JSON 編碼的長度（實算，只拿來比較）。
     pub report_json_bytes: u32,
     pub ack_cbor_bytes: u32,
+}
+
+/// controller 自己設定的車道與轉向（批次實驗用）；即時模式以感知層回報的為準，不一致時記警告。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ExpectedSim {
+    lanes: u8,
+    turn_left_pm: u16,
+    turn_right_pm: u16,
+    left_turn_headway_s: u8,
+}
+
+impl ExpectedSim {
+    fn from_config(cfg: &Config) -> Self {
+        Self {
+            lanes: cfg.sim.lanes_per_approach,
+            turn_left_pm: per_mille(cfg.sim.turn_left),
+            turn_right_pm: per_mille(cfg.sim.turn_right),
+            left_turn_headway_s: u8::try_from(cfg.sim.left_turn_headway_s).unwrap_or(u8::MAX),
+        }
+    }
+
+    /// 感知層回報的設定與自己的不同時，回傳要記的警告；沒回報（舊格式）或一致回 `None`。
+    fn mismatch(&self, h: &HealthReport) -> Option<String> {
+        let lanes = h.lanes_per_approach?;
+        let actual = (
+            lanes,
+            h.turn_left_pm.unwrap_or(self.turn_left_pm),
+            h.turn_right_pm.unwrap_or(self.turn_right_pm),
+            h.left_turn_headway_s.unwrap_or(self.left_turn_headway_s),
+        );
+        let mine = (
+            self.lanes,
+            self.turn_left_pm,
+            self.turn_right_pm,
+            self.left_turn_headway_s,
+        );
+        (actual != mine).then(|| {
+            format!(
+                "感知層的車道與轉向設定（車道 {}、左轉 {}‰、右轉 {}‰、左轉間隔 {} 秒）與 controller 的 [sim] 設定\
+                 （車道 {}、左轉 {}‰、右轉 {}‰、左轉間隔 {} 秒）不同；即時模式以感知層為準，對照實驗仍用 controller 的設定",
+                actual.0, actual.1, actual.2, actual.3, mine.0, mine.1, mine.2, mine.3
+            )
+        })
+    }
 }
 
 /// 裝置段連線的實測狀態：只由引擎的單一 task 擁有。
@@ -184,6 +229,7 @@ pub struct Engine {
     link: String,
     boot_id: u32,
     started: Instant,
+    expected_sim: ExpectedSim,
 
     machine: Machine,
     tick: u64,
@@ -233,6 +279,7 @@ impl Engine {
             link: link.into(),
             boot_id: (now_ms() / 1000) as u32,
             started: Instant::now(),
+            expected_sim: ExpectedSim::from_config(cfg),
             machine,
             tick: 0,
             scenario_desired: cfg.sim.scenario,
@@ -298,8 +345,11 @@ impl Engine {
             self.publish_health();
         }
 
+        // 智慧配時吃「關鍵車道」台數（各軸排最長的那條車道），不是整軸總和
         let queues = if online {
-            self.last_report.as_ref().map(|(_, r)| r.queues)
+            self.last_report
+                .as_ref()
+                .map(|(_, r)| r.critical_lane_queues())
         } else {
             None
         };
@@ -354,12 +404,34 @@ impl Engine {
                 self.on_sensor_event(e.event);
                 self.publish();
             }
-            Msg::SensorHealth(h) => {
-                self.sensor_health = Some(h);
-            }
+            Msg::SensorHealth(h) => self.on_sensor_health(h),
             Msg::Handshake(h) => self.on_handshake(h),
             Msg::WireSample(sample) => self.on_wire_sample(sample),
         }
+    }
+
+    fn on_sensor_health(&mut self, h: HealthReport) {
+        // 同一組不一致的設定只警告一次（健康回報每 10 秒一筆），設定改了才再警告
+        if let Some(warning) = self.expected_sim.mismatch(&h) {
+            let seen_before = self.sensor_health.as_ref().is_some_and(|prev| {
+                (
+                    prev.lanes_per_approach,
+                    prev.turn_left_pm,
+                    prev.turn_right_pm,
+                    prev.left_turn_headway_s,
+                ) == (
+                    h.lanes_per_approach,
+                    h.turn_left_pm,
+                    h.turn_right_pm,
+                    h.left_turn_headway_s,
+                )
+            });
+            if !seen_before {
+                tracing::warn!("{warning}");
+            }
+        }
+        self.sensor_health = Some(h);
+        self.publish_health();
     }
 
     fn on_handshake(&mut self, handshake: Handshake) {
@@ -599,7 +671,7 @@ impl Engine {
                 Effect::EarlySwitch { from, cross_queue } => (
                     EventKind::Phase,
                     format!(
-                        "{}向排隊 {cross_queue} 輛，{}向提前切換",
+                        "{}向關鍵車道排隊 {cross_queue} 輛，{}向提前切換",
                         from.other().label(),
                         from.label()
                     ),
@@ -681,6 +753,15 @@ impl Engine {
                 ambulance_s: self.cooldown_left(self.last_ambulance_at),
                 scenario_s: self.cooldown_left(self.last_scenario_at),
             },
+            // 車道數以感知層回報的為準；還沒收過上報（或舊格式）時用自己的設定
+            lanes_per_approach: report
+                .map(|r| r.lanes_per_approach)
+                .filter(|&n| n > 0)
+                .unwrap_or(self.expected_sim.lanes),
+            lanes: report.map_or_else(Vec::new, lane_views),
+            critical_queues: report.map_or(zero32, QueueReport::critical_lane_queues),
+            departed: report.map_or_else(Vec::new, |r| r.departed.clone()),
+            report_seq: report.map_or(0, |r| r.seq),
         }
     }
 
@@ -704,6 +785,16 @@ impl Engine {
                 uptime_s: self.sensor_health.as_ref().map(|h| h.uptime_s),
                 reports_received: self.reports_received,
                 reports_stale: self.reports_stale,
+                lanes_per_approach: self
+                    .sensor_health
+                    .as_ref()
+                    .and_then(|h| h.lanes_per_approach),
+                turn_left_pm: self.sensor_health.as_ref().and_then(|h| h.turn_left_pm),
+                turn_right_pm: self.sensor_health.as_ref().and_then(|h| h.turn_right_pm),
+                left_turn_headway_s: self
+                    .sensor_health
+                    .as_ref()
+                    .and_then(|h| h.left_turn_headway_s),
                 transport: self.transport.as_ref().map(|t| TransportInfo {
                     protocol: self.link.clone(),
                     dtls_version: t.handshake.dtls_version.clone(),
@@ -719,6 +810,29 @@ impl Engine {
             },
         }
     }
+}
+
+/// 把上報裡的車道資訊轉成給儀表板的格式；資訊不完整（舊格式、長度對不上）就是空的。
+fn lane_views(r: &QueueReport) -> Vec<LaneView> {
+    if !r.has_lane_detail() {
+        return Vec::new();
+    }
+    let n = usize::from(r.lanes_per_approach);
+    Approach::ALL
+        .into_iter()
+        .flat_map(|approach| {
+            (0..n).map(move |lane| {
+                let i = approach.index() * n + lane;
+                let queue = u32::from(r.lane_queues[i]);
+                LaneView {
+                    approach,
+                    lane: lane as u8,
+                    queue,
+                    head: Turn::unpack(r.lane_heads[i], queue as usize),
+                }
+            })
+        })
+        .collect()
 }
 
 fn placeholder_state() -> LiveState {
@@ -744,6 +858,11 @@ fn placeholder_state() -> LiveState {
         ambulance: None,
         last_ambulance_transit_s: None,
         cooldown: Cooldowns::default(),
+        lanes_per_approach: 0,
+        lanes: Vec::new(),
+        critical_queues: PerDir::new(0, 0),
+        departed: Vec::new(),
+        report_seq: 0,
     }
 }
 
@@ -764,6 +883,10 @@ fn placeholder_health() -> Health {
             uptime_s: None,
             reports_received: 0,
             reports_stale: 0,
+            lanes_per_approach: None,
+            turn_left_pm: None,
+            turn_right_pm: None,
+            left_turn_headway_s: None,
             transport: None,
         },
     }
@@ -1178,6 +1301,92 @@ mod tests {
         let t = sensor.transport.unwrap();
         assert_eq!(t.report_cbor_bytes, 120);
         assert_eq!(t.rtt_us, Some(777));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn 車道資訊進狀態_智慧配時吃關鍵車道() {
+        let h = start();
+        let mut n = node();
+        // 跑 20 秒，讓兩向都累積一些車
+        drive(&h, &mut n, 20).await;
+        let s = h.snapshot().await.unwrap().state;
+        assert_eq!(s.lanes_per_approach, 2);
+        assert_eq!(s.lanes.len(), 8);
+        let total: u32 = s.lanes.iter().map(|l| l.queue).sum();
+        assert_eq!(total, s.queues.ns + s.queues.ew);
+        for lane in &s.lanes {
+            assert!(lane.head.len() <= 8 && lane.head.len() <= lane.queue as usize);
+        }
+        assert_eq!(s.critical_queues, n.sim().critical_queues());
+        assert!(
+            s.critical_queues.ns < s.queues.ns || s.queues.ns <= 1,
+            "關鍵車道（{}）應小於整軸總和（{}）",
+            s.critical_queues.ns,
+            s.queues.ns
+        );
+        assert_eq!(s.report_seq, 20);
+    }
+
+    #[test]
+    fn 關鍵車道決定智慧配時的輸入() {
+        // 北 [3, 9]、南 [4, 1]、東 [0, 2]、西 [6, 0]：整軸 17 與 8，關鍵車道 9 與 6
+        let mut r = node().tick(0).report;
+        r.lanes_per_approach = 2;
+        r.lane_queues = vec![3, 9, 4, 1, 0, 2, 6, 0];
+        r.lane_heads = vec![0; 8];
+        r.queues = PerDir::new(17, 8);
+        assert_eq!(r.critical_lane_queues(), PerDir::new(9, 6));
+
+        // 餵給狀態機：南北綠燈 green = clamp(10 + 9 × 2) = 28，不是 clamp(10 + 17 × 2) = 44
+        let mut m = Machine::new(Config::default().timing, Mode::Smart);
+        let crit = r.critical_lane_queues();
+        // 跑到東西綠燈：南北先因對向（東西）關鍵車道 6 ≤ 15 不提前切換，南北在 30 秒固定綠燈結束
+        let mut first_ew_green = None;
+        for _ in 0..80 {
+            m.tick(Some(crit));
+            if let SignalState::EastWestGreen { remaining } = m.state() {
+                first_ew_green = Some(remaining);
+                break;
+            }
+        }
+        // 東西綠燈秒數 = clamp(10 + 東西關鍵車道 6 × 2) = 22
+        assert_eq!(first_ew_green, Some(22));
+        // 若誤用整軸總和：clamp(10 + 8 × 2) = 26
+        assert_ne!(first_ew_green, Some(26));
+    }
+
+    #[test]
+    fn 感知層與_controller_的車道設定不同時才有警告() {
+        let expected = ExpectedSim::from_config(&Config::default());
+        let health = node().health(0, 0, "x");
+        assert_eq!(expected.mismatch(&health), None, "預設值一致");
+
+        let mut other = health.clone();
+        other.lanes_per_approach = Some(3);
+        let w = expected.mismatch(&other).expect("車道數不同要警告");
+        assert!(w.contains("車道 3") && w.contains("車道 2"), "{w}");
+        let mut other = health.clone();
+        other.turn_left_pm = Some(300);
+        assert!(expected.mismatch(&other).is_some());
+        // 舊格式（沒有車道設定）不警告
+        let mut old = health;
+        old.lanes_per_approach = None;
+        old.turn_left_pm = None;
+        assert_eq!(expected.mismatch(&old), None);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn 感知層的車道設定進健康狀態() {
+        let h = start();
+        let mut n = node();
+        h.report(n.tick(now_ms()).report).await.unwrap();
+        h.sensor_health(n.health(now_ms(), 5, "1.0")).await;
+        secs(1).await;
+        let health = h.watch_health();
+        let sensor = health.borrow().sensor.clone();
+        assert_eq!(sensor.lanes_per_approach, Some(2));
+        assert_eq!(sensor.turn_left_pm, Some(200));
+        assert_eq!(sensor.left_turn_headway_s, Some(4));
     }
 
     #[tokio::test(start_paused = true)]

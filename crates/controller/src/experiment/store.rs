@@ -15,7 +15,7 @@ use signalforge_shared::api::{ExperimentRequest, ExperimentSummary};
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous};
 use sqlx::{QueryBuilder, Row, Sqlite, SqlitePool};
 
-use super::batch::{BatchResult, direction_name, kind_name, mode_name};
+use super::batch::{BatchResult, approach_name, direction_name, kind_name, mode_name, turn_name};
 
 /// 資料庫檔名（在 `[storage] data_dir` 底下）。
 pub const DB_FILE: &str = "signalforge.db";
@@ -37,6 +37,11 @@ pub struct NewExperiment {
     pub request: ExperimentRequest,
     pub simulate_ms: f64,
     pub speedup: f64,
+    /// 這次實驗用的車道與轉向設定（寫進 `experiments` 表，方便事後用 SQL 篩選）。
+    pub lanes_per_approach: u8,
+    pub turn_left: f64,
+    pub turn_right: f64,
+    pub left_turn_headway_s: u32,
 }
 
 /// 種子是 `u64`，SQLite 的整數是 `i64`：位元不變地轉換（超過 2^63 會變負數，讀回時轉回來）。
@@ -93,8 +98,9 @@ impl Store {
         let mut tx = self.pool.begin().await.context("開始 transaction")?;
         let id: i64 = sqlx::query(
             "INSERT INTO experiments \
-             (created_ms, scenario, seed, duration_s, ambulance_every_s, simulate_ms, speedup, tick_rows, vehicle_rows) \
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
+             (created_ms, scenario, seed, duration_s, ambulance_every_s, simulate_ms, speedup, tick_rows, vehicle_rows, \
+              lanes_per_approach, turn_left, turn_right, left_turn_headway_s) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
         )
         .bind(meta.created_ms as i64)
         .bind(scenario_name(req.scenario))
@@ -105,6 +111,10 @@ impl Store {
         .bind(meta.speedup)
         .bind(batch.tick_rows() as i64)
         .bind(batch.vehicle_rows() as i64)
+        .bind(i64::from(meta.lanes_per_approach))
+        .bind(meta.turn_left)
+        .bind(meta.turn_right)
+        .bind(i64::from(meta.left_turn_headway_s))
         .fetch_one(&mut *tx)
         .await
         .context("寫入 experiments")?
@@ -138,7 +148,7 @@ impl Store {
             for chunk in run.vehicles.chunks(INSERT_CHUNK) {
                 let mut qb: QueryBuilder<Sqlite> = QueryBuilder::new(
                     "INSERT INTO experiment_vehicles (experiment_id, mode, vehicle_id, direction, \
-                     kind, arrival_s, departure_s, wait_s) ",
+                     kind, arrival_s, departure_s, wait_s, approach, lane, turn) ",
                 );
                 qb.push_values(chunk, |mut b, v| {
                     b.push_bind(id)
@@ -148,7 +158,10 @@ impl Store {
                         .push_bind(kind_name(v.kind))
                         .push_bind(i64::from(v.arrival_s))
                         .push_bind(v.departure_s.map(i64::from))
-                        .push_bind(v.wait_s().map(i64::from));
+                        .push_bind(v.wait_s().map(i64::from))
+                        .push_bind(approach_name(v.approach))
+                        .push_bind(i64::from(v.lane))
+                        .push_bind(turn_name(v.turn));
                 });
                 qb.build()
                     .execute(&mut *tx)
@@ -281,6 +294,7 @@ mod tests {
     use super::super::test_support::temp_dir;
     use super::*;
     use crate::machine::TimingConfig;
+    use signalforge_shared::sim::SimConfig;
 
     fn request(seed: u64) -> ExperimentRequest {
         ExperimentRequest {
@@ -311,6 +325,10 @@ mod tests {
             tick_rows: 0,
             vehicle_rows: 0,
             duckdb_version: "測試".to_owned(),
+            lanes_per_approach: Some(2),
+            turn_left: Some(0.2),
+            turn_right: Some(0.15),
+            left_turn_headway_s: Some(4),
         }
     }
 
@@ -320,6 +338,10 @@ mod tests {
             request: req,
             simulate_ms: 1.5,
             speedup: 800.0,
+            lanes_per_approach: 2,
+            turn_left: 0.2,
+            turn_right: 0.15,
+            left_turn_headway_s: 4,
         }
     }
 
@@ -352,7 +374,7 @@ mod tests {
     async fn 寫入_列表_重開後還在() {
         let dir = temp_dir("persist");
         let req = request(20261222);
-        let batch = run_batch(&req, &TimingConfig::default()).unwrap();
+        let batch = run_batch(&req, &TimingConfig::default(), &SimConfig::default()).unwrap();
         let metrics = [compute_metrics(&batch.fixed), compute_metrics(&batch.smart)];
         let id;
         {
@@ -388,7 +410,7 @@ mod tests {
         let store = Store::open(&dir).await.unwrap();
         for seed in [1, 2, 3] {
             let req = request(seed);
-            let batch = run_batch(&req, &TimingConfig::default()).unwrap();
+            let batch = run_batch(&req, &TimingConfig::default(), &SimConfig::default()).unwrap();
             let id = store.insert_batch(&meta(req), &batch).await.unwrap();
             let m = [compute_metrics(&batch.fixed), compute_metrics(&batch.smart)];
             store.complete(&summary(id, &req, m)).await.unwrap();
@@ -405,7 +427,7 @@ mod tests {
     async fn 啟動時清掉未完成的實驗與它的明細() {
         let dir = temp_dir("purge");
         let req = request(5);
-        let batch = run_batch(&req, &TimingConfig::default()).unwrap();
+        let batch = run_batch(&req, &TimingConfig::default(), &SimConfig::default()).unwrap();
         let id;
         {
             let store = Store::open(&dir).await.unwrap();
@@ -423,7 +445,7 @@ mod tests {
         let dir = temp_dir("delete");
         let store = Store::open(&dir).await.unwrap();
         let req = request(5);
-        let batch = run_batch(&req, &TimingConfig::default()).unwrap();
+        let batch = run_batch(&req, &TimingConfig::default(), &SimConfig::default()).unwrap();
         let id = store.insert_batch(&meta(req), &batch).await.unwrap();
         store.delete(id).await.unwrap();
         assert_eq!(store.row_counts(id).await.unwrap(), (0, 0));
@@ -435,9 +457,92 @@ mod tests {
         let store = Store::open(&dir).await.unwrap();
         let seed = u64::MAX - 12345;
         let req = request(seed);
-        let batch = run_batch(&req, &TimingConfig::default()).unwrap();
+        let batch = run_batch(&req, &TimingConfig::default(), &SimConfig::default()).unwrap();
         let id = store.insert_batch(&meta(req), &batch).await.unwrap();
         assert_eq!(store.seed_of(id).await.unwrap(), seed);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn 逐台紀錄與實驗列都有車道欄位_舊摘要沒有車道欄位也讀得回來() {
+        let dir = temp_dir("lanes");
+        let store = Store::open(&dir).await.unwrap();
+        let req = request(3);
+        let batch = run_batch(&req, &TimingConfig::default(), &SimConfig::default()).unwrap();
+        let id = store.insert_batch(&meta(req), &batch).await.unwrap();
+
+        let (lanes, left, headway): (i64, f64, i64) = {
+            let row = sqlx::query(
+                "SELECT lanes_per_approach, turn_left, left_turn_headway_s FROM experiments WHERE id = ?",
+            )
+            .bind(id as i64)
+            .fetch_one(store.pool())
+            .await
+            .unwrap();
+            (row.get(0), row.get(1), row.get(2))
+        };
+        assert_eq!((lanes, left, headway), (2, 0.2, 4));
+
+        // 每台車都有來向、車道、轉向，且與記憶體裡的逐台紀錄一致
+        let bad: i64 = sqlx::query(
+            "SELECT count(*) FROM experiment_vehicles WHERE experiment_id = ? \
+             AND (approach IS NULL OR lane IS NULL OR turn IS NULL \
+                  OR approach NOT IN ('north','south','east','west') \
+                  OR turn NOT IN ('left','straight','right') OR lane NOT BETWEEN 0 AND 1)",
+        )
+        .bind(id as i64)
+        .fetch_one(store.pool())
+        .await
+        .unwrap()
+        .get(0);
+        assert_eq!(bad, 0);
+        let lefts: i64 = sqlx::query(
+            "SELECT count(*) FROM experiment_vehicles WHERE experiment_id = ? AND turn = 'left'",
+        )
+        .bind(id as i64)
+        .fetch_one(store.pool())
+        .await
+        .unwrap()
+        .get(0);
+        let expected = batch
+            .modes()
+            .iter()
+            .flat_map(|m| m.vehicles.iter())
+            .filter(|v| v.turn == signalforge_shared::Turn::Left)
+            .count() as i64;
+        assert_eq!(lefts, expected);
+        assert!(lefts > 0);
+
+        // 舊紀錄（單隊伍模型）的摘要 JSON 沒有車道欄位與依轉向的等待：讀回來是 None
+        let old = {
+            let mut v = serde_json::to_value(summary(
+                id,
+                &req,
+                [compute_metrics(&batch.fixed), compute_metrics(&batch.smart)],
+            ))
+            .unwrap();
+            let o = v.as_object_mut().unwrap();
+            for k in [
+                "lanes_per_approach",
+                "turn_left",
+                "turn_right",
+                "left_turn_headway_s",
+            ] {
+                o.remove(k);
+            }
+            for mode in ["fixed", "smart"] {
+                o.get_mut(mode)
+                    .unwrap()
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("avg_wait_by_turn");
+            }
+            v
+        };
+        let parsed: ExperimentSummary = serde_json::from_value(old).unwrap();
+        assert_eq!(parsed.lanes_per_approach, None);
+        assert_eq!(parsed.turn_left, None);
+        assert_eq!(parsed.left_turn_headway_s, None);
+        assert_eq!(parsed.fixed.avg_wait_by_turn, Default::default());
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -445,7 +550,7 @@ mod tests {
         let dir = temp_dir("sql");
         let store = Store::open(&dir).await.unwrap();
         let req = request(77);
-        let batch = run_batch(&req, &TimingConfig::default()).unwrap();
+        let batch = run_batch(&req, &TimingConfig::default(), &SimConfig::default()).unwrap();
         let id = store.insert_batch(&meta(req), &batch).await.unwrap();
         for run in batch.modes() {
             let mode = mode_name(run.mode);

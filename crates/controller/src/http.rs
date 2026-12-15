@@ -27,8 +27,8 @@ use governor::clock::{Clock, DefaultClock};
 use governor::{DefaultKeyedRateLimiter, Quota, RateLimiter};
 use serde::Serialize;
 use signalforge_shared::api::{
-    AmbulanceRequest, ApiError, ControlOk, ExperimentList, ExperimentRequest, ExportQuery,
-    ModeRequest, ScenarioRequest,
+    AmbulanceRequest, ApiError, ControlOk, ExperimentList, ExperimentRequest, ExportQuery, Health,
+    ModeRequest, PEER_HIDDEN, ScenarioRequest,
 };
 use tokio::io::AsyncReadExt;
 use tokio_stream::wrappers::{BroadcastStream, WatchStream};
@@ -116,11 +116,31 @@ async fn get_state(State(app): State<AppState>) -> Response {
     }
 }
 
-async fn get_health(State(app): State<AppState>) -> Response {
+async fn get_health(
+    State(app): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+) -> Response {
     let mut health = (**app.engine.watch_health().borrow()).clone();
     // 儀表板用這個時間估算它與伺服器的時鐘差，必須是回應當下的時間
     health.server_ms = now_ms();
+    if is_external_visitor(peer, &headers) {
+        hide_lan_address(&mut health);
+    }
     no_store(Json(health))
+}
+
+/// 是不是經公開網址（Cloudflare Tunnel）進來的外部訪客：連線來自 loopback（cloudflared）
+/// 且帶 `CF-Connecting-IP`。與限流判斷來源的方式相同；本機直接開（沒有該標頭）不算。
+fn is_external_visitor(peer: SocketAddr, headers: &HeaderMap) -> bool {
+    peer.ip().is_loopback() && headers.contains_key("cf-connecting-ip")
+}
+
+/// 外部訪客不該看到感知層的區網位址。
+fn hide_lan_address(health: &mut Health) {
+    if let Some(t) = &mut health.sensor.transport {
+        PEER_HIDDEN.clone_into(&mut t.peer);
+    }
 }
 
 fn no_store(body: impl IntoResponse) -> Response {
@@ -129,11 +149,25 @@ fn no_store(body: impl IntoResponse) -> Response {
 
 // ---------- SSE ----------
 
-async fn stream_sse(State(app): State<AppState>) -> Response {
+async fn stream_sse(
+    State(app): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+) -> Response {
     let guard = app.engine.sse_guard();
+    // 每條連線各自判斷是不是外部訪客：外部訪客的 health 事件不帶感知層的區網位址
+    let external = is_external_visitor(peer, &headers);
     // watch 一訂閱就先送出目前的值，新開的頁面不用等下一秒
     let states = WatchStream::new(app.engine.watch_state()).map(|s| sse_event("state", &*s));
-    let health = WatchStream::new(app.engine.watch_health()).map(|h| sse_event("health", &*h));
+    let health = WatchStream::new(app.engine.watch_health()).map(move |h| {
+        if external {
+            let mut redacted = (*h).clone();
+            hide_lan_address(&mut redacted);
+            sse_event("health", &redacted)
+        } else {
+            sse_event("health", &*h)
+        }
+    });
     let events = BroadcastStream::new(app.engine.subscribe_events()).filter_map(|r| async move {
         r.ok().map(|e| sse_event("event", &*e).id(e.id.to_string()))
     });
@@ -555,9 +589,10 @@ mod tests {
         let dir = temp_dir("http");
         let cfg = Config::default();
         let (_engine, handle) = Engine::new(&cfg, "test");
-        let experiments = ExperimentService::open(dir.to_path_buf(), cfg.timing.clone())
-            .await
-            .unwrap();
+        let experiments =
+            ExperimentService::open(dir.to_path_buf(), cfg.timing.clone(), cfg.sim.sim_config())
+                .await
+                .unwrap();
         let router = router(handle, experiments.clone(), AdminAuth::new(token), &cfg);
         TestApp {
             router,
@@ -600,6 +635,150 @@ mod tests {
 
     fn api_error_of(bytes: &Bytes) -> ApiError {
         serde_json::from_slice(bytes).unwrap_or_else(|e| panic!("不是 ApiError：{e}"))
+    }
+
+    // ---------- 外部訪客看不到感知層的區網位址 ----------
+
+    const LAN_PEER: &str = "192.168.50.77:41234";
+
+    /// 引擎有跑、感知層已握手（對端是區網位址）的應用程式。
+    async fn live_app_with_sensor() -> (TestApp, EngineHandle) {
+        let dir = temp_dir("privacy");
+        let cfg = Config::default();
+        let (engine, handle) = Engine::new(&cfg, "test");
+        tokio::spawn(engine.run());
+        handle
+            .handshake(crate::engine::Handshake {
+                peer: LAN_PEER.parse().unwrap(),
+                peer_sha256: "ab".repeat(32),
+                dtls_version: "DTLS 1.3".to_owned(),
+            })
+            .await;
+        let experiments =
+            ExperimentService::open(dir.to_path_buf(), cfg.timing.clone(), cfg.sim.sim_config())
+                .await
+                .unwrap();
+        let router = router(
+            handle.clone(),
+            experiments.clone(),
+            AdminAuth::new(None),
+            &cfg,
+        );
+        // 握手訊息是非同步處理的：等 health 出現 transport
+        let mut rx = handle.watch_health();
+        for _ in 0..50 {
+            if rx.borrow_and_update().sensor.transport.is_some() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        (
+            TestApp {
+                router,
+                experiments,
+                dir,
+            },
+            handle,
+        )
+    }
+
+    fn get_with(uri: &str, peer: &str, cf_ip: Option<&str>) -> Request {
+        let mut builder = axum::http::Request::builder().method("GET").uri(uri);
+        if let Some(ip) = cf_ip {
+            builder = builder.header("cf-connecting-ip", ip);
+        }
+        let mut request = builder.body(Body::empty()).unwrap();
+        request
+            .extensions_mut()
+            .insert(ConnectInfo(peer.parse::<SocketAddr>().unwrap()));
+        request
+    }
+
+    async fn peer_of_health(app: &TestApp, peer: &str, cf_ip: Option<&str>) -> String {
+        let (status, _, body) = send(app, get_with("/api/health", peer, cf_ip)).await;
+        assert_eq!(status, StatusCode::OK);
+        let health: Health = serde_json::from_slice(&body).unwrap();
+        health.sensor.transport.expect("已握手").peer
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn 健康狀態_外部訪客看不到區網位址_本機直接開照常顯示() {
+        let (app, _handle) = live_app_with_sensor().await;
+        // 經 Tunnel：連線來自 loopback 且帶 CF-Connecting-IP
+        assert_eq!(
+            peer_of_health(&app, "127.0.0.1:50000", Some("203.0.113.9")).await,
+            PEER_HIDDEN
+        );
+        assert_eq!(
+            peer_of_health(&app, "[::1]:50000", Some("2001:db8::1")).await,
+            PEER_HIDDEN
+        );
+        // 本機直接開（沒有該標頭）：看得到
+        assert_eq!(
+            peer_of_health(&app, "127.0.0.1:50000", None).await,
+            LAN_PEER
+        );
+        // 非 loopback 的連線帶了標頭也不算 Tunnel（標頭可以偽造，且這種連線本來就在區網內）
+        assert_eq!(
+            peer_of_health(&app, "192.168.50.20:50000", Some("203.0.113.9")).await,
+            LAN_PEER
+        );
+        // 整份回應裡都不能出現區網位址
+        let (_, _, body) = send(
+            &app,
+            get_with("/api/health", "127.0.0.1:50000", Some("203.0.113.9")),
+        )
+        .await;
+        assert!(!String::from_utf8_lossy(&body).contains("192.168."));
+    }
+
+    /// 讀 SSE 直到第一個 `health` 事件完整出現，回傳它的 data。
+    async fn first_health_event(app: &TestApp, peer: &str, cf_ip: Option<&str>) -> Health {
+        use futures_util::StreamExt;
+        let response = app
+            .router
+            .clone()
+            .oneshot(get_with("/api/stream", peer, cf_ip))
+            .await
+            .unwrap();
+        let mut stream = response.into_body().into_data_stream();
+        let mut text = String::new();
+        let found = tokio::time::timeout(Duration::from_secs(5), async {
+            while let Some(chunk) = stream.next().await {
+                text.push_str(&String::from_utf8_lossy(&chunk.unwrap()));
+                if let Some(i) = text.find("event: health") {
+                    let rest = &text[i..];
+                    if let Some(data) = rest.lines().find_map(|l| l.strip_prefix("data: "))
+                        && rest.contains("\n\n")
+                    {
+                        return Some(data.to_owned());
+                    }
+                }
+            }
+            None
+        })
+        .await
+        .expect("5 秒內應收到 health 事件")
+        .expect("串流不該先結束");
+        serde_json::from_str(&found).unwrap()
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn sse_的_health_事件每條連線各自判斷是不是外部訪客() {
+        let (app, _handle) = live_app_with_sensor().await;
+        let external = first_health_event(&app, "127.0.0.1:50000", Some("203.0.113.9")).await;
+        let local = first_health_event(&app, "127.0.0.1:50001", None).await;
+        assert_eq!(external.sensor.transport.unwrap().peer, PEER_HIDDEN);
+        assert_eq!(local.sensor.transport.unwrap().peer, LAN_PEER);
+    }
+
+    #[test]
+    fn 外部訪客的判斷與限流一致() {
+        let local: SocketAddr = "127.0.0.1:1".parse().unwrap();
+        let lan: SocketAddr = "192.168.50.20:1".parse().unwrap();
+        assert!(is_external_visitor(local, &headers(Some("203.0.113.9"))));
+        assert!(!is_external_visitor(local, &headers(None)));
+        assert!(!is_external_visitor(lan, &headers(Some("203.0.113.9"))));
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -15,12 +15,13 @@ pub struct TimingConfig {
     /// 最小綠燈。提前切換與提早結束都要先滿足它（救護車除外）。
     pub min_green_s: u8,
     pub max_green_s: u8,
-    /// 智慧配時：`green = clamp(base + queue × per_vehicle, min, max)`。
+    /// 智慧配時：`green = clamp(base + 關鍵車道台數 × per_vehicle, min, max)`。
+    /// 關鍵車道 = 該軸排最長的那條車道（見 `signalforge_shared::wire::QueueReport::critical_lane_queues`）。
     pub base_green_s: u8,
     pub per_vehicle_s: u8,
     /// 固定配時每個方向的綠燈秒數。
     pub fixed_green_s: u8,
-    /// 對向排隊超過這個數量就提前切換。
+    /// 對向軸的關鍵車道超過這個台數就提前切換。
     pub early_switch_queue: u32,
     /// 本向清空時，是否要對向有車（或有行人在等）才提早結束。
     /// 兩邊都沒車時留在綠燈，避免空轉切換。
@@ -97,7 +98,7 @@ pub struct Machine {
     ambulance_pending: Option<Direction>,
     /// 被救護車中斷的方向與當時剩餘的綠燈秒數。
     compensation: Option<(Direction, u8)>,
-    /// 最近一次 tick 拿到的排隊數；感知離線為 `None`。
+    /// 最近一次 tick 拿到的各軸關鍵車道台數；感知離線為 `None`。
     queues: Option<PerDir<u32>>,
 }
 
@@ -250,8 +251,8 @@ impl Machine {
         fx
     }
 
-    /// 推進一秒。`queues` 是感知層最新的排隊數；感知離線時傳 `None`，
-    /// 這時智慧配時改用固定秒數、不做提前切換。
+    /// 推進一秒。`queues` 是感知層最新的**各軸關鍵車道台數**（該軸排最長的那條車道，不是整軸總和）；
+    /// 感知離線時傳 `None`，這時智慧配時改用固定秒數、不做提前切換。
     pub fn tick(&mut self, queues: Option<PerDir<u32>>) -> Vec<Effect> {
         let mut fx = Vec::new();
         self.queues = queues;

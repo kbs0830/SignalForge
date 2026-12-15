@@ -84,9 +84,13 @@ async fn run() -> Result<()> {
             tracing::warn!("管理 token（{ENV_ADMIN_TOKEN}）少於 {MIN_TOKEN_LEN} 字元，實驗端點關閉")
         }
     }
-    let experiments = ExperimentService::open(cfg.storage.data_dir.clone(), cfg.timing.clone())
-        .await
-        .with_context(|| format!("無法開啟實驗資料夾 {}", cfg.storage.data_dir.display()))?;
+    let experiments = ExperimentService::open(
+        cfg.storage.data_dir.clone(),
+        cfg.timing.clone(),
+        cfg.sim.sim_config(),
+    )
+    .await
+    .with_context(|| format!("無法開啟實驗資料夾 {}", cfg.storage.data_dir.display()))?;
     tracing::info!(
         data_dir = %experiments.data_dir().display(),
         "實驗儲存就緒（SQLite WAL）"

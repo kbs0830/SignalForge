@@ -24,6 +24,7 @@ use anyhow::{Context, anyhow};
 use signalforge_shared::api::{
     ExperimentRequest, ExperimentSummary, ExperimentTimings, ExportFormat, ExportTable,
 };
+use signalforge_shared::sim::SimConfig;
 use tokio::sync::{Mutex, OwnedMutexGuard};
 
 use self::batch::{BatchResult, InvalidRequest};
@@ -73,6 +74,8 @@ struct Inner {
     store: Store,
     data_dir: PathBuf,
     timing: TimingConfig,
+    /// 車道與轉向設定（來自 `[sim]`）；每次實驗都記下它。
+    sim: SimConfig,
     /// 同一時間只允許一個實驗在跑。
     running: Arc<Mutex<()>>,
 }
@@ -99,14 +102,20 @@ const fn format_content_type(format: ExportFormat) -> &'static str {
 }
 
 impl ExperimentService {
-    /// 開啟資料庫（`<data_dir>/signalforge.db`）。批次用的配時設定與即時展示是同一份。
-    pub async fn open(data_dir: PathBuf, timing: TimingConfig) -> anyhow::Result<Self> {
+    /// 開啟資料庫（`<data_dir>/signalforge.db`）。批次用的配時設定與即時展示是同一份；
+    /// 車流用 `sim` 的車道與轉向設定。
+    pub async fn open(
+        data_dir: PathBuf,
+        timing: TimingConfig,
+        sim: SimConfig,
+    ) -> anyhow::Result<Self> {
         let store = Store::open(&data_dir).await?;
         Ok(Self {
             inner: Arc::new(Inner {
                 store,
                 data_dir,
                 timing,
+                sim,
                 running: Arc::new(Mutex::new(())),
             }),
         })
@@ -156,8 +165,9 @@ impl ExperimentService {
         // 1. 批次模擬
         let started = Instant::now();
         let timing = self.inner.timing.clone();
+        let sim = self.inner.sim.clone();
         let batch: Arc<BatchResult> = Arc::new(
-            tokio::task::spawn_blocking(move || batch::run_batch(&req, &timing))
+            tokio::task::spawn_blocking(move || batch::run_batch(&req, &timing, &sim))
                 .await
                 .context("批次模擬 task 異常結束")??,
         );
@@ -176,6 +186,10 @@ impl ExperimentService {
                     request: req,
                     simulate_ms: simulate.as_secs_f64() * 1000.0,
                     speedup,
+                    lanes_per_approach: self.inner.sim.lanes_per_approach,
+                    turn_left: self.inner.sim.turn_left,
+                    turn_right: self.inner.sim.turn_right,
+                    left_turn_headway_s: self.inner.sim.left_turn_headway_s,
                 },
                 &batch,
             )
@@ -221,6 +235,10 @@ impl ExperimentService {
             tick_rows: batch.tick_rows(),
             vehicle_rows: batch.vehicle_rows(),
             duckdb_version: analysis.duckdb_version,
+            lanes_per_approach: Some(self.inner.sim.lanes_per_approach),
+            turn_left: Some(self.inner.sim.turn_left),
+            turn_right: Some(self.inner.sim.turn_right),
+            left_turn_headway_s: Some(self.inner.sim.left_turn_headway_s),
         };
         if let Err(e) = self.inner.store.complete(&summary).await {
             self.discard(id, &dir).await;
@@ -352,9 +370,13 @@ mod tests {
 
     async fn service(tag: &str) -> (TempDir, ExperimentService) {
         let dir = temp_dir(tag);
-        let s = ExperimentService::open(dir.to_path_buf(), TimingConfig::default())
-            .await
-            .unwrap();
+        let s = ExperimentService::open(
+            dir.to_path_buf(),
+            TimingConfig::default(),
+            SimConfig::default(),
+        )
+        .await
+        .unwrap();
         (dir, s)
     }
 
@@ -394,9 +416,13 @@ mod tests {
 
         // 列表與重開後
         assert_eq!(s.list().await.unwrap(), vec![sum.clone()]);
-        let s2 = ExperimentService::open(dir.to_path_buf(), TimingConfig::default())
-            .await
-            .unwrap();
+        let s2 = ExperimentService::open(
+            dir.to_path_buf(),
+            TimingConfig::default(),
+            SimConfig::default(),
+        )
+        .await
+        .unwrap();
         assert_eq!(s2.list().await.unwrap(), vec![sum]);
     }
 

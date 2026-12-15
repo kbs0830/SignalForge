@@ -780,6 +780,11 @@ mod tests {
             ambulance: None,
             last_ambulance_transit_s: None,
             cooldown: Cooldowns::default(),
+            lanes_per_approach: 0,
+            lanes: Vec::new(),
+            critical_queues: PerDir::new(0, 0),
+            departed: Vec::new(),
+            report_seq: 0,
         }
     }
 

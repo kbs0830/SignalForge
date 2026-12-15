@@ -21,12 +21,13 @@ yellow_s = 3
 all_red_s = 1
 min_green_s = 10
 max_green_s = 60
-# 智慧配時：green = clamp(base_green_s + 排隊數 × per_vehicle_s, min, max)
+# 智慧配時：green = clamp(base_green_s + 關鍵車道台數 × per_vehicle_s, min, max)
+# 關鍵車道 = 該軸（兩個來向的所有車道）排最長的那條車道
 base_green_s = 10
 per_vehicle_s = 2
 # 固定配時（對照組）每個方向的綠燈秒數
 fixed_green_s = 30
-# 對向排隊超過這個數量就提前切換
+# 對向軸的關鍵車道超過這個台數就提前切換
 early_switch_queue = 15
 # 本向清空時，要對向有車或有行人在等才提早結束；兩邊都沒車就留在綠燈
 early_end_requires_demand = true
@@ -42,6 +43,13 @@ fixed_mode_ambulance_priority = false
 scenario = "peak_asymmetric" # peak_asymmetric | off_peak_balanced | surge
 # 啟動時的配時模式
 mode = "smart"               # smart | fixed
+# 車道與轉向（對照實驗的批次模擬用；即時模式以感知層回報的為準，兩邊不一致時 controller 記警告）。
+# 到達率（情境的 λ）是「每條車道」的值：每軸實際到達率 = λ × 每軸車道數（2 × lanes_per_approach）。
+# 號誌仍是南北、東西兩個時相。感知層模擬器（Pi）用同樣的預設值。
+lanes_per_approach = 2   # 每個來向的車道數，1–3（1：左直右共用；2：0=左+直、1=直+右；3：0=左、1=直、2=直+右）
+turn_left = 0.20         # 左轉占比（0–1）
+turn_right = 0.15        # 右轉占比（0–1）；左轉＋右轉須小於 1，其餘直行
+left_turn_headway_s = 4  # 許可式左轉：對向還有直行或右轉車在排隊時，左轉車的放行間隔（秒）；其餘為 2 秒
 
 [limits]
 # 控制端點每個 IP：每分鐘 60 次、瞬間最多 10 次

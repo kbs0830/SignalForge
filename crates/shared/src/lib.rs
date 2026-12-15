@@ -13,4 +13,4 @@ pub mod sim;
 pub mod types;
 pub mod wire;
 
-pub use types::{Direction, Lamp, Mode, PerDir, Scenario, SignalState};
+pub use types::{Approach, Direction, Lamp, Mode, PerDir, Scenario, SignalState, Turn};

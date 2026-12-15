@@ -2,7 +2,8 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::types::{Direction, Mode, PerDir, Scenario, SignalState};
+use crate::types::{Approach, Direction, Mode, PerDir, Scenario, SignalState, Turn};
+use crate::wire::DepartedVehicle;
 
 /// 感知層連線狀態與它實際套用的設定。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -32,6 +33,18 @@ pub struct Cooldowns {
     pub scenario_s: u32,
 }
 
+/// 一條車道的即時狀態（給儀表板畫車用）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LaneView {
+    pub approach: Approach,
+    /// 車道編號，0 = 最內側（靠分隔島）。
+    pub lane: u8,
+    /// 這條車道的排隊台數（含等待中的救護車）。
+    pub queue: u32,
+    /// 隊首起最多 8 台車的轉向（可能比 `queue` 短）。
+    pub head: Vec<Turn>,
+}
+
 /// 路口的即時狀態。`/api/state` 與 SSE 的 `state` 事件都是這個。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LiveState {
@@ -57,6 +70,20 @@ pub struct LiveState {
     /// 最近一台救護車從到達到通過花了幾秒。
     pub last_ambulance_transit_s: Option<u32>,
     pub cooldown: Cooldowns,
+    /// 感知層實際的每來向車道數；還沒收過上報為 0。
+    #[serde(default)]
+    pub lanes_per_approach: u8,
+    /// 每條車道的排隊與前 8 台的轉向，依 北、南、東、西 ×（車道 0…）排列；沒有車道資訊時為空。
+    #[serde(default)]
+    pub lanes: Vec<LaneView>,
+    /// 智慧配時實際吃的「關鍵車道」台數（各軸排最長的那條車道）。
+    #[serde(default)]
+    pub critical_queues: PerDir<u32>,
+    /// 最近一筆上報裡「這一秒駛離」的車；`report_seq` 相同代表是同一筆，不要重複播放。
+    #[serde(default)]
+    pub departed: Vec<DepartedVehicle>,
+    #[serde(default)]
+    pub report_seq: u32,
 }
 
 /// 排隊歷史的一個點（每秒一筆），用來畫折線圖。
@@ -117,7 +144,20 @@ pub struct SensorHealth {
     /// 裝置段連線的實測資訊；感知層還沒連上過就是 `None`。
     #[serde(default)]
     pub transport: Option<TransportInfo>,
+    /// 感知層實際使用的車道與轉向設定（來自它的健康回報）；還沒收到為 `None`。
+    /// 轉向比例是千分比（200 = 20%）。
+    #[serde(default)]
+    pub lanes_per_approach: Option<u8>,
+    #[serde(default)]
+    pub turn_left_pm: Option<u16>,
+    #[serde(default)]
+    pub turn_right_pm: Option<u16>,
+    #[serde(default)]
+    pub left_turn_headway_s: Option<u8>,
 }
+
+/// 對外部訪客顯示的對端位址（取代真正的區網位址）。
+pub const PEER_HIDDEN: &str = "區網裝置";
 
 /// 感知層到 controller 這段連線的實測資訊。全部是實際量到或算到的值，沒有寫死的數字。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -126,7 +166,8 @@ pub struct TransportInfo {
     pub protocol: String,
     /// 握手實際協商出的版本，例如 `DTLS 1.3`。
     pub dtls_version: String,
-    /// 對端位址（`ip:port`）。
+    /// 對端位址（`ip:port`）。經公開網址（Cloudflare Tunnel）的訪客看到的是 [`PEER_HIDDEN`]，
+    /// 不洩漏感知層的區網位址。
     pub peer: String,
     /// 對端憑證的 SHA-256 指紋（十六進位；憑證指紋是公開資訊）。
     pub peer_sha256: String,
@@ -220,6 +261,14 @@ pub struct HistogramBin {
     pub count: u64,
 }
 
+/// 依轉向分的平均等待（秒，只算已駛離的一般車輛）。該轉向沒有車駛離為 `None`。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+pub struct TurnWaits {
+    pub left: Option<f64>,
+    pub straight: Option<f64>,
+    pub right: Option<f64>,
+}
+
 /// 一個配時模式在一次實驗裡的指標。等待時間只算一般車輛，救護車另計。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ModeMetrics {
@@ -246,6 +295,9 @@ pub struct ModeMetrics {
     /// 救護車從出現在路口到駛離的平均與最長秒數（只算已駛離的）。
     pub ambulance_avg_s: Option<f64>,
     pub ambulance_max_s: Option<u32>,
+    /// 依轉向分的平均等待（左／直／右）。舊紀錄沒有這欄就是全部 `None`。
+    #[serde(default)]
+    pub avg_wait_by_turn: TurnWaits,
 }
 
 /// 一次實驗各步驟實際花的時間（毫秒，實測）。
@@ -279,6 +331,15 @@ pub struct ExperimentSummary {
     pub vehicle_rows: u64,
     /// 分析用的 DuckDB 版本（`SELECT version()` 的實際值）。
     pub duckdb_version: String,
+    /// 這次實驗用的車道與轉向設定；舊紀錄（單隊伍模型）沒有這些欄位，就是 `None`。
+    #[serde(default)]
+    pub lanes_per_approach: Option<u8>,
+    #[serde(default)]
+    pub turn_left: Option<f64>,
+    #[serde(default)]
+    pub turn_right: Option<f64>,
+    #[serde(default)]
+    pub left_turn_headway_s: Option<u32>,
 }
 
 /// `GET /api/experiments` 的回應。

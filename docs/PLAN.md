@@ -1,7 +1,7 @@
 # SignalForge 施工計畫
 
 > 依據：[SPEC.md](SPEC.md)（最終規格 v6）。本檔記錄施工順序、每階段怎麼驗證、進度，以及規格沒寫死而在施工時補上的定案。
-> 最後更新：2026-12-15（**Tunnel 上線**：https://traffic.kbs0830.com 經 HTTP/3 對外，桌機開機常駐；**階段 3 完成並驗證**：批次實驗引擎、SQLite＋DuckDB、Parquet／CSV 匯出、管理 token 保護的實驗 API、儀表板「對照實驗」區塊；兩個情境智慧模式都優於固定模式（單一種子 20261222），同參數重跑結果相同。階段 2 的「拔網路線」實機斷線測試仍沒做。下一步是階段 4）
+> 最後更新：2026-12-15（**後端改成車道模型**：每來向 1–3 條車道、左／直／右轉、許可式左轉，號誌仍是南北、東西兩時相，細節見定案 #42–#49；儀表板的畫面還沒跟上。**Tunnel 上線**：https://traffic.kbs0830.com 經 HTTP/3 對外，桌機開機常駐；**階段 3 完成並驗證**：批次實驗引擎、SQLite＋DuckDB、Parquet／CSV 匯出、管理 token 保護的實驗 API、儀表板「對照實驗」區塊；兩個情境智慧模式都優於固定模式（單一種子 20261222），同參數重跑結果相同。階段 2 的「拔網路線」實機斷線測試仍沒做。下一步是階段 4）
 
 ## 1. 現況
 
@@ -10,7 +10,7 @@
 | 最終規格 v6 | 已入 repo（[SPEC.md](SPEC.md)） |
 | 課程 PDF 核對 | 完成。評分比例與規格第 1 節一致；多出兩件事見下方 |
 | 最新穩定版查詢 | 完成（2026-12-15），見 [TECH-VERSIONS.md](TECH-VERSIONS.md) |
-| DTLS 1.3 可行性 | **已實測（本機與 Pi 實機）**：`dimpl` 0.9.0 的 `Dtls::new_13` 雙向憑證握手可用。Pi 到桌機：DTLS 1.3；排隊上報 CBOR 73–79 位元組（同一筆 JSON 375–381，約省 80%）、回應 28–29 位元組；區網的 CoAP 往返約 7–12 ms。封包擷取：在 Pi 的網卡上擷取 29.8 秒、48 個 datagram（含一次完整的重新握手）：明文紀錄只有 ClientHello ×2（第二個帶 cookie）、HelloRetryRequest、ServerHello，`supported_versions` 提供與選定的都只有 `0xFEFC`；其餘全部是 unified header 的密文紀錄；明文的應用資料紀錄 0 筆；`sensors`、`queue`、`event`、`health` 等字串出現 0 次 |
+| DTLS 1.3 可行性 | **已實測（本機與 Pi 實機）**：`dimpl` 0.9.0 的 `Dtls::new_13` 雙向憑證握手可用。Pi 到桌機：DTLS 1.3；排隊上報 CBOR 73–79 位元組（同一筆 JSON 375–381，約省 80%；**舊的單隊伍模型的數字**，車道模型的大小見定案 #46）、回應 28–29 位元組；區網的 CoAP 往返約 7–12 ms。封包擷取：在 Pi 的網卡上擷取 29.8 秒、48 個 datagram（含一次完整的重新握手）：明文紀錄只有 ClientHello ×2（第二個帶 cookie）、HelloRetryRequest、ServerHello，`supported_versions` 提供與選定的都只有 `0xFEFC`；其餘全部是 unified header 的密文紀錄；明文的應用資料紀錄 0 筆；`sensors`、`queue`、`event`、`health` 等字串出現 0 次 |
 | 桌機開發工具鏈 | **已裝好並實際編譯通過**，見第 3.1 節 |
 | 階段 1 後端 | 完成並驗證（階段 2 已把行程內鷹架換成 CoAP） |
 | 階段 1 儀表板 | 完成並驗證（`crates/dashboard`，桌機與手機尺寸都實際開過） |
@@ -20,6 +20,7 @@
 | Pi 架構 | **已確認**：Raspberry Pi 3 Model B Rev 1.2，核心與使用者空間都是 aarch64，Debian 12，glibc 2.36，記憶體 906 MB（可用約 740 MB），UDP 5684 未占用，`fr24feed` 執行中且已連線（唯讀檢查，沒改任何東西） |
 | 階段 3 | **完成並驗證**（2026-12-15）：新增 `crates/controller/src/experiment/{mod,batch,store,analysis,auth}.rs` 與 `crates/controller/migrations/0001_experiments.sql`。測試共 261 個全過（controller 101、shared 31、link 81〔單元 46、sf-keygen 6、CoAP 17、DTLS 12〕、simulator 7、dashboard 41），clippy `-D warnings` 無警告。實驗結果見階段 3 的驗證 |
 | 階段 6（提前做） | **上線並驗證**（2026-12-15）：https://traffic.kbs0830.com 經 SignalForge 專用的 Cloudflare Tunnel（token 模式、獨立設定檔，不動 kbs0830 的 Cloudflared 服務）；開機常駐用兩個排程工作（S4U、一般權限）。剩：手機行動網路實測、限流與冷卻在外部實際觸發一次 |
+| 車道模型（後端） | **完成並驗證（本機）**（2026-12-15）：`shared`（來向、轉向、車道、許可式左轉、到達率以每車道計）、`controller`（關鍵車道配時、批次實驗與 SQLite／Parquet／CSV 加來向車道轉向欄位、依轉向分的平均等待、`0002_lanes.sql`、外部訪客不顯示感知層區網位址）、`simulator`（設定）、CoAP 的 `QueueReport`／`HealthReport` 新欄位。測試：shared 49、controller 114、link 81、simulator 8、dashboard 41 全過，clippy 無警告。用 debug 版、別的埠（HTTP 18787、UDP 15684、獨立資料夾）實跑 controller＋simulator：DTLS 1.3 連上、`/api/state` 有車道資料、`/api/experiments/run` 無 token 回 401。**儀表板畫面尚未改**（只做到編得過、測試過）；Pi 上的 simulator 還沒更新；既有實驗紀錄是舊模型產生的，與車道模型的數字不可直接比較，要用新模型重跑 |
 | 階段 4、5、7 | 尚未開始 |
 
 課程 PDF 比規格多出的兩件事：
@@ -235,6 +236,14 @@
 | 39 | 管理 token 規則 | `POST /api/experiments/run` 需 `Authorization: Bearer <管理 token>`；token 來自環境變數或 `--env-file` 的 `SF_ADMIN_TOKEN`；未設定或少於 32 字元時端點關閉（403）；錯 token 一律 401（常數時間比對）；同時只跑一個（409）；走每 IP 限流，不受 20 秒冷卻影響。`sf-keygen --admin-token` 產生，寫入 `secrets/controller.env`，不印值，已存在不動 | 規格要求實驗端點必須驗證或關閉；其餘控制端點展示期間不驗 token |
 | 40 | 批次每秒順序與即時模式的差別 | 每秒順序：救護車時刻 → `sim.tick(綠燈方向)` → 救護車通過事件 → `machine.tick(排隊)`。與即時模式唯一差別：即時模式燈號經網路最多晚 1 秒到 Pi，批次在同一秒內交接；兩個模式在批次裡用同一種交接方式，比較仍公平 | 實驗與展示共用同一份決策邏輯；細節寫在 `batch.rs` 模組說明 |
 | 41 | 重置模擬是否需要管理 token | 維持公開（使用者 2026-12-15 決定）：靠每 IP 限流（每分鐘 60、瞬間 10）與 20 秒全站冷卻；只有執行實驗需要 token |
+| 42 | 規格的「綠燈每 2 秒放行 1 輛」怎麼解讀 | 解讀為**每條車道**每 2 秒 1 輛（每條車道 0.5 輛/秒）。每來向 `lanes_per_approach`（1–3，預設 2）條車道，一軸 = 2 × 這個數；2 條車道時一軸飽和放行 4 輛／2 秒（有測試）。號誌仍是南北、東西兩時相，不加保護左轉時相。行人時相是全紅專用時相，不處理右轉讓行人 | 真實路口是多車道並行放行，整軸單一隊伍每 2 秒 1 輛會讓容量被低估；規格的 2 秒是飽和車頭時距，本來就是每車道的數字 |
+| 43 | 車道用途與轉向比例 | 車道 0 = 最內側。1 條：左／直／右共用；2 條：0＝左＋直、1＝直＋右；3 條：0＝左、1＝直、2＝直＋右。轉向比例 `[sim] turn_left`（0.20）、`turn_right`（0.15），其餘直行；載入設定時驗證（各 0–1、相加 < 1，車道 1–3）。每台到達的車：同軸兩個來向各 50%，直行在可走的車道中選隊伍較短的（同長選編號小的）。救護車停在該軸某來向（獨立亂數串流抽）的 0 號車道隊首，轉向一律直行 | 預設值取常見的市區路口比例；救護車在 0 號車道最前面，與舊模型「排到隊首」同義 |
+| 44 | 許可式左轉 | 每條車道各自計時，隊首車依自己的間隔放行；綠燈剛亮第一輛仍等一個間隔。同軸對向來向的任何車道裡還有**直行或右轉**車在排隊時，左轉車的間隔改用 `[sim] left_turn_headway_s`（預設 4 秒），否則用一般的 2 秒；同一車道 FIFO，所以共用車道的隊首左轉車會擋住後面的直行車（預期行為）。判斷在每秒放行前一次做完，不受同秒車道處理順序影響 | 以最簡單、可測試的規則表達「左轉要等對向空檔」；不模擬對向車流的實際間隙 |
+| 45 | 到達率以每車道計、亂數串流 | 情境的 `base_lambda()` 與 `surge_lambda` 改為**每條車道**的到達率，每軸實際到達率 = 它 × 每軸車道數（預設尖峰南北 0.30 × 4 = 1.2 輛/秒）。到達台數仍用串流 0、每秒南北東西各抽一次，**抽法與舊模型完全相同**（有測試：把每軸 λ 指定成舊值，同種子逐 tick 的到達台數與舊程式實跑的結果一致）；來向與轉向用新的串流 2（每台車抽兩次）、救護車停哪個來向用串流 3，都不擾動既有串流。車輛編號仍依到達順序 | 每條車道的飽和度與舊模型一樣；到達台數不變才能和之前的實驗種子對照 |
+| 46 | CoAP 新欄位與大小（維持 DTLS 1.3＋CBOR，沒有 JSON 路徑） | `QueueReport` 新增（舊編號不動）：n16 `lanes_per_approach`、n17 `lane_queues`（每條車道的排隊台數，依 北、南、東、西 ×（車道 0…）攤平）、n18 `lane_heads`（每條車道前 8 台的轉向，2 位元一台打包成一個 16 位元整數）、n19 `departed`（這一秒駛離的車：`[來向, 車道, 轉向]` 的 3 元素陣列，都是小整數）；都用 `#[cbor(default)]`，沒有這些欄位的舊格式也解得開。`HealthReport` 新增 n6–n9：感知層實際的車道數、左轉／右轉比例（千分比整數）、左轉間隔。實測大小（`cargo test -p signalforge-shared 編碼大小 -- --nocapture`）：一般（2 車道，排隊短）CBOR 115 B／JSON 576 B；每道 6 台 133 B／611 B；飽和（2 車道、每道 200 台、4 台駛離）151 B／716 B；飽和（3 車道、每道 300 台、6 台駛離）191 B／849 B；上限測試要求 < 1000 B。（舊單隊伍模型：CBOR 73–79 B／JSON 375–381 B，見上方 DTLS 可行性那列，僅作歷史） | 儀表板要畫每條車道的車；仍遠小於單一訊息上限 1100 B |
+| 47 | 智慧配時的「關鍵車道」 | `green = clamp(base + 關鍵車道台數 × per_vehicle_s, min, max)`；提前切換比較**對向軸的關鍵車道**台數是否 > `early_switch_queue`；本向清空（`queue == 0`）的判斷同樣用關鍵車道（關鍵車道為 0 即整軸為 0）。關鍵車道 = 該軸（兩個來向的所有車道）排最長的那條車道的台數。參數值（10、2、10–60、15）不變，固定配時不受影響。即時模式（`QueueReport::critical_lane_queues`）與批次實驗（`Intersection::critical_queues`）算的是同一個數字；`Machine::tick` 的型別沒變，吃的是這兩個數字。沒有車道資訊的舊格式上報退回整軸台數 | 綠燈要放光的是最長的那條車道，整軸總和會高估需求（車道越多越明顯） |
+| 48 | 統計、實驗與資料表 | 每軸統計維持（每軸排隊 = 各車道加總）。`Departure` 與逐台紀錄加來向、車道、轉向；`ModeMetrics.avg_wait_by_turn` 加左／直／右的平均等待（只算已駛離的一般車輛）；`ExperimentSummary` 記錄 `lanes_per_approach`、`turn_left`、`turn_right`、`left_turn_headway_s`（舊紀錄沒有就是 `None`）。SQLite 用新的 `0002_lanes.sql`（`experiments` 加四欄、`experiment_vehicles` 加 `approach`、`lane`、`turn`，舊列是 NULL；0001 沒動）；DuckDB 與 Parquet／CSV 的 `vehicles` 在 `direction` 後面加 `approach`、`lane`、`turn`。批次實驗的車道與轉向設定來自 controller 的 `[sim]`，即時模式以感知層回報的為準（健康回報帶設定，不一致時 controller 記警告） | 舊實驗是單隊伍模型的結果，與新模型不可直接比較，要重跑 |
+| 49 | 公開網址看不到感知層的區網位址 | `/api/health` 與 SSE 的 `health` 事件裡，`transport.peer` 對外部訪客顯示 `區網裝置`。判斷方式與限流相同：連線來自 loopback 且帶 `CF-Connecting-IP` 標頭 = 外部訪客；本機直接開（沒有該標頭）照常顯示。SSE 是每條連線各自判斷。有測試（HTTP、SSE、判斷函式） | 區網位址不該經 Tunnel 對外 |
 
 ## 6. 風險
 

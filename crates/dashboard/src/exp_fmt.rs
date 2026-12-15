@@ -423,6 +423,7 @@ mod tests {
             ambulances_passed: 5,
             ambulance_avg_s: amb,
             ambulance_max_s: Some(30),
+            avg_wait_by_turn: Default::default(),
         }
     }
 
@@ -445,6 +446,10 @@ mod tests {
             tick_rows: 1200,
             vehicle_rows: 400,
             duckdb_version: "v1.0".to_string(),
+            lanes_per_approach: None,
+            turn_left: None,
+            turn_right: None,
+            left_turn_headway_s: None,
         }
     }
 

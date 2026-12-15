@@ -5,7 +5,8 @@
 use crate::sim::{Intersection, SimConfig, SimEvent};
 use crate::types::{Direction, PerDir, Scenario, SignalState};
 use crate::wire::{
-    AmbulanceWaiting, CommandKind, HealthReport, QueueReport, ReportAck, SensorEvent,
+    AmbulanceWaiting, CommandKind, DepartedVehicle, HealthReport, QueueReport, ReportAck,
+    SensorEvent,
 };
 
 /// 超過這麼多秒沒收到 controller 回應就視為失聯，停止放行（規格第 5 節）。
@@ -129,6 +130,23 @@ impl SensorNode {
                 }),
             discharging,
             last_rtt_us: None,
+            lanes_per_approach: self.sim.lanes_per_approach(),
+            lane_queues: self
+                .sim
+                .lane_queues()
+                .into_iter()
+                .map(|n| u16::try_from(n).unwrap_or(u16::MAX))
+                .collect(),
+            lane_heads: self.sim.lane_heads(),
+            departed: out
+                .departures
+                .iter()
+                .map(|d| DepartedVehicle {
+                    approach: d.approach,
+                    lane: d.lane,
+                    turn: d.turn,
+                })
+                .collect(),
         };
         NodeTick { report, events }
     }
@@ -174,8 +192,19 @@ impl SensorNode {
             version: version.to_owned(),
             reports_sent: self.reports_sent,
             reports_unanswered: self.reports_sent.saturating_sub(self.acks_received),
+            lanes_per_approach: Some(self.sim.lanes_per_approach()),
+            turn_left_pm: Some(per_mille(self.cfg.turn_left)),
+            turn_right_pm: Some(per_mille(self.cfg.turn_right)),
+            left_turn_headway_s: Some(
+                u8::try_from(self.cfg.left_turn_headway_s).unwrap_or(u8::MAX),
+            ),
         }
     }
+}
+
+/// 比例（0–1）轉千分比整數。
+pub fn per_mille(ratio: f64) -> u16 {
+    (ratio.clamp(0.0, 1.0) * 1000.0).round() as u16
 }
 
 #[cfg(test)]
@@ -252,6 +281,39 @@ mod tests {
             n.apply_ack(&ack(seq + 30, NS_GREEN, vec![]));
         }
         assert!(n.sim().stats(Direction::NorthSouth).passed > passed_frozen);
+    }
+
+    #[test]
+    fn 上報帶車道資訊_與模擬核心一致() {
+        let mut n = node();
+        let mut departed = 0;
+        let mut last = None;
+        for i in 1..=40 {
+            let t = n.tick(0);
+            let r = &t.report;
+            assert!(r.has_lane_detail());
+            assert_eq!(r.lanes_per_approach, 2);
+            assert_eq!(r.lane_queues.len(), 8);
+            assert_eq!(
+                r.lane_queues.iter().map(|&q| u32::from(q)).sum::<u32>(),
+                r.queues.ns + r.queues.ew
+            );
+            assert_eq!(
+                r.critical_lane_queues(),
+                n.sim().critical_queues(),
+                "上報的關鍵車道與模擬核心一致"
+            );
+            departed += r.departed.len();
+            last = Some(r.clone());
+            n.apply_ack(&ack(i, NS_GREEN, vec![]));
+        }
+        assert!(departed > 0, "40 秒的南北綠燈應該有車駛離");
+        let r = last.unwrap();
+        let h = n.health(1, 2, "x");
+        assert_eq!(h.lanes_per_approach, Some(2));
+        assert_eq!((h.turn_left_pm, h.turn_right_pm), (Some(200), Some(150)));
+        assert_eq!(h.left_turn_headway_s, Some(4));
+        assert!(r.lane_heads.len() == 8);
     }
 
     #[test]

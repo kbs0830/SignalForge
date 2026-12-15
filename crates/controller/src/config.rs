@@ -8,6 +8,7 @@ use std::path::PathBuf;
 
 use anyhow::{Context, Result};
 use serde::Deserialize;
+use signalforge_shared::sim::SimConfig;
 use signalforge_shared::{Mode, Scenario};
 
 use crate::machine::TimingConfig;
@@ -61,7 +62,8 @@ impl Default for CoapConfig {
     }
 }
 
-/// controller 這一側還用得到的展示設定。車流模擬（種子、放行間隔等）在感知層模擬器那邊。
+/// controller 這一側還用得到的展示設定。車流模擬本身（種子、放行間隔等）在感知層模擬器那邊；
+/// 這裡的車道與轉向設定給**對照實驗的批次模擬**用，即時模式以感知層回報的為準（不一致時記警告）。
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct SimSection {
@@ -69,13 +71,38 @@ pub struct SimSection {
     pub scenario: Scenario,
     /// 啟動時的配時模式。
     pub mode: Mode,
+    /// 每個來向有幾條車道（1–3）。每軸車道數 = 2 × 這個值。
+    pub lanes_per_approach: u8,
+    /// 左轉、右轉車占比（0–1，相加須小於 1），其餘直行。
+    pub turn_left: f64,
+    pub turn_right: f64,
+    /// 許可式左轉：對向還有直行或右轉車在排隊時，左轉車的放行間隔（秒）。
+    pub left_turn_headway_s: u32,
 }
 
 impl Default for SimSection {
     fn default() -> Self {
+        let sim = SimConfig::default();
         Self {
             scenario: Scenario::PeakAsymmetric,
             mode: Mode::Smart,
+            lanes_per_approach: sim.lanes_per_approach,
+            turn_left: sim.turn_left,
+            turn_right: sim.turn_right,
+            left_turn_headway_s: sim.left_turn_headway_s,
+        }
+    }
+}
+
+impl SimSection {
+    /// 批次實驗用的車流設定：車道與轉向用這裡的值，其餘用預設。
+    pub fn sim_config(&self) -> SimConfig {
+        SimConfig {
+            lanes_per_approach: self.lanes_per_approach,
+            turn_left: self.turn_left,
+            turn_right: self.turn_right,
+            left_turn_headway_s: self.left_turn_headway_s,
+            ..SimConfig::default()
         }
     }
 }
@@ -147,9 +174,14 @@ impl Config {
             let path: Vec<String> = rest.split("__").map(str::to_lowercase).collect();
             set_path(&mut table, &path, parse_value(&value));
         }
-        toml::Value::Table(table)
+        let cfg: Self = toml::Value::Table(table)
             .try_into()
-            .context("設定內容不符合格式")
+            .context("設定內容不符合格式")?;
+        cfg.sim
+            .sim_config()
+            .validate()
+            .map_err(|e| anyhow::anyhow!("[sim] 設定不合法：{e}"))?;
+        Ok(cfg)
     }
 }
 
@@ -204,6 +236,31 @@ mod tests {
         assert_eq!(c.timing.fixed_green_s, 30);
         assert_eq!(c.limits.cooldown_s, 20);
         assert_eq!(c.storage.data_dir, PathBuf::from("data"));
+        assert_eq!(c.sim.lanes_per_approach, 2);
+        assert_eq!((c.sim.turn_left, c.sim.turn_right), (0.20, 0.15));
+        assert_eq!(c.sim.left_turn_headway_s, 4);
+    }
+
+    #[test]
+    fn 車道與轉向設定要通過驗證() {
+        let ok = Config::from_toml(
+            "[sim]\nlanes_per_approach = 3\nturn_left = 0.1\nturn_right = 0.3",
+            env(&[]),
+        )
+        .unwrap();
+        assert_eq!(ok.sim.sim_config().lanes_per_approach, 3);
+        for bad in [
+            "[sim]\nlanes_per_approach = 4",
+            "[sim]\nlanes_per_approach = 0",
+            "[sim]\nturn_left = 0.7\nturn_right = 0.3",
+            "[sim]\nturn_left = -0.1",
+            "[sim]\nturn_right = 1.5",
+        ] {
+            let err = Config::from_toml(bad, env(&[])).unwrap_err().to_string();
+            assert!(err.contains("[sim]"), "{bad} → {err}");
+        }
+        // 環境變數覆寫同樣要驗證
+        assert!(Config::from_toml("", env(&[("SF__SIM__LANES_PER_APPROACH", "9")])).is_err());
     }
 
     #[test]

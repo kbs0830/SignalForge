@@ -16,10 +16,10 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use duckdb::{Config, Connection, params};
 use signalforge_shared::Mode;
-use signalforge_shared::api::{HistogramBin, ModeMetrics, WAIT_HISTOGRAM_BIN_S};
+use signalforge_shared::api::{HistogramBin, ModeMetrics, TurnWaits, WAIT_HISTOGRAM_BIN_S};
 use signalforge_shared::sim::VehicleKind;
 
-use super::batch::{BatchResult, direction_name, kind_name, mode_name};
+use super::batch::{BatchResult, approach_name, direction_name, kind_name, mode_name, turn_name};
 use signalforge_shared::PerDir;
 
 /// 匯出檔的基本檔名（不含副檔名）。
@@ -72,7 +72,8 @@ fn load(conn: &Connection, batch: &BatchResult) -> Result<()> {
             passed_ns BIGINT NOT NULL, passed_ew BIGINT NOT NULL
         );
         CREATE TABLE vehicles (
-            mode VARCHAR NOT NULL, vehicle_id BIGINT NOT NULL, direction VARCHAR NOT NULL, kind VARCHAR NOT NULL,
+            mode VARCHAR NOT NULL, vehicle_id BIGINT NOT NULL, direction VARCHAR NOT NULL,
+            approach VARCHAR NOT NULL, lane INTEGER NOT NULL, turn VARCHAR NOT NULL, kind VARCHAR NOT NULL,
             arrival_s INTEGER NOT NULL, departure_s INTEGER, wait_s INTEGER
         );",
     )
@@ -106,6 +107,9 @@ fn load(conn: &Connection, batch: &BatchResult) -> Result<()> {
                     mode,
                     v.vehicle_id as i64,
                     direction_name(v.direction),
+                    approach_name(v.approach),
+                    i32::from(v.lane),
+                    turn_name(v.turn),
                     kind_name(v.kind),
                     v.arrival_s as i32,
                     v.departure_s.map(|d| d as i32),
@@ -139,7 +143,10 @@ fn metrics(conn: &Connection, mode: Mode) -> Result<ModeMetrics> {
             count(*) FILTER (WHERE kind = '{amb}'),
             count(*) FILTER (WHERE kind = '{amb}' AND departure_s IS NOT NULL),
             avg(wait_s) FILTER (WHERE kind = '{amb}'),
-            max(wait_s) FILTER (WHERE kind = '{amb}')
+            max(wait_s) FILTER (WHERE kind = '{amb}'),
+            avg(wait_s) FILTER (WHERE kind = '{car}' AND turn = 'left'),
+            avg(wait_s) FILTER (WHERE kind = '{car}' AND turn = 'straight'),
+            avg(wait_s) FILTER (WHERE kind = '{car}' AND turn = 'right')
          FROM vehicles WHERE mode = ?"
     );
     let (
@@ -155,6 +162,9 @@ fn metrics(conn: &Connection, mode: Mode) -> Result<ModeMetrics> {
         ambulances_passed,
         ambulance_avg_s,
         ambulance_max_s,
+        wait_left,
+        wait_straight,
+        wait_right,
     ) = conn
         .query_row(&sql, [name], |r| {
             Ok((
@@ -170,6 +180,9 @@ fn metrics(conn: &Connection, mode: Mode) -> Result<ModeMetrics> {
                 r.get::<_, i64>(9)?,
                 r.get::<_, Option<f64>>(10)?,
                 r.get::<_, Option<i32>>(11)?,
+                r.get::<_, Option<f64>>(12)?,
+                r.get::<_, Option<f64>>(13)?,
+                r.get::<_, Option<f64>>(14)?,
             ))
         })
         .with_context(|| format!("計算 {name} 的等待指標"))?;
@@ -224,6 +237,11 @@ fn metrics(conn: &Connection, mode: Mode) -> Result<ModeMetrics> {
         ambulances_passed: ambulances_passed as u32,
         ambulance_avg_s,
         ambulance_max_s: ambulance_max_s.map(|w| w as u32),
+        avg_wait_by_turn: TurnWaits {
+            left: wait_left,
+            straight: wait_straight,
+            right: wait_right,
+        },
     })
 }
 
@@ -300,6 +318,7 @@ mod tests {
     use super::super::test_support::temp_dir;
     use super::*;
     use crate::machine::TimingConfig;
+    use signalforge_shared::sim::SimConfig;
 
     fn batch(scenario: Scenario, seed: u64, duration_s: u32) -> BatchResult {
         run_batch(
@@ -310,6 +329,7 @@ mod tests {
                 ambulance_every_s: 120,
             },
             &TimingConfig::default(),
+            &SimConfig::default(),
         )
         .unwrap()
     }
@@ -338,6 +358,21 @@ mod tests {
         assert_eq!(sql.ambulances_passed, rust.ambulances_passed);
         assert_close(sql.ambulance_avg_s, rust.ambulance_avg_s, "救護車平均");
         assert_eq!(sql.ambulance_max_s, rust.ambulance_max_s);
+        assert_close(
+            sql.avg_wait_by_turn.left,
+            rust.avg_wait_by_turn.left,
+            "左轉",
+        );
+        assert_close(
+            sql.avg_wait_by_turn.straight,
+            rust.avg_wait_by_turn.straight,
+            "直行",
+        );
+        assert_close(
+            sql.avg_wait_by_turn.right,
+            rust.avg_wait_by_turn.right,
+            "右轉",
+        );
     }
 
     #[test]
@@ -398,7 +433,7 @@ mod tests {
         let mut lines = vehicles.lines();
         assert_eq!(
             lines.next().unwrap(),
-            "mode,vehicle_id,direction,kind,arrival_s,departure_s,wait_s"
+            "mode,vehicle_id,direction,approach,lane,turn,kind,arrival_s,departure_s,wait_s"
         );
         let rows: Vec<_> = lines.collect();
         assert_eq!(rows.len() as u64, b.vehicle_rows());
