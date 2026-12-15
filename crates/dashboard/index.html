@@ -3,13 +3,13 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-    <meta name="color-scheme" content="dark" />
-    <meta name="theme-color" content="#0a0e13" />
+    <meta name="color-scheme" content="light" />
+    <meta name="theme-color" content="#0a6b4a" />
     <title>SignalForge 訊號鍛造場｜邊緣運算智慧號誌系統</title>
     <!-- 內嵌 SVG 圖示：不載入任何外部資源，離線也能開 -->
     <link
       rel="icon"
-      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect x='10' y='2' width='12' height='28' rx='4' fill='%230e1318' stroke='%23364250' stroke-width='1.5'/%3E%3Ccircle cx='16' cy='9' r='3' fill='%23ff4d4f'/%3E%3Ccircle cx='16' cy='16' r='3' fill='%23554a1a'/%3E%3Ccircle cx='16' cy='23' r='3' fill='%2334d399'/%3E%3C/svg%3E"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect x='10' y='2' width='12' height='28' rx='4' fill='%230a6b4a' stroke='%23ffffff' stroke-width='1.5'/%3E%3Ccircle cx='16' cy='9' r='3' fill='%23ff4d4f'/%3E%3Ccircle cx='16' cy='16' r='3' fill='%23f4b400'/%3E%3Ccircle cx='16' cy='23' r='3' fill='%2334d399'/%3E%3C/svg%3E"
     />
     <link data-trunk rel="tailwind-css" href="input.css" />
     <!-- 技術文件頁：原樣複製到輸出根目錄，網址 /docs.html -->
@@ -18,25 +18,20 @@
     <link data-trunk rel="copy-dir" href="slides" />
     <link data-trunk rel="rust" href="Cargo.toml" data-wasm-opt="z" data-wasm-opt-params="--all-features" />
   </head>
-  <body class="bg-ink-950 text-slate-200">
+  <body class="bg-pave text-asphalt">
     <!-- 載入提示：純 HTML＋CSS，WASM 起來後由 main.rs 移除；超過 8 秒沒載入就多顯示一行說明（不靠 JS） -->
     <div id="boot" role="status" aria-live="polite">
       <style>
-        #boot { position: fixed; inset: 0; z-index: 50; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; background: #0a0e13; color: #cbd5e1; font-family: "Segoe UI", "PingFang TC", "Microsoft JhengHei", "Noto Sans TC", system-ui, sans-serif; text-align: center; padding: 24px; }
-        #boot .lamp { display: flex; flex-direction: column; gap: 7px; padding: 10px 12px; border: 1.5px solid #364250; border-radius: 12px; background: #0e1318; }
-        #boot .lamp i { width: 14px; height: 14px; border-radius: 50%; background: #2a323c; animation: boot-blink 1.8s infinite; }
-        #boot .lamp i:nth-child(1) { background: #ff4d4f; animation-delay: 0s; }
-        #boot .lamp i:nth-child(2) { background: #ffc93d; animation-delay: .6s; }
-        #boot .lamp i:nth-child(3) { background: #34d399; animation-delay: 1.2s; }
-        #boot h1 { margin: 0; font-size: 1.05rem; font-weight: 700; letter-spacing: .08em; color: #f1f5f9; }
-        #boot p { margin: 0; font-size: .85rem; color: #94a3b8; }
-        #boot .slow { opacity: 0; animation: boot-show 0s 8s forwards; color: #fbbf24; max-width: 28em; }
-        @keyframes boot-blink { 0%, 100% { opacity: .25; } 40% { opacity: 1; } }
+        #boot { position: fixed; inset: 0; z-index: 50; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; background: #e9ebe8; color: #24272b; font-family: "Noto Sans TC", "Microsoft JhengHei", "PingFang TC", system-ui, sans-serif; text-align: center; padding: 24px; }
+        #boot .sign { padding: 3px; border-radius: 6px; background: #0a6b4a; color: #fff; }
+        #boot .sign div { border: 2px solid #fff; border-radius: 4px; padding: 8px 22px 10px; }
+        #boot h1 { margin: 0; font-size: 24px; font-weight: 700; }
+        #boot .sign p { margin: 0; color: #fff; font-size: 13px; font-family: "Bahnschrift", "DIN Alternate", "Roboto Condensed", sans-serif; }
+        #boot p { margin: 0; font-size: 15px; color: #5a6068; }
+        #boot .slow { opacity: 0; animation: boot-show 0s 8s forwards; color: #24272b; border-left: 6px solid #f4b400; background: #fcfcfa; padding: 8px 14px; text-align: left; max-width: 28em; }
         @keyframes boot-show { to { opacity: 1; } }
-        @media (prefers-reduced-motion: reduce) { #boot .lamp i { animation: none; opacity: .8; } }
       </style>
-      <div class="lamp" aria-hidden="true"><i></i><i></i><i></i></div>
-      <h1>SignalForge 訊號鍛造場</h1>
+      <div class="sign"><div><h1>中正交流道 智慧號誌</h1><p>SignalForge Zhongzheng Interchange</p></div></div>
       <p>儀表板載入中…</p>
       <p class="slow">載入比預期久：可能是網路較慢，或伺服器暫時連不上。請稍候或重新整理；若一直停在這裡，表示控制器沒有回應。</p>
       <noscript><p>這個儀表板需要啟用 JavaScript 與 WebAssembly 才能顯示。</p></noscript>
