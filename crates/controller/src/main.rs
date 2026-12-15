@@ -10,11 +10,13 @@
 //! 對照實驗：啟動時開實驗資料庫（`[storage] data_dir`），管理 token 來自 `SF_ADMIN_TOKEN`（環境變數或 `--env-file`）；
 //! 沒設定或少於 32 字元時 `POST /api/experiments/run` 關閉（403）。
 
+mod admin_auth;
 mod coap;
 mod config;
 mod coord;
 mod engine;
 mod experiment;
+mod host_metrics;
 mod http;
 mod machine;
 
