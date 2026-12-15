@@ -4,8 +4,12 @@
 use std::rc::Rc;
 
 use gloo_net::http::Request;
+use serde::Serialize;
 use serde::de::DeserializeOwned;
-use signalforge_shared::api::{Health, LiveEvent, LiveState, StateSnapshot};
+use signalforge_shared::api::{
+    ApiError, ControlOk, ExperimentList, GeometryResponse, Health, LiveEvent, LiveState,
+    StateSnapshot,
+};
 use wasm_bindgen::{JsCast, JsValue, closure::Closure};
 use web_sys::{EventSource, MessageEvent};
 
@@ -15,6 +19,8 @@ use crate::perf::ClockSample;
 pub const API_STATE: &str = "/api/state";
 pub const API_STREAM: &str = "/api/stream";
 pub const API_HEALTH: &str = "/api/health";
+pub const API_GEOMETRY: &str = "/api/geometry";
+pub const API_EXPERIMENTS: &str = "/api/experiments";
 
 async fn get_json<T: DeserializeOwned>(url: &str) -> Result<T, String> {
     let resp = Request::get(url)
@@ -35,6 +41,14 @@ pub async fn fetch_snapshot() -> Result<StateSnapshot, String> {
     get_json(API_STATE).await
 }
 
+pub async fn fetch_geometry() -> Result<GeometryResponse, String> {
+    get_json(API_GEOMETRY).await
+}
+
+pub async fn fetch_experiments() -> Result<ExperimentList, String> {
+    get_json(API_EXPERIMENTS).await
+}
+
 /// 打一次 `/api/health`，同時量時鐘差：記錄請求前後的 `Date.now()`。
 pub async fn fetch_health_timed() -> Result<(Health, ClockSample), String> {
     let t0 = wall_now();
@@ -42,6 +56,76 @@ pub async fn fetch_health_timed() -> Result<(Health, ClockSample), String> {
     let t1 = wall_now();
     let sample = ClockSample::from_exchange(t0, t1, health.server_ms as f64);
     Ok((health, sample))
+}
+
+// ---------------------------------------------------------------- 控制請求
+
+/// 控制請求失敗的原因：`message` 直接是後端回的文字（沒有就用通用說明），給 toast 用。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CtlError {
+    pub message: String,
+    /// 429（冷卻或限流）時後端回的剩餘秒數。
+    pub retry_after_s: Option<u32>,
+    pub status: u16,
+}
+
+impl CtlError {
+    fn local(message: String) -> Self {
+        Self {
+            message,
+            retry_after_s: None,
+            status: 0,
+        }
+    }
+}
+
+/// 送出控制請求。成功回傳伺服器的訊息；失敗回傳後端的錯誤內容。
+async fn send_control(request: Result<Request, gloo_net::Error>) -> Result<ControlOk, CtlError> {
+    let request = request.map_err(|e| CtlError::local(format!("無法建立請求：{e}")))?;
+    let resp = request
+        .send()
+        .await
+        .map_err(|e| CtlError::local(format!("無法連線到控制器：{e}")))?;
+    let status = resp.status();
+    if resp.ok() {
+        return resp
+            .json::<ControlOk>()
+            .await
+            .map_err(|e| CtlError::local(format!("回應格式錯誤：{e}")));
+    }
+    let text = resp.text().await.unwrap_or_default();
+    Err(match serde_json::from_str::<ApiError>(&text) {
+        Ok(e) if !e.message.is_empty() => CtlError {
+            message: e.message,
+            retry_after_s: e.retry_after_s,
+            status,
+        },
+        _ => CtlError {
+            message: format!("操作失敗（HTTP {status}）"),
+            retry_after_s: None,
+            status,
+        },
+    })
+}
+
+/// 帶 JSON body 的控制請求。
+pub async fn post_json<B: Serialize>(path: &str, body: B) -> Result<ControlOk, CtlError> {
+    send_control(
+        Request::post(path)
+            .header("Accept", "application/json")
+            .json(&body),
+    )
+    .await
+}
+
+/// 沒有 body 的控制請求。
+pub async fn post_empty(path: &str) -> Result<ControlOk, CtlError> {
+    send_control(
+        Request::post(path)
+            .header("Accept", "application/json")
+            .build(),
+    )
+    .await
 }
 
 // ---------------------------------------------------------------- SSE

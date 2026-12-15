@@ -90,6 +90,85 @@ impl LatencyStats {
     }
 }
 
+/// 由 rAF 時間戳統計幀率：每滿 `FPS_WINDOW_MS` 結算一次。
+#[derive(Debug, Default)]
+pub struct FpsMeter {
+    window_start: Option<f64>,
+    frames: u32,
+}
+
+const FPS_WINDOW_MS: f64 = 500.0;
+
+impl FpsMeter {
+    /// 每一幀呼叫一次，傳入 rAF 的時間戳（毫秒）。結算時回傳 fps。
+    pub fn frame(&mut self, ts_ms: f64) -> Option<f64> {
+        let Some(start) = self.window_start else {
+            self.window_start = Some(ts_ms);
+            self.frames = 0;
+            return None;
+        };
+        self.frames += 1;
+        let elapsed = ts_ms - start;
+        if elapsed >= FPS_WINDOW_MS {
+            let fps = f64::from(self.frames) * 1000.0 / elapsed;
+            self.window_start = Some(ts_ms);
+            self.frames = 0;
+            Some(fps)
+        } else {
+            None
+        }
+    }
+
+    /// 分頁被切到背景再回來等長時間中斷後，重新起算。
+    pub fn restart(&mut self) {
+        self.window_start = None;
+        self.frames = 0;
+    }
+}
+
+/// 最近 N 幀「更新＋繪製」耗時（毫秒）的分位數。
+#[derive(Debug, Default)]
+pub struct FrameStats {
+    window: VecDeque<f64>,
+}
+
+/// 保留最近 300 幀（約 5 秒）。
+pub const FRAME_WINDOW: usize = 300;
+
+/// 幀耗時的結算結果。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FrameSummary {
+    pub p50_ms: f64,
+    pub p99_ms: f64,
+    pub max_ms: f64,
+    pub n: usize,
+}
+
+impl FrameStats {
+    pub fn push(&mut self, ms: f64) {
+        self.window.push_back(ms.max(0.0));
+        while self.window.len() > FRAME_WINDOW {
+            self.window.pop_front();
+        }
+    }
+
+    /// 最近視窗內的 p50、p99、最大值；沒有資料回傳 `None`。
+    pub fn summary(&self) -> Option<FrameSummary> {
+        if self.window.is_empty() {
+            return None;
+        }
+        let mut v: Vec<f64> = self.window.iter().copied().collect();
+        v.sort_by(|a, b| a.total_cmp(b));
+        let at = |q: f64| v[(((v.len() - 1) as f64) * q).round() as usize];
+        Some(FrameSummary {
+            p50_ms: at(0.50),
+            p99_ms: at(0.99),
+            max_ms: v[v.len() - 1],
+            n: v.len(),
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -148,5 +227,37 @@ mod tests {
         assert_eq!(l.len(), LATENCY_WINDOW);
         assert_eq!(l.avg(), Some(10.0));
         assert_eq!(l.last(), Some(10.0));
+    }
+
+    #[test]
+    fn 幀率每半秒結算一次() {
+        let mut f = FpsMeter::default();
+        assert_eq!(f.frame(0.0), None);
+        let mut out = None;
+        for i in 1..=40 {
+            if let Some(v) = f.frame(f64::from(i) * 16.0) {
+                out = Some(v);
+            }
+        }
+        let fps = out.unwrap();
+        assert!((fps - 62.5).abs() < 1.0, "{fps}");
+    }
+
+    #[test]
+    fn 幀耗時分位數() {
+        let mut s = FrameStats::default();
+        assert_eq!(s.summary(), None);
+        for i in 1..=100 {
+            s.push(f64::from(i));
+        }
+        let r = s.summary().unwrap();
+        assert_eq!(r.n, 100);
+        assert!((r.p50_ms - 50.0).abs() <= 1.0);
+        assert!((r.p99_ms - 99.0).abs() <= 1.0);
+        assert_eq!(r.max_ms, 100.0);
+        for _ in 0..FRAME_WINDOW {
+            s.push(2.0);
+        }
+        assert_eq!(s.summary().unwrap().max_ms, 2.0);
     }
 }

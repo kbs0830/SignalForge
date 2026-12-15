@@ -65,11 +65,199 @@
     color: #8190a3;
   }
 
-  /* 場景畫布：正方形，桌機不超過一個螢幕高 */
+  /* 場景畫布：桌機 3:2 且不超過一個螢幕高；手機放大某個路口時改成方形 */
   .scene-wrap {
-    aspect-ratio: 1 / 1;
-    width: min(100%, max(360px, calc(100svh - 13rem)));
+    aspect-ratio: 5 / 3;
+    width: 100%;
+    max-height: calc(100svh - 11rem);
     margin-inline: auto;
+  }
+  @media (max-width: 639px) {
+    .scene-wrap {
+      max-height: none;
+    }
+    .scene-zoom {
+      aspect-ratio: 1 / 1;
+    }
+  }
+
+  /* 分段按鈕 */
+  .seg-group {
+    display: inline-flex;
+    gap: 0.25rem;
+    border-radius: 0.7rem;
+    background: #0a0e13;
+    padding: 0.2rem;
+    border: 1px solid rgb(255 255 255 / 0.07);
+  }
+  .seg {
+    flex: 1 1 0;
+    white-space: nowrap;
+    min-height: 2.75rem;
+    padding: 0.35rem 0.9rem;
+    border-radius: 0.55rem;
+    font-size: 0.8125rem;
+    color: #aab6c6;
+    cursor: pointer;
+    transition: background-color 0.15s, color 0.15s;
+  }
+  .seg:hover:not(:disabled) {
+    background: #1a232d;
+    color: #fff;
+  }
+  .seg-on {
+    background: rgb(56 189 248 / 0.18);
+    color: #fff;
+    box-shadow: inset 0 0 0 1px rgb(56 189 248 / 0.6);
+  }
+  .seg:disabled {
+    cursor: not-allowed;
+    opacity: 0.55;
+  }
+  .seg:focus-visible,
+  .btn-primary:focus-visible,
+  .btn-ghost:focus-visible,
+  .docs-btn:focus-visible,
+  .range:focus-visible {
+    outline: 2px solid #38bdf8;
+    outline-offset: 2px;
+  }
+
+  .shared-note {
+    margin-bottom: 0.75rem;
+    border-radius: 0.65rem;
+    border: 1px solid rgb(255 201 61 / 0.35);
+    background: rgb(255 201 61 / 0.07);
+    padding: 0.55rem 0.8rem;
+    font-size: 0.8125rem;
+    line-height: 1.4;
+    color: #cbd5e1;
+  }
+  .hint {
+    margin-top: 0.5rem;
+    font-size: 0.6875rem;
+    line-height: 1.4;
+    color: #7d8b9e;
+  }
+  .cd-chip {
+    border-radius: 9999px;
+    border: 1px solid rgb(255 201 61 / 0.45);
+    background: rgb(255 201 61 / 0.1);
+    padding: 0.1rem 0.55rem;
+    font-size: 0.6875rem;
+    font-weight: 600;
+    color: #ffd76a;
+    font-variant-numeric: tabular-nums;
+  }
+  .diff-box {
+    margin-top: 0.75rem;
+    border-radius: 0.6rem;
+    border: 1px dashed rgb(56 189 248 / 0.55);
+    background: rgb(56 189 248 / 0.07);
+    padding: 0.55rem 0.75rem;
+  }
+  .btn-primary,
+  .btn-ghost {
+    min-height: 2.75rem;
+    border-radius: 0.6rem;
+    padding: 0.4rem 1rem;
+    font-size: 0.875rem;
+    font-weight: 600;
+    cursor: pointer;
+    transition: background-color 0.15s, opacity 0.15s;
+  }
+  .btn-primary {
+    background: #0ea5e9;
+    color: #04121c;
+  }
+  .btn-primary:hover:not(:disabled) {
+    background: #38bdf8;
+  }
+  .btn-ghost {
+    border: 1px solid rgb(255 255 255 / 0.14);
+    color: #cbd5e1;
+  }
+  .btn-ghost:hover:not(:disabled) {
+    background: #1a232d;
+  }
+  .btn-primary:disabled,
+  .btn-ghost:disabled {
+    cursor: not-allowed;
+    opacity: 0.45;
+  }
+  .amb-dot,
+  .ped-dot {
+    height: 0.7rem;
+    width: 0.7rem;
+    flex: none;
+    border-radius: 9999px;
+  }
+  .amb-dot {
+    background: linear-gradient(90deg, #ff3b4e 50%, #3b82f6 50%);
+  }
+  .ped-dot {
+    background: #facc15;
+  }
+
+  /* 滑桿：軌道細、拇指大（觸控目標 ≥ 44px 的高度由 input 本身撐出） */
+  .range {
+    display: block;
+    width: 100%;
+    height: 2.75rem;
+    background: transparent;
+    cursor: pointer;
+    -webkit-appearance: none;
+    appearance: none;
+  }
+  .range:disabled {
+    cursor: not-allowed;
+    opacity: 0.5;
+  }
+  .range::-webkit-slider-runnable-track {
+    height: 6px;
+    border-radius: 9999px;
+    background: #243040;
+  }
+  .range::-moz-range-track {
+    height: 6px;
+    border-radius: 9999px;
+    background: #243040;
+  }
+  .range::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    height: 22px;
+    width: 22px;
+    margin-top: -8px;
+    border-radius: 9999px;
+    background: #38bdf8;
+    border: 3px solid #0b0f14;
+    box-shadow: 0 0 0 1px #38bdf8;
+  }
+  .range::-moz-range-thumb {
+    height: 18px;
+    width: 18px;
+    border-radius: 9999px;
+    background: #38bdf8;
+    border: 3px solid #0b0f14;
+    box-shadow: 0 0 0 1px #38bdf8;
+  }
+
+  .docs-btn {
+    display: inline-flex;
+    min-height: 3rem;
+    align-items: center;
+    gap: 0.5rem;
+    border-radius: 0.75rem;
+    border: 1px solid rgb(56 189 248 / 0.55);
+    background: rgb(56 189 248 / 0.12);
+    padding: 0.6rem 1.6rem;
+    font-size: 0.9375rem;
+    font-weight: 600;
+    color: #e0f2fe;
+    transition: background-color 0.15s;
+  }
+  .docs-btn:hover {
+    background: rgb(56 189 248 / 0.24);
   }
 
   /* 橫幅 */

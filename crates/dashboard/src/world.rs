@@ -1,0 +1,466 @@
+//! 場景的世界座標與車輛軌跡（俯視圖，北在上，y 軸向下）。
+//!
+//! 只畫一個路口 W 的「本地座標」，東側路口 E 是它繞整張圖中心轉 180 度（點對稱）：
+//! E 的 `Eb` 來向在本地座標就是 W 的 `Wb` 幾何（從連接段來），E 的 `Wb` 對應 `Eb`（4 車道、從外面來），
+//! 去向的西與東對調；平面側車道、下匝道、車道編號（0＝行車方向最左）都不變。
+//! 這個對應有測試對照 `shared::geo` 的車道表，車道數與用途不在這裡另外寫死。
+
+use std::f64::consts::{FRAC_PI_2, PI};
+
+use signalforge_shared::geo::{Arm, Dest, Junction};
+
+pub const WORLD_W: f64 = 1200.0;
+pub const WORLD_TOP: f64 = 160.0;
+pub const WORLD_BOTTOM: f64 = 880.0;
+pub const WORLD_H: f64 = WORLD_BOTTOM - WORLD_TOP;
+
+/// 車道寬、平面側車道與下匝道之間的間隔、中正一路兩向之間的分向帶。
+pub const LW: f64 = 14.0;
+pub const GAP: f64 = 18.0;
+pub const MED: f64 = 8.0;
+/// 中正一路中線的 y，W 路口中心的 x，點對稱中心。
+pub const ROAD_Y: f64 = 520.0;
+pub const XW: f64 = 330.0;
+pub const CX: f64 = 600.0;
+pub const CY: f64 = 520.0;
+/// 路口方框（本地座標）。
+pub const BOX_HW: f64 = 58.0;
+pub const BOX_HH: f64 = 60.0;
+pub const BOX_L: f64 = XW - BOX_HW;
+pub const BOX_R: f64 = XW + BOX_HW;
+pub const BOX_T: f64 = ROAD_Y - BOX_HH;
+pub const BOX_B: f64 = ROAD_Y + BOX_HH;
+/// 各來向停止線的位置（北來向是 y，東行是 x，西行是 x）。
+pub const N_STOP: f64 = BOX_T - 14.0;
+pub const EB_STOP: f64 = BOX_L - 14.0;
+pub const WB_STOP: f64 = BOX_R + 14.0;
+pub const XWALK: f64 = 12.0;
+/// 連接段在本地座標的起點（路口方框外側）。
+pub const LINK_START: f64 = BOX_R + 12.0;
+
+pub const CAR_L: f64 = 18.0;
+pub const CAR_W: f64 = 8.0;
+/// 排隊時相鄰兩台車的中心距；隊首車中心離停止線的距離。
+pub const PITCH: f64 = 23.0;
+pub const SLOT0: f64 = 12.0;
+
+/// 通往南邊的出口車道 x：平面道路 3 條（由東到西）、上國道 2 條（由西到東）。
+pub const SURF_X: [f64; 3] = [XW - 16.0, XW - 30.0, XW - 44.0];
+pub const ONR_X: [f64; 2] = [XW + 16.0, XW + 30.0];
+
+/// 路口座標轉換：W 是本地座標，E 是點對稱。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Frame {
+    pub rot: bool,
+}
+
+impl Frame {
+    pub const fn of(j: Junction) -> Self {
+        Self {
+            rot: matches!(j, Junction::E),
+        }
+    }
+
+    pub fn pt(self, (x, y): (f64, f64)) -> (f64, f64) {
+        if self.rot {
+            (2.0 * CX - x, 2.0 * CY - y)
+        } else {
+            (x, y)
+        }
+    }
+
+    pub fn heading(self, h: f64) -> f64 {
+        if self.rot { h + PI } else { h }
+    }
+
+    /// 路口自己的來向 → 本地座標的來向。
+    pub const fn arm(self, arm: Arm) -> Arm {
+        match (self.rot, arm) {
+            (true, Arm::Eb) => Arm::Wb,
+            (true, Arm::Wb) => Arm::Eb,
+            _ => arm,
+        }
+    }
+
+    /// 路口自己的去向 → 本地座標的去向（西與東對調，是自己的反函數）。
+    pub const fn dest(self, d: Dest) -> Dest {
+        match (self.rot, d) {
+            (true, Dest::West) => Dest::East,
+            (true, Dest::East) => Dest::West,
+            _ => d,
+        }
+    }
+}
+
+/// 中正一路東行第 `l` 車道的 y（0＝最靠分向帶）。
+pub fn y_eb(l: usize) -> f64 {
+    ROAD_Y + MED / 2.0 + (l as f64 + 0.5) * LW
+}
+
+/// 中正一路西行第 `l` 車道的 y。
+pub fn y_wb(l: usize) -> f64 {
+    ROAD_Y - MED / 2.0 - (l as f64 + 0.5) * LW
+}
+
+/// 本地座標下，這個來向第 `lane` 車道的橫向座標（北來向是 x，東西向是 y）。
+pub fn lane_lat(arm: Arm, lane: usize) -> f64 {
+    match arm {
+        Arm::Frontage => XW - GAP / 2.0 - (lane as f64 + 0.5) * LW,
+        Arm::OffRamp => XW + GAP / 2.0 + (2.5 - lane as f64) * LW,
+        Arm::Eb => y_eb(lane),
+        Arm::Wb => y_wb(lane),
+    }
+}
+
+/// 來向可排隊的長度（停止線往後）。
+pub const fn arm_len(arm: Arm) -> f64 {
+    match arm {
+        Arm::Frontage | Arm::OffRamp => 216.0,
+        Arm::Eb => 228.0,
+        Arm::Wb => 376.0,
+    }
+}
+
+/// 一條車道最多實體化幾台車（再多只顯示「+N」）。
+pub fn lane_cap(arm: Arm) -> usize {
+    (((arm_len(arm) - SLOT0) / PITCH).floor() as usize) + 1
+}
+
+pub fn slot_s(k: usize) -> f64 {
+    SLOT0 + k as f64 * PITCH
+}
+
+/// 本地座標：離停止線 `s`（往後為正）的車道上的點。
+#[cfg(test)]
+pub fn queue_pt(arm: Arm, lane: usize, s: f64) -> (f64, f64) {
+    let lat = lane_lat(arm, lane);
+    match arm {
+        Arm::Frontage | Arm::OffRamp => (lat, N_STOP - s),
+        Arm::Eb => (EB_STOP - s, lat),
+        Arm::Wb => (WB_STOP + s, lat),
+    }
+}
+
+/// 把世界座標反推成「離停止線 s、橫向座標」（本地座標）。
+pub fn to_queue_coords(arm: Arm, (x, y): (f64, f64)) -> (f64, f64) {
+    match arm {
+        Arm::Frontage | Arm::OffRamp => (N_STOP - y, x),
+        Arm::Eb => (EB_STOP - x, y),
+        Arm::Wb => (x - WB_STOP, y),
+    }
+}
+
+/// 排隊車的朝向（本地座標）。
+pub const fn arm_heading(arm: Arm) -> f64 {
+    match arm {
+        Arm::Frontage | Arm::OffRamp => FRAC_PI_2,
+        Arm::Eb => 0.0,
+        Arm::Wb => PI,
+    }
+}
+
+/// 轉向：-1 左轉、0 直行、1 右轉（本地座標；只用來打方向燈）。
+pub fn turn_of(arm: Arm, dest: Dest) -> i8 {
+    match (arm, dest) {
+        (Arm::Frontage | Arm::OffRamp, Dest::West) => 1,
+        (Arm::Eb, Dest::Surface) => 1,
+        (Arm::Wb, Dest::Surface) => -1,
+        _ => 0,
+    }
+}
+
+/// 這個動線離開路口後是不是進連接段（本地座標：東行來向往東）。
+pub fn enters_link(arm: Arm, dest: Dest) -> bool {
+    arm == Arm::Eb && dest == Dest::East
+}
+
+// ---------------------------------------------------------------- 軌跡
+
+/// 一條駛離軌跡：折線＋累計長度，可依距離取位置與朝向。
+#[derive(Debug, Clone)]
+pub struct Path {
+    pub pts: Vec<(f64, f64)>,
+    cum: Vec<f64>,
+    pub len: f64,
+    /// 轉彎結束的距離（之後不再打方向燈）。
+    pub turn_end: f64,
+}
+
+impl Path {
+    fn new(pts: Vec<(f64, f64)>, turn_end_frac: f64) -> Self {
+        let mut cum = Vec::with_capacity(pts.len());
+        let mut acc = 0.0;
+        cum.push(0.0);
+        for w in pts.windows(2) {
+            acc += (w[1].0 - w[0].0).hypot(w[1].1 - w[0].1);
+            cum.push(acc);
+        }
+        Self {
+            pts,
+            cum,
+            len: acc,
+            turn_end: acc * turn_end_frac,
+        }
+    }
+
+    /// 距離 `d` 處的位置與朝向（`d` 超出範圍時夾在兩端）。
+    pub fn at(&self, d: f64) -> (f64, f64, f64) {
+        let d = d.clamp(0.0, self.len);
+        let i = match self.cum.binary_search_by(|c| c.total_cmp(&d)) {
+            Ok(i) => i.min(self.pts.len() - 2),
+            Err(i) => i.saturating_sub(1).min(self.pts.len() - 2),
+        };
+        let (a, b) = (self.pts[i], self.pts[i + 1]);
+        let seg = (self.cum[i + 1] - self.cum[i]).max(1e-9);
+        let t = ((d - self.cum[i]) / seg).clamp(0.0, 1.0);
+        (
+            a.0 + (b.0 - a.0) * t,
+            a.1 + (b.1 - a.1) * t,
+            (b.1 - a.1).atan2(b.0 - a.0),
+        )
+    }
+}
+
+struct Builder {
+    pts: Vec<(f64, f64)>,
+}
+
+impl Builder {
+    fn start(p: (f64, f64)) -> Self {
+        Self { pts: vec![p] }
+    }
+
+    fn last(&self) -> (f64, f64) {
+        *self.pts.last().unwrap_or(&(0.0, 0.0))
+    }
+
+    fn line(&mut self, p: (f64, f64)) -> &mut Self {
+        self.pts.push(p);
+        self
+    }
+
+    fn quad(&mut self, c: (f64, f64), p: (f64, f64)) -> &mut Self {
+        let a = self.last();
+        const N: usize = 14;
+        for i in 1..=N {
+            let t = i as f64 / N as f64;
+            let u = 1.0 - t;
+            self.pts.push((
+                u * u * a.0 + 2.0 * u * t * c.0 + t * t * p.0,
+                u * u * a.1 + 2.0 * u * t * c.1 + t * t * p.1,
+            ));
+        }
+        self
+    }
+
+    fn cubic(&mut self, c1: (f64, f64), c2: (f64, f64), p: (f64, f64)) -> &mut Self {
+        let a = self.last();
+        const N: usize = 18;
+        for i in 1..=N {
+            let t = i as f64 / N as f64;
+            let u = 1.0 - t;
+            let (b0, b1, b2, b3) = (u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t);
+            self.pts.push((
+                b0 * a.0 + b1 * c1.0 + b2 * c2.0 + b3 * p.0,
+                b0 * a.1 + b1 * c1.1 + b2 * c2.1 + b3 * p.1,
+            ));
+        }
+        self
+    }
+}
+
+/// 右轉匯入段長度：改善前短、改善後長（「增加匯入長度」）。
+pub const fn merge_len(after: bool) -> f64 {
+    if after { 150.0 } else { 50.0 }
+}
+
+/// 匯入段（第 4 條西行車道）的起點 x（本地座標）：右轉車從這裡開始往中間併入。
+pub const fn merge_taper_start_x(after: bool) -> f64 {
+    EB_STOP - merge_len(after) + 30.0
+}
+
+/// 某來向、車道、去向的駛離軌跡（本地座標）。`arm`、`dest` 都是本地座標下的值。
+/// 起點是隊首車中心，終點是離開畫面或連接段起點。
+pub fn build_path(arm: Arm, lane: usize, dest: Dest, after: bool) -> Path {
+    let la = lane_lat(arm, lane);
+    let mut turn_end = 0.5;
+    let mut b;
+    match arm {
+        Arm::Frontage | Arm::OffRamp => {
+            let xa = la;
+            b = Builder::start((xa, N_STOP - SLOT0));
+            match dest {
+                Dest::Surface | Dest::OnRamp => {
+                    b.line((xa, BOX_T));
+                    let on_ramp = dest == Dest::OnRamp;
+                    let xe = if on_ramp {
+                        ONR_X[lane.min(1)]
+                    } else {
+                        SURF_X[lane.min(2)]
+                    };
+                    b.cubic((xa, ROAD_Y), (xe, ROAD_Y), (xe, BOX_B + 18.0));
+                    if on_ramp {
+                        b.cubic((xe, 690.0), (566.0, 770.0), (572.0, 900.0));
+                    } else {
+                        b.line((xe, 900.0));
+                    }
+                }
+                Dest::West | Dest::East => {
+                    b.line((xa, BOX_T - 8.0));
+                    b.cubic(
+                        (xa, BOX_T + 3.0),
+                        (xa - 12.0, y_wb(3)),
+                        (xa - 26.0, y_wb(3)),
+                    );
+                    let xs = merge_taper_start_x(after);
+                    b.line((xs, y_wb(3)));
+                    b.cubic(
+                        (xs - 15.0, y_wb(3)),
+                        (xs - 15.0, y_wb(2)),
+                        (xs - 30.0, y_wb(2)),
+                    );
+                    b.line((-30.0, y_wb(2)));
+                    turn_end = 0.3;
+                }
+            }
+        }
+        Arm::Eb => {
+            b = Builder::start((EB_STOP - SLOT0, la));
+            match dest {
+                Dest::Surface => {
+                    b.line((EB_STOP + 4.0, la));
+                    b.quad((SURF_X[2], la), (SURF_X[2], la + 26.0));
+                    b.line((SURF_X[2], 900.0));
+                    turn_end = 0.3;
+                }
+                _ => {
+                    let ye = y_eb(lane.min(2));
+                    b.line((BOX_L, la));
+                    b.cubic((310.0, la), (350.0, ye), (BOX_R, ye));
+                    b.line((LINK_START, ye));
+                }
+            }
+        }
+        Arm::Wb => {
+            b = Builder::start((WB_STOP + SLOT0, la));
+            b.line((BOX_R, la));
+            match dest {
+                Dest::Surface => {
+                    b.quad((SURF_X[0], la), (SURF_X[0], BOX_B + 18.0));
+                    b.line((SURF_X[0], 900.0));
+                    turn_end = 0.45;
+                }
+                _ => {
+                    b.line((-30.0, la));
+                }
+            }
+        }
+    }
+    Path::new(b.pts, turn_end)
+}
+
+/// 導引線／車輛用的顏色對應：右轉中正一路＝紅、直行上國道＝綠、直行平面道路（三多路）＝藍。
+pub const fn guide_rgb(dest: Dest) -> (u8, u8, u8) {
+    match dest {
+        Dest::West | Dest::East => (239, 68, 68),
+        Dest::OnRamp => (34, 197, 94),
+        Dest::Surface => (59, 130, 246),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use signalforge_shared::geo::{ENTRY_POINTS, lane_count, lane_dests};
+
+    #[test]
+    fn 點對稱對應的車道數與去向和車道表一致() {
+        for arm in Arm::ALL {
+            for j in Junction::ALL {
+                let f = Frame::of(j);
+                let local = f.arm(arm);
+                assert_eq!(
+                    lane_count(j, arm),
+                    lane_count(Junction::W, local),
+                    "{j:?}.{arm:?}"
+                );
+                for (i, dests) in lane_dests(j, arm).iter().enumerate() {
+                    let w_dests = lane_dests(Junction::W, local)[i];
+                    for d in *dests {
+                        assert!(
+                            w_dests.contains(&f.dest(*d)),
+                            "{j:?}.{arm:?} L{i} {d:?} 對不到本地 {local:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn 每條車道每個允許的去向都有軌跡_終點在畫面外或連接段() {
+        for arm in Arm::ALL {
+            for lane in 0..lane_count(Junction::W, arm) {
+                for &dest in lane_dests(Junction::W, arm)[lane] {
+                    for after in [false, true] {
+                        let p = build_path(arm, lane, dest, after);
+                        assert!(p.len > 100.0, "{arm:?} L{lane} {dest:?}");
+                        let (x, y, _) = p.at(p.len);
+                        let link = enters_link(arm, dest);
+                        if link {
+                            assert!((x - LINK_START).abs() < 1.0, "{x}");
+                        } else {
+                            assert!(x <= 0.0 || y >= WORLD_BOTTOM - 1.0 || x < 0.0, "{x},{y}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn 軌跡取點_起點在隊首_朝向連續() {
+        let p = build_path(Arm::OffRamp, 2, Dest::West, true);
+        let (x, y, h) = p.at(0.0);
+        let q = queue_pt(Arm::OffRamp, 2, SLOT0);
+        assert!((x - q.0).abs() < 1e-9 && (y - q.1).abs() < 1e-9);
+        assert!((h - FRAC_PI_2).abs() < 1e-9);
+        // 往西轉完，朝向接近 π
+        let (_, _, h_end) = p.at(p.len);
+        assert!((h_end.abs() - PI).abs() < 0.2, "{h_end}");
+    }
+
+    #[test]
+    fn 匯入段改善後比改善前長() {
+        assert!(merge_len(true) > merge_len(false));
+        assert!(merge_taper_start_x(true) < merge_taper_start_x(false));
+    }
+
+    #[test]
+    fn 隊列座標互為反函數() {
+        for arm in Arm::ALL {
+            let (x, y) = queue_pt(arm, 1, 70.0);
+            let (s, lat) = to_queue_coords(arm, (x, y));
+            assert!((s - 70.0).abs() < 1e-9);
+            assert!((lat - lane_lat(arm, 1)).abs() < 1e-9);
+        }
+    }
+
+    #[test]
+    fn 實體化上限夠放_進入點都有隊列空間() {
+        for (_, arm) in ENTRY_POINTS {
+            let local = Frame::of(Junction::W).arm(arm);
+            assert!(lane_cap(local) >= 8);
+        }
+        assert!(lane_cap(Arm::Wb) > lane_cap(Arm::Frontage));
+    }
+
+    #[test]
+    fn 世界座標點對稱兩次回到原點() {
+        let f = Frame::of(Junction::E);
+        let p = (123.0, 456.0);
+        let q = f.pt(f.pt(p));
+        assert!((q.0 - p.0).abs() < 1e-9 && (q.1 - p.1).abs() < 1e-9);
+        assert_eq!(f.dest(f.dest(Dest::West)), Dest::West);
+    }
+}
