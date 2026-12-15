@@ -1,7 +1,7 @@
 # SignalForge 施工計畫
 
 > 依據：[SPEC.md](SPEC.md)（最終規格 v6）。本檔記錄施工順序、每階段怎麼驗證、進度，以及規格沒寫死而在施工時補上的定案。
-> 最後更新：2026-12-15（階段 1 完成並驗證：後端與儀表板都實際跑過；下一步是階段 2）
+> 最後更新：2026-12-15（階段 2 的程式與本機兩行程互通已完成並驗證；Pi 實機部署、防火牆、封包擷取尚未做，DTLS server 的兩個阻斷服務風險處理中）
 
 ## 1. 現況
 
@@ -10,11 +10,15 @@
 | 最終規格 v6 | 已入 repo（[SPEC.md](SPEC.md)） |
 | 課程 PDF 核對 | 完成。評分比例與規格第 1 節一致；多出兩件事見下方 |
 | 最新穩定版查詢 | 完成（2026-12-15），見 [TECH-VERSIONS.md](TECH-VERSIONS.md) |
-| DTLS 1.3 可行性 | 文件層級確認：`dimpl` 0.9.0 支援。實際握手留到階段 2 第一件事 |
+| DTLS 1.3 可行性 | **已實測**：`dimpl` 0.9.0 的 `Dtls::new_13` 雙向憑證握手可用，測試錄下每個 datagram 斷言為 1.3（見階段 2 驗證）。尚未在 Pi 上執行、尚未用真正的封包擷取工具驗證 |
 | 桌機開發工具鏈 | **已裝好並實際編譯通過**，見第 3.1 節 |
-| 階段 1 後端 | **完成並驗證**：`shared`（20 個測試）、`controller`（34 個測試）通過，clippy `-D warnings` 無警告 |
+| 階段 1 後端 | 完成並驗證（階段 2 已把行程內鷹架換成 CoAP） |
 | 階段 1 儀表板 | 完成並驗證（`crates/dashboard`，桌機與手機尺寸都實際開過） |
-| 階段 2 以後 | 尚未開始（`crates/simulator` 還不存在） |
+| 階段 2 程式 | **完成並驗證（本機）**：`crates/link`、`crates/simulator` 新增，controller 改收 CoAP，`scaffold.rs` 已刪除。測試共 176 個全過（shared 30、controller 51、link 59、simulator 7、dashboard 29），clippy `-D warnings` 無警告 |
+| 階段 2 Pi 部署 | **尚未**：執行檔已能交叉編譯，還沒在 Pi 上執行；桌機防火牆 UDP 5684 與 controller 改綁區網位址也還沒做 |
+| DTLS server 阻斷服務風險 | **處理中**：偽造來源的握手占滿名額；新舊連線並存時的封包分派 |
+| Pi 架構 | **已確認**：Raspberry Pi 3 Model B Rev 1.2，核心與使用者空間都是 aarch64，Debian 12，glibc 2.36，記憶體 906 MB（可用約 740 MB），UDP 5684 未占用，`fr24feed` 執行中且已連線（唯讀檢查，沒改任何東西） |
+| 階段 3 以後 | 尚未開始 |
 
 課程 PDF 比規格多出的兩件事：
 
@@ -47,7 +51,7 @@
 | Visual Studio Build Tools 2026，「使用 C++ 的桌面開發」 | 已裝，18.13 |
 | Rustup | 已裝，1.29.3 |
 | Rust stable | 1.100.1 |
-| target | `wasm32-unknown-unknown`、`aarch64-unknown-linux-gnu` 已加 |
+| target | `wasm32-unknown-unknown`、`aarch64-unknown-linux-gnu` 已加；階段 2 實際用 `aarch64-unknown-linux-musl`（靜態連結，見第 5 節 #34） |
 | Trunk | 0.22.2 |
 
 注意：Claude Code 的 shell 裡 `cargo` 不在 PATH，要先補路徑，見 `.claude/skills/signalforge-dev/SKILL.md`。
@@ -74,7 +78,7 @@
 - [x] `controller` 狀態機：純邏輯模組（`machine.rs`），由單一 Tokio task 擁有（`engine.rs`），指令走 channel
 - [x] `controller` HTTP：除實驗以外的 API、SSE（state／event／health、防緩衝標頭）、每 IP 限流、救護車與情境 20 秒冷卻、serve 儀表板靜態檔（壓縮傳輸）。規格第 6 節的實驗相關 API 屬階段 3，未做
 - [x] `dashboard`：Leptos CSR ＋ Tailwind v4；Canvas 2D 路口場景；tick 之間位置內插；數據卡、控制區、即時折線圖、連線狀態、救護車橫幅與方向箭頭、「系統特色」區塊；實測的推播延遲與幀率。25 個測試通過。實驗對照圖表屬階段 3，未做
-- [x] 這階段還沒有 Pi：controller 內用行程內的模擬 task 餵資料當開發鷹架（`scaffold.rs`），**階段 2 接上 CoAP 後移除**，不留第二條資料路徑
+- [x] 這階段還沒有 Pi：controller 內用行程內的模擬 task 餵資料當開發鷹架（`scaffold.rs`），**階段 2 接上 CoAP 後移除**，不留第二條資料路徑（階段 2 已刪除）
 
 驗證（2026-12-15 後端實測結果）：
 - [x] 狀態機單元測試：`shared` 20 個、`controller` 40 個通過。含「隨機亂按 20 萬秒不出現衝突綠燈」的安全不變量測試、同種子逐位元相同、號誌切法不改變到達序列、下行指令編號在任一邊重啟後不漏套用也不重複套用
@@ -87,20 +91,28 @@
 
 ### 階段 2 — Pi 模擬器：CoAP over DTLS 1.3 ＋ CBOR
 
-- [ ] **先做最小握手**：兩個行程用 `dimpl` 的 `Dtls::new_13` 互通一筆資料，確認雙向憑證可用。不通就照規格回報阻礙與證據
-- [ ] DTLS 傳輸：Tokio `UdpSocket` ＋ dimpl（純 Rust 加密後端）。ECDSA P-256 自簽憑證、雙向驗證、SHA-256 指紋釘選（dimpl 不做 PKI 驗證，指紋比對自己做）。金鑰與對端指紋由環境變數注入
-- [ ] CoAP：`coap-lite` 編解碼；confirmable ＋ piggyback 回應；RFC 7252 退避重傳（逾時 2 秒起、每次加倍、最多 4 次）；Content-Format `application/cbor`
-- [ ] 資源 `/sensors/queue`（每秒）、`/sensors/event`（即時）、`/sensors/health`（每 10 秒）
-- [ ] 下行：回應帶目前燈號、`desired_scenario`、`reset_command_id`；Pi 套用後回報 `applied_command_id`，儀表板顯示 Pi 實際套用的情境
-- [ ] 上報帶 `seq` 與時間戳，controller 丟棄遲到封包
-- [ ] 雙向 5 秒離線判定；斷線後重新握手
-- [ ] Pi 部署：先 `uname -m`、列 systemd 服務、確認 UDP 5684 未占用；unit 設 `Nice=10`、`CPUQuota=30%`、`MemoryMax=128M`、`Restart=on-failure`
+- [x] **先做最小握手**：兩個行程用 `dimpl` 的 `Dtls::new_13` 互通，雙向憑證可用，不需要回報阻礙
+- [x] DTLS 傳輸（`crates/link`）：Tokio `UdpSocket` ＋ dimpl 0.9.0（`rust-crypto`，純 Rust）。ECDSA P-256 自簽憑證、雙向驗證、SHA-256 指紋釘選；金鑰與對端指紋由環境變數注入；`sf-keygen` 產生兩端的 env 檔到 `secrets/`
+- [x] CoAP：`coap-lite` 0.13.3 只做編解碼；confirmable ＋ piggyback 回應；Content-Format `application/cbor`；事件與健康回報用 RFC 7252 退避重傳（2 秒起、每次加倍、最多重傳 4 次）；每秒排隊上報不重傳（第 5 節 #29）
+- [x] 資源 `/sensors/queue`（每秒）、`/sensors/event`（即時）、`/sensors/health`（每 10 秒）；`crates/shared` 的 Pi↔controller 訊息改 CBOR（`minicbor` 2.3.1，整數鍵）
+- [x] 下行：回應帶目前燈號、`desired_scenario`、`reset_command_id`；simulator 套用後回報 `applied_command_id`。救護車與情境切換的下行指令實測送到 simulator 並被套用
+- [x] 上報帶 `seq` 與時間戳，controller 丟棄遲到封包
+- [x] 離線判定與重連：simulator 連續 5 秒沒收到回應就重新握手；controller 端停掉 simulator 約 5 秒後儀表板顯示「感知離線」，重開自動恢復
+- [x] `crates/simulator`：獨立執行檔 `signalforge-simulator`，模擬參數（種子、情境）由環境變數 `SF_SIM_*` 設定
+- [x] controller：刪除行程內鷹架 `scaffold.rs`，新增 `coap.rs`；缺 DTLS 金鑰就直接結束，沒有任何後備路徑
+- [x] 儀表板：系統特色第 03 項與健康狀態卡片顯示連線的實測值
+- [x] 交叉編譯：`cargo build --release -p signalforge-simulator --target aarch64-unknown-linux-musl`（`.cargo/config.toml` 設 `linker = "rust-lld"`）從 Windows 直接產出 aarch64 靜態連結 ELF，約 2.6 MB，不需要 C 工具鏈
+- [ ] **Pi 部署**（卡在：還沒在 Pi 上放執行檔與裝服務；桌機防火牆 UDP 5684 輸入要管理員；controller 要改綁 `0.0.0.0:5684`）。步驟寫在 [deploy/pi/README.md](../deploy/pi/README.md)；unit 已寫好（`Nice=10`、`CPUQuota=30%`、`MemoryMax=128M`、`Restart=on-failure`）。Pi 唯讀檢查已做（見第 1 節）
+- [ ] DTLS server 兩個阻斷服務風險（**處理中，未修好**）：偽造來源的握手占滿名額；新舊連線並存時的封包分派
 
-驗證：
-- 封包擷取只看到 DTLS 紀錄，沒有明文 CoAP；ServerHello 的 `supported_versions` 為 DTLS 1.3
-- controller 端有解碼後的 log；儀表板顯示實測的 CBOR payload 大小
-- 拔 Pi 網路：5 秒內儀表板顯示「感知離線」，Pi 停止扣減排隊；接回後自動恢復
-- 部署前後各看一次 FR24 雷達狀態，確認上傳沒中斷
+驗證（2026-12-15 本機實測）：
+- [x] DTLS 1.3 證據（測試裡夾一個 UDP 轉送器，錄下每個 datagram 後斷言）：ClientHello 的 `supported_versions` 只有 `0xFEFC`；HelloRetryRequest 與 ServerHello 選的都是 `0xFEFC`；握手後的應用資料都是 unified header（第一個位元組 `& 0xE0 == 0x20`）；整個過程找不到明文的路徑字串與 payload；DTLS 1.2 的 client 連不上；client 或 server 任一邊釘錯指紋都握手失敗、上層收不到資料；每個 datagram 重送兩次（重播）也只交付一次
+- [x] 不降級的做法：只用 `Dtls::new_13`；關掉全部 DTLS 1.2 cipher suite；握手完成後再檢查協商版本；PSK 只支援 1.2，所以用憑證加指紋釘選
+- [x] 兩個獨立行程實跑（release 版，本機）：握手成功，雙方回報 DTLS 1.3；`/api/health` 的 `sensor.transport` 有值。排隊上報 CBOR 61–71 位元組，同一筆用 JSON 約 360–371 位元組（約省 81%）；回應 27–28 位元組；本機 CoAP 往返約 0.2–0.3 ms
+- [x] 恢復與順序：停掉 simulator 約 5 秒後顯示「感知離線」，重開後自動恢復、握手次數加一；先開 simulator 再開 controller 也能連上；controller 中途重啟，simulator 自動重新握手
+- [x] 測試共 176 個全過（shared 30、controller 51、link 59〔單元 34、CoAP 整合 17、DTLS 整合 8〕、simulator 7、dashboard 29），clippy `-D warnings` 無警告
+- [x] 儀表板在 1440×900 與 375×812 都實際看過，無橫向溢出
+- [ ] **尚未驗證**：Pi 上實際執行；用真正的封包擷取工具（Pi 上的 `tcpdump`）確認線上只有 DTLS 紀錄（目前的證據來自測試內的轉送器）；拔 Pi 網路的實機斷線測試；部署前後的 FR24 雷達狀態比對；DTLS server 兩個阻斷服務風險修好後的重測
 
 ### 階段 3 — 實驗引擎 ＋ DuckDB ＋ Parquet／CSV ＋ 對照圖
 
@@ -127,7 +139,7 @@
 ### 階段 5 — GitHub Actions 交叉編譯
 
 - [ ] workflow：fmt、clippy、test；simulator 交叉編譯 Pi target；controller Windows x64；dashboard WASM；產物上傳
-- [ ] Pi 的 target 以 `uname -m` 結果為準
+- [ ] Pi 的 target：已確認 aarch64，用 `aarch64-unknown-linux-musl`（靜態連結）
 
 驗證：Actions 通過；在 Pi 上實際執行 CI 產物。
 
@@ -161,7 +173,7 @@
 | 5 | 狀態機放哪個 crate | 型別在 `shared`（WASM 也要用），轉移邏輯在 `controller` 的純模組，即時與批次共用 | 實驗與展示必須是同一份決策邏輯 |
 | 6 | 全紅之後去哪 | 由狀態機內部欄位記錄，規格的 `SignalState` enum 不改 | — |
 | 7 | 感知離線時號誌怎麼運作 | 智慧模式改用固定秒數繼續輪轉，儀表板標示「感知離線」；恢復後回到動態配時 | 號誌不能因為感測器斷線就停住；這是失效安全，不是技術降級 |
-| 8 | DTLS 1.3 用憑證還是 PSK | 憑證（ECDSA P-256）＋雙向指紋釘選 | dimpl 的 PSK 只支援 DTLS 1.2 |
+| 8 | DTLS 1.3 用憑證還是 PSK | 憑證（ECDSA P-256）＋雙向指紋釘選；曲線用 P-256。dimpl 不做 PKI 驗證，指紋自己比；重播防護是 dimpl 內建、永遠開啟 | dimpl 的 PSK 只支援 DTLS 1.2 |
 | 9 | CoAP 函式庫 | `coap-lite` 只負責訊息編解碼，傳輸與重傳自己接在 dimpl 上 | 需要自己掌握 UDP 才能接 DTLS 1.3 |
 | 10 | CBOR 函式庫 | `minicbor`（整數鍵，payload 精簡） | 維護活躍；payload 大小可以實測後顯示在儀表板 |
 | 11 | SQLite 函式庫 | `sqlx`（async，搭配 `migrations/`） | 與 Tokio 一致 |
@@ -179,15 +191,25 @@
 | 23 | 實作現況對 ★ 的影響 | ★1、★2 已照預設實作；★1 可用 `timing.fixed_mode_ambulance_priority` 切換 | 使用者尚未確認，見第 7 節 |
 | 24 | reset 與冷卻的關係 | reset 不清掉救護車與情境的冷卻，自己也受同一個全站冷卻（`limits.cooldown_s`） | 公開展示時防止先 reset 再繞過冷卻，以及連續 reset 一直清空模擬 |
 | 25 | 限流 key 怎麼取 | 對 IPv6 取 /64 前綴，IPv4-mapped IPv6 轉回 IPv4，IPv4 不變 | IPv6 使用者通常握有整段 /64，用完整位址當 key，換位址就是新額度 |
+| 26 | 金鑰與指紋怎麼注入 | 環境變數 `SF_DTLS_CERT_B64`、`SF_DTLS_KEY_B64`、`SF_DTLS_PEER_SHA256`；`sf-keygen` 產生兩端的 env 檔到 `secrets/`（不進版控）；兩個執行檔都支援 `--env-file <路徑>` 與 `SF_ENV_FILE` | 機密不進 repo、不經對話 |
+| 27 | 模擬參數放哪 | 種子與情境移到 simulator，環境變數 `SF_SIM_SERVER`、`SF_SIM_SEED`、`SF_SIM_SCENARIO`；controller 的 `[sim]` 只留初始配時模式與期望情境。情境以 controller 為準：感知層連上或重連時若不一致，controller 經下行指令讓它改過來 | 車流由感知層產生；情境是展示的一部分，要有單一權威 |
+| 28 | CoAP 訊息範圍 | 不做 separate response、Observe、block-wise；單一訊息上限 1100 位元組（實際訊息不到 100 位元組） | 訊息很小，不需要這些機制 |
+| 29 | 重傳策略 | 每秒排隊上報用 CON 但**不重傳**（900 ms 內沒回應就放棄，下一秒有更新的一筆）；事件與健康回報用 RFC 7252 退避重傳（2 秒起、每次加倍、最多重傳 4 次）。同時在途的 CON 因此超過 RFC 預設的 NSTART=1，這是刻意的 | 過時的排隊數字重傳沒有意義；事件不能丟 |
+| 30 | 重複偵測 | server 以（對端位址、Message ID）偵測重複，重傳的請求不重複處理、原樣重送上次的回應；對端重新握手後清掉快取 | 事件（救護車、行人）不能因重傳而處理兩次 |
+| 31 | 斷線重連 | 感知層連續 5 秒沒收到回應就丟掉連線重新握手，重試間隔 1、2、4 秒、上限 5 秒；斷線期間節點照常 tick（節點自己會停止放行） | 對應規格的雙向 5 秒離線判定 |
+| 32 | controller 的 CoAP 綁定 | 預設只綁 `127.0.0.1:5684`；要讓區網的 Pi 連進來改成 `0.0.0.0:5684`（環境變數 `SF__COAP__BIND`） | 預設不對區網開放 |
+| 33 | 缺金鑰時 | controller 與 simulator 都直接結束，不留明文或降級後備 | 不做保底降級 |
+| 34 | Pi 的執行檔怎麼編 | `aarch64-unknown-linux-musl` 靜態連結，linker 用 `rust-lld` | 不受 Pi 上 glibc 版本影響，不需要 C 工具鏈 |
 
 ## 6. 風險
 
 | 風險 | 對策 |
 |---|---|
 | 工具鏈未裝，Build Tools 要管理員 | 已解除（第 3.1 節，2026-12-15） |
-| dimpl 的 DTLS 1.3 雙向憑證、在 Pi 上執行都還沒實測 | 階段 2 第一件事就做最小握手；不通則回報證據，不默默降級 |
+| dimpl 的 DTLS 1.3 雙向憑證 | **已解決**：本機握手與測試證據齊全（階段 2 驗證）。仍待：在 Pi 上執行、`tcpdump` 實機擷取 |
+| DTLS server 的阻斷服務風險（偽造來源占滿名額、新舊連線並存的分派） | 處理中，修好前不上公開網路；修好後重測 |
 | DuckDB 首次從原始碼編譯很久 | 階段 1 就先把依賴編起來；CI 加快取 |
-| Pi 可能是 32 位元系統 | 部署前 `uname -m`，CI target 跟著改 |
+| Pi 可能是 32 位元系統 | **已解決**：確認為 aarch64（Debian 12），CI target 用 `aarch64-unknown-linux-musl` |
 | 公開網址被亂按 | 限流、冷卻、reset |
 | 報告當天家裡網路或桌機出狀況 | 筆電可獨立跑 controller ＋ simulator；影片墊底 |
 | 口頭報告佔 30% 卻排在最後 | 12/18 起講稿與影片腳本與施工平行 |

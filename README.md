@@ -7,7 +7,7 @@
 | 線上展示 | https://traffic.kbs0830.com （階段 6 上線後開放） |
 | 課程 | 115 學年第一學期「智聯網系統設計與應用實務」期末專題（高科大智慧商務系） |
 | 報告日 | 2026-12-22（demo 影片與投影片都要在 12-21 前寄給老師） |
-| 目前狀態 | 階段 1 完成並驗證：後端（狀態機、HTTP API、SSE）與 WASM 儀表板都實際跑過；Pi 模擬器、CoAP、實驗引擎尚未開始（2026-12-15）。進度看 [docs/PLAN.md](docs/PLAN.md) |
+| 目前狀態 | 階段 1、2 的程式完成並在本機驗證：狀態機、HTTP API、SSE、WASM 儀表板，以及 CoAP over DTLS 1.3 ＋ CBOR 的兩個獨立行程（controller、simulator）互通。**尚未**：Pi 實機部署、封包擷取工具驗證、實驗引擎（階段 3）；DTLS server 的兩個阻斷服務風險處理中（2026-12-15）。進度看 [docs/PLAN.md](docs/PLAN.md) |
 
 ## 這是什麼
 
@@ -21,7 +21,7 @@
 |---|---|---|
 | 1 | Rust 全棧 | Pi 模擬器、桌機控制器、瀏覽器前端（WASM）同一種語言，型別共用一份 |
 | 2 | 邊緣運算三層分工 | Pi 只做感知（負載輕、與雷達站共存），配時與實驗放桌機，Cloudflare 只當展示入口 |
-| 3 | CoAP over DTLS 1.3 + CBOR | IoT 裝置段的標準協定，加密用最新的 DTLS 1.3，payload 是二進位 CBOR |
+| 3 | CoAP over DTLS 1.3 + CBOR | IoT 裝置段的標準協定，加密用最新的 DTLS 1.3（沒有降級路徑），payload 是二進位 CBOR；本機實測排隊上報 61–71 位元組，同一筆 JSON 約 360–371 位元組 |
 | 4 | HTTP/3 + QUIC | 對外走 Cloudflare Tunnel（QUIC 傳輸），邊緣自動提供 HTTP/3 |
 | 5 | SSE 即時推播 | 伺服器單向推播號誌與排隊狀態，斷線自動重連，不需要 WebSocket |
 | 6 | 動態配時演算法 | 綠燈秒數依排隊長度計算，對向塞車提前切換、本向清空提早結束 |
@@ -69,7 +69,7 @@
 | 層 | 技術 | 版本 |
 |---|---|---|
 | 語言 | Rust stable，Edition 2024 | 1.100.1 |
-| 感知層 | Tokio，Raspberry Pi 原生執行檔 | Tokio 1.54 |
+| 感知層 | Tokio，Raspberry Pi 原生執行檔（aarch64 musl 靜態連結） | Tokio 1.54 |
 | 運算層 | Axum ＋ Tokio ＋ tower-http | Axum 0.8.9 |
 | 前端 | Leptos（Rust → WASM）＋ Tailwind CSS v4，Trunk 打包 | Leptos 0.8.23／Tailwind 4.3.5／Trunk 0.22.2 |
 | 動畫與圖表 | Canvas 2D（web-sys）＋ `requestAnimationFrame`，不用 JS 圖表庫 | web-sys 0.3.107 |
@@ -80,21 +80,23 @@
 | 可觀測性 | tracing ＋ OpenTelemetry（OTLP） | OpenTelemetry 0.33.1 |
 | 設定 | TOML ＋ 環境變數覆寫 | toml 1.2.3 |
 
-## 專案結構（規劃）
+## 專案結構
 
 ```
 signalforge/
 ├─ Cargo.toml              workspace
 ├─ crates/
 │  ├─ shared/              模擬核心＋共用型別（Pi、桌機、WASM 三邊共用）
-│  ├─ simulator/           Pi 感知層
+│  ├─ link/                裝置段傳輸：DTLS 1.3 ＋ CoAP ＋ sf-keygen（產生金鑰）
+│  ├─ simulator/           Pi 感知層模擬器（獨立執行檔 signalforge-simulator）
 │  ├─ controller/          本機運算層＋儀表板靜態檔
 │  └─ dashboard/           Leptos WASM 前端
-├─ migrations/             SQLite schema
+├─ config/                 controller 設定檔
+├─ migrations/             SQLite schema（階段 3，尚未）
 ├─ deploy/
-│  ├─ signalforge-simulator.service   Pi 用 systemd unit
-│  ├─ controller-windows-task.xml     桌機用工作排程器（開機啟動＋失敗重啟）
-│  └─ cloudflared-config.yml
+│  ├─ pi/                  Pi 用 systemd unit 與部署步驟（README.md）
+│  ├─ controller-windows-task.xml     桌機用工作排程器（階段 6，尚未）
+│  └─ cloudflared-config.yml          （階段 6，尚未）
 └─ docs/
    ├─ SPEC.md              最終規格 v6（唯一依據）
    ├─ PLAN.md              施工計畫、進度、施工定案
@@ -106,7 +108,7 @@ signalforge/
 
 需要的工具：
 
-- Rust stable（rustup），target：`wasm32-unknown-unknown`、Pi 用的 `aarch64-unknown-linux-gnu`（先在 Pi 上 `uname -m` 確認）
+- Rust stable（rustup），target：`wasm32-unknown-unknown`、Pi 用的 `aarch64-unknown-linux-musl`（Pi 已確認為 aarch64 Debian 12；musl 靜態連結，用 Rust 內建的 `rust-lld`，不需要 C 工具鏈）
 - Windows：Visual Studio Build Tools 的「使用 C++ 的桌面開發」工作負載（Rust 連結器與之後 DuckDB／SQLite 的 C/C++ 編譯都需要）
 - Trunk（打包 WASM，會自動抓 Tailwind CLI 與 wasm-opt）
 - cloudflared（階段 6）
@@ -117,20 +119,28 @@ signalforge/
 # PowerShell：cargo 不一定在 PATH
 $env:Path = "$env:USERPROFILE\.cargo\bin;$env:Path"
 
-cargo test -p signalforge-shared -p signalforge-controller
-cargo clippy -p signalforge-shared -p signalforge-controller --all-targets -- -D warnings
 cargo fmt --all
+cargo clippy -p signalforge-shared -p signalforge-controller -p signalforge-link -p signalforge-simulator --all-targets -- -D warnings
+cargo test -p signalforge-shared -p signalforge-controller -p signalforge-link -p signalforge-simulator
 
-# 啟動 controller（預設 http://127.0.0.1:8787；要在根目錄執行，設定檔與靜態檔路徑是相對的）
-cargo build -p signalforge-controller
-target\debug\signalforge-controller.exe
+# 產生 DTLS 金鑰（只需一次；已存在會拒絕覆寫，除非 --force）。寫到 secrets/（不進版控）
+cargo run -p signalforge-link --bin sf-keygen
+
+# 啟動（都在根目錄；設定檔與靜態檔路徑是相對的）
+cargo build --release -p signalforge-controller -p signalforge-simulator
+target\release\signalforge-controller.exe --env-file secrets\controller.env
+target\release\signalforge-simulator.exe --env-file secrets\simulator.env
 ```
 
+- controller：HTTP `127.0.0.1:8787`、CoAP `127.0.0.1:5684`（UDP）。沒有 DTLS 金鑰會直接結束，不留明文後備。
+- 連線狀態：`curl -s http://127.0.0.1:8787/api/health`（看 `sensor.transport`）。
+- 交叉編譯給 Pi：`cargo build --release -p signalforge-simulator --target aarch64-unknown-linux-musl`，部署步驟見 [deploy/pi/README.md](deploy/pi/README.md)。
+
 - 根目錄 `Cargo.toml` 的 `default-members` 不含 `dashboard`（它只編 WASM）。儀表板建置：在 `crates/dashboard` 執行 `trunk build --release`，產物在 `crates/dashboard/dist`，由 controller 同源提供。
-- 設定檔 `config/signalforge.toml`；環境變數 `SF__區段__欄位=值` 可覆寫，`SF_CONFIG` 指定設定檔路徑。
+- 設定檔 `config/signalforge.toml`；環境變數 `SF__區段__欄位=值` 可覆寫，`SF_CONFIG` 指定設定檔路徑。simulator 的參數用 `SF_SIM_SERVER`、`SF_SIM_SEED`、`SF_SIM_SCENARIO`。
 - 開發與驗證的詳細步驟見 `.claude/skills/signalforge-dev/SKILL.md`。
 
-機密不進 repo：DTLS 金鑰、管理 token、Tunnel 憑證都由環境變數或 Cloudflare 後台設定。
+機密不進 repo：DTLS 金鑰（`SF_DTLS_CERT_B64`、`SF_DTLS_KEY_B64`、`SF_DTLS_PEER_SHA256`，由 `sf-keygen` 產生的 env 檔載入）、管理 token、Tunnel 憑證都由環境變數或 Cloudflare 後台設定。
 
 ## 分工
 

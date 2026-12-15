@@ -15,28 +15,51 @@ description: SignalForge 專案怎麼編譯、測試、啟動 controller、打 A
 ## 測試與靜態檢查（已驗證）
 
 ```
-cargo test -p signalforge-shared -p signalforge-controller
-cargo clippy -p signalforge-shared -p signalforge-controller --all-targets -- -D warnings
 cargo fmt --all
+cargo clippy -p signalforge-shared -p signalforge-controller -p signalforge-link -p signalforge-simulator --all-targets -- -D warnings
+cargo test -p signalforge-shared -p signalforge-controller -p signalforge-link -p signalforge-simulator
 ```
+
+`link` 的測試較久（含 DTLS 與 CoAP 整合測試），建議用獨立建置目錄 `CARGO_TARGET_DIR=<repo>/target/link`，才不會跟 controller 的建置互相卡。
 
 根目錄 `Cargo.toml` 的 `default-members` 不含 `dashboard`（它只編 WASM），所以不要用 `--workspace` 跑 test／clippy。
 
-## 啟動 controller
+## 產生金鑰（只需一次）
 
 ```
-cargo build -p signalforge-controller
-target\debug\signalforge-controller.exe
+cargo run -p signalforge-link --bin sf-keygen
+```
+
+寫到 `secrets/controller.env` 與 `secrets/simulator.env`（已 gitignore，不要印出內容）。已存在會拒絕覆寫，除非加 `--force`。
+
+## 啟動 controller 與 simulator
+
+```
+cargo build --release -p signalforge-controller -p signalforge-simulator
+target\release\signalforge-controller.exe --env-file secrets\controller.env
+target\release\signalforge-simulator.exe --env-file secrets\simulator.env
 ```
 
 - 必須在 repo 根目錄執行：設定檔與靜態檔路徑是相對的。
 - 用背景方式執行；結束時只停自己啟動的那個行程，不要動別的。
-- 預設 `http://127.0.0.1:8787`。
+- controller：HTTP `127.0.0.1:8787`、CoAP `127.0.0.1:5684`（**UDP 5684**）。沒有 DTLS 金鑰會直接結束。
+- 看連線狀態：`curl -s http://127.0.0.1:8787/api/health`（`sensor.transport`）。
+- 停掉 simulator 約 5 秒後儀表板顯示「感知離線」，重開自動恢復；先開哪個都行。
+- 要讓區網的 Pi 連進來：controller 設 `SF__COAP__BIND=0.0.0.0:5684`，並放行防火牆 UDP 5684（要管理員）。
+
+## 交叉編譯給 Pi（aarch64，已驗證可編）
+
+```
+cargo build --release -p signalforge-simulator --target aarch64-unknown-linux-musl
+```
+
+產物：`target/aarch64-unknown-linux-musl/release/signalforge-simulator`（約 2.6 MB，靜態連結）。`.cargo/config.toml` 已設 `linker = "rust-lld"`。部署步驟見 `deploy/pi/README.md`。
 
 ## 設定
 
 - 檔案：`config/signalforge.toml`
-- 環境變數覆寫：`SF__區段__欄位=值`（例如 `SF__SIM__SEED=42`）
+- 環境變數覆寫：`SF__區段__欄位=值`（例如 `SF__COAP__BIND=0.0.0.0:5684`）
+- simulator 的參數另用 `SF_SIM_SERVER`、`SF_SIM_SEED`、`SF_SIM_SCENARIO`；兩個執行檔都支援 `--env-file <路徑>` 與 `SF_ENV_FILE`
 - `SF_CONFIG`：指定設定檔路徑
 
 ## 打 API 範例
@@ -63,7 +86,6 @@ trunk build --release
 - 儀表板的檢查要另外跑，而且建議用獨立的 target 目錄（`CARGO_TARGET_DIR=<repo>/target/dash`），才不會和 controller 的建置互相重編：
   `cargo clippy -p signalforge-dashboard --target wasm32-unknown-unknown -- -D warnings`、`cargo test -p signalforge-dashboard`（純邏輯測試在主機上跑）。
 - controller 執行中時 Windows 不能覆寫它的 exe：要重建 controller 先停掉自己啟動的那個行程。
-- 正式跑用 `cargo build --release -p signalforge-controller` 的 `target\release\signalforge-controller.exe`。
 
 ## 驗證畫面
 

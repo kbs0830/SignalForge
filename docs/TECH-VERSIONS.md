@@ -1,13 +1,13 @@
 # 技術版本＋特色對照表
 
 > 規格第 0 節與驗收清單要求的交付物。
-> 目前狀態：**已開工（2026-12-15）。後端與前端版本都是 `Cargo.lock` 與實際建置的值。** 其餘（尚未加入依賴的）仍是 2026-12-15 查 crates.io 與各專案 GitHub release 的查詢值。完成時回來補上「這一版新在哪」。
+> 目前狀態：**階段 2 完成（2026-12-15）。裝置段的 dimpl、coap-lite、minicbor 已實際使用並跑過。** 後端與前端版本是 `Cargo.lock` 與實際建置的值；尚未加入依賴的（sqlx、duckdb、OpenTelemetry 系列、cloudflared）仍是 2026-12-15 查 crates.io 與各專案 GitHub release 的查詢值。完成時回來補上「這一版新在哪」。
 
 ## 1. 版本表
 
 「特色」欄只寫已確認的事實；標「待補」的是還沒讀該版 release notes，不先亂寫。
 
-**已對照 Cargo.lock，版本與下表一致（實際值）：** Tokio 1.54.2、Axum 0.8.9、tower-http 0.7.1、governor 0.10.4、toml 1.2.3、tracing 0.1.45、serde 1.0.230、serde_json 1.0.157、Leptos 0.8.23、wasm-bindgen 0.2.130、web-sys 0.3.107。Rust 1.100.1、Trunk 0.22.2 為已安裝的實際版本。前端已建置確認：Tailwind 4.3.5（Trunk 建置輸出）、gloo-net 0.8.0。sqlx、duckdb、dimpl、coap-lite、minicbor、OpenTelemetry 系列、cloudflared 尚未加入依賴，仍為查詢值。
+**已對照 Cargo.lock，版本與下表一致（實際值）：** Tokio 1.54.2、Axum 0.8.9、tower-http 0.7.1、governor 0.10.4、toml 1.2.3、tracing 0.1.45、serde 1.0.230、serde_json 1.0.157、Leptos 0.8.23、wasm-bindgen 0.2.130、web-sys 0.3.107。Rust 1.100.1、Trunk 0.22.2 為已安裝的實際版本。前端已建置確認：Tailwind 4.3.5（Trunk 建置輸出）、gloo-net 0.8.0。dimpl 0.9.0、coap-lite 0.13.3、minicbor 2.3.1 已加入並實際使用（階段 2）。sqlx、duckdb、OpenTelemetry 系列、cloudflared 尚未加入依賴，仍為查詢值。
 
 ### 語言與執行環境
 
@@ -31,9 +31,17 @@
 
 | 技術 | 最新穩定版 | 發布日 | 用在哪 | 特色 |
 |---|---|---|---|---|
-| dimpl | 0.9.0 | 2026-10-25 | DTLS 1.3 | 純 Rust、整個 crate 禁用 unsafe；Sans-IO 設計，自己掌握 UDP；內建重播防護 |
-| coap-lite | 0.13.3 | 2025-05-10 | CoAP 訊息編解碼 | 輕量，適合嵌入式；傳輸層自己接在 DTLS 上 |
-| minicbor | 2.3.1 | 2026-10-18 | CBOR payload | 整數鍵編碼，比 JSON 小。實際大小會在儀表板實測顯示 |
+| dimpl | 0.9.0（已使用，feature `rust-crypto`） | 2026-10-25 | DTLS 1.3 | 純 Rust、整個 crate 禁用 unsafe；Sans-IO 設計，自己掌握 UDP；內建重播防護（實測：每個 datagram 重送兩次只交付一次）。用 `rust-crypto` 所以 Pi 的 aarch64 musl 交叉編譯不需要 C 工具鏈 |
+| coap-lite | 0.13.3（已使用） | 2025-05-10 | CoAP 訊息編解碼 | 只用 Packet 的編解碼，不用它的明文 UDP 傳輸；傳輸、重傳、重複偵測自己接在 DTLS 上 |
+| minicbor | 2.3.1（已使用） | 2026-10-18 | CBOR payload | 整數鍵編碼。實測排隊上報 61–71 位元組，同一筆 JSON 約 360–371 位元組（約省 81%）；儀表板顯示實測值 |
+| p256 | 0.14.0 | — | 產生與簽署 ECDSA P-256 自簽憑證 | 純 RustCrypto；dimpl 內建的產生器綁 aws-lc-rs，所以自己產生 |
+| x509-cert | 0.3.1 | — | 組 X.509 自簽憑證 | 純 Rust，用 `builder` feature |
+| sha2 | 0.11.3 | — | SHA-256 憑證指紋 | 指紋釘選的比對 |
+| base64 | 0.23.1 | — | env 檔裡憑證與私鑰的編碼 | `SF_DTLS_CERT_B64`、`SF_DTLS_KEY_B64` |
+| getrandom | 0.4.4 | — | CoAP Message ID 與 token 的亂數 | 純 Rust 呼叫作業系統亂數來源 |
+| thiserror | 2.0.21 | — | 錯誤型別 | — |
+
+上表階段 2 新增的依賴版本是根目錄 `Cargo.toml` 指定的值；`Cargo.lock` 實際解析的版本以該檔為準。
 
 ### 前端
 
@@ -50,6 +58,7 @@
 | 技術 | 最新穩定版 | 發布日 | 用在哪 | 特色 |
 |---|---|---|---|---|
 | tracing | 0.1.45 | 2026-12-14 | 結構化日誌 | — |
+| tracing-subscriber | 0.3.24（Cargo.toml 指定） | — | 日誌輸出與 `EnvFilter` | simulator 與 controller 共用 |
 | opentelemetry／opentelemetry_sdk／opentelemetry-otlp | 0.33.1 | 2026-10-09 | traces、metrics（OTLP） | 廠商中立的標準，跨 Pi 與桌機串成同一條 trace |
 | tracing-opentelemetry | 0.34.0 | 2026-09-23 | 把 tracing 的 span 接到 OpenTelemetry | — |
 
@@ -65,7 +74,9 @@
 
 規格第 5 節要求：選 crate 前先確認它真的支援 DTLS 1.3，不是只支援 1.2。
 
-**結論：採用 `dimpl` 0.9.0。** 查證方式是讀 crates.io 上 0.9.0 版的官方 README 與 feature 清單（2026-12-15）。
+**結論：採用 `dimpl` 0.9.0，2026-12-15 已實際握手並驗證。**
+
+### 2.1 文件層級查證（讀 crates.io 0.9.0 的官方 README 與 feature 清單）
 
 | 查到的事實 | 對本專案的意義 |
 |---|---|
@@ -79,11 +90,29 @@
 | MSRV 1.89，授權 MIT OR Apache-2.0 | — |
 | 不支援 session resumption 與 renegotiation | 斷線後重新完整握手，本專案可接受 |
 
-**還沒驗證、留到階段 2 第一件事：**
+### 2.2 實際驗證結果（2026-12-15）
 
-- 實際用 `Dtls::new_13` 完成雙向憑證握手並傳一筆資料
-- 在 Pi 上執行
-- 封包擷取確認協商結果是 DTLS 1.3
+測試裡夾一個 UDP 轉送器，錄下每個 datagram 後斷言：
+
+| 驗證項目 | 結果 |
+|---|---|
+| ClientHello 的 `supported_versions` | 只有 `0xFEFC`（DTLS 1.3） |
+| HelloRetryRequest 與 ServerHello 選的版本 | 都是 `0xFEFC` |
+| 握手後的應用資料 | 都是 unified header（第一個位元組 `& 0xE0 == 0x20`） |
+| 線上有沒有明文 | 整個過程找不到明文的路徑字串與 payload |
+| DTLS 1.2 的 client | 連不上 |
+| 指紋釘選 | client 或 server 任一邊釘錯指紋，握手失敗、上層收不到資料 |
+| 重播 | 每個 datagram 重送兩次，也只交付一次 |
+
+不降級的做法：只用 `Dtls::new_13`；關掉全部 DTLS 1.2 cipher suite；握手完成後再檢查協商版本。
+
+兩個獨立行程（release 版，本機）實跑：握手成功，雙方回報 DTLS 1.3，`/api/health` 的 `sensor.transport` 有值。
+
+**尚未驗證：**
+
+- 在 Pi 上執行（執行檔已能交叉編譯為 aarch64 靜態連結 ELF，約 2.6 MB，還沒放上 Pi）
+- 用真正的封包擷取工具（Pi 上的 `tcpdump`）確認線上只有 DTLS 紀錄；目前的證據來自測試內的轉送器
+- DTLS server 的兩個阻斷服務風險（偽造來源的握手占滿名額；新舊連線並存時的封包分派）處理中，不算已修好
 
 其他 DTLS 實作（`openssl`、`boring`、`wolfssl`、`webrtc-dtls`）沒有逐一查證是否支援 1.3，因為 dimpl 已符合需求而且是純 Rust。
 

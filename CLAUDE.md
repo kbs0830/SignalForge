@@ -31,20 +31,21 @@
 |---|---|---|
 | 桌機 | controller 正式執行、Tunnel 出口 | Windows 11 x64 |
 | 筆電 A14 | 外出開發、報告當天離線備援（controller ＋ simulator 都在本機跑） | Windows 11 ARM64 |
-| Raspberry Pi | 感知層模擬器，與 FR24 雷達共存 | 待 `uname -m` 確認，預設 aarch64 |
+| Raspberry Pi | 感知層模擬器，與 FR24 雷達共存 | 已確認：Pi 3 Model B，aarch64（Debian 12，glibc 2.36），可用記憶體約 740 MB；用 `aarch64-unknown-linux-musl` 靜態連結 |
 
 - 桌機的 Claude Code 沒有管理員權限：裝 Build Tools、開防火牆、匯入工作排程要請使用者用管理員視窗執行，再回查結果。
-- repo 裡不要寫死任何一台的使用者路徑。
+- repo 裡不要寫死任何一台的使用者路徑，也不要寫 Pi 與桌機的位址（用 `<Pi 的位址>`、`<桌機的區網位址>` 佔位）。
+- 連 Pi 的方式見使用者層級的 skill `kbs-radar-check`。
 
 ## 完成的定義
 
 「做好了」之前要實際跑過，不是只改完檔案：
 
-1. `cargo fmt --all`、`cargo clippy -p signalforge-shared -p signalforge-controller --all-targets -- -D warnings`、`cargo test -p signalforge-shared -p signalforge-controller`（shell 裡 cargo 不在 PATH，要先補，見 skill）
+1. `cargo fmt --all`、`cargo clippy -p signalforge-shared -p signalforge-controller -p signalforge-link -p signalforge-simulator --all-targets -- -D warnings`、`cargo test -p signalforge-shared -p signalforge-controller -p signalforge-link -p signalforge-simulator`（shell 裡 cargo 不在 PATH，要先補，見 skill）
 2. 動到 API 就實際打一次；動到畫面就實際開瀏覽器看（桌機與手機尺寸都要）
-3. 動到 CoAP 就實際跑兩個行程互通
+3. 動到 CoAP 就實際跑兩個行程互通：先 `cargo run -p signalforge-link --bin sf-keygen`（金鑰已存在就不用），再 `cargo build --release -p signalforge-controller -p signalforge-simulator`，分別用 `--env-file secrets\controller.env`、`--env-file secrets\simulator.env` 啟動，看 `curl -s http://127.0.0.1:8787/api/health` 的 `sensor.transport`；停掉再重開 simulator，確認自動重連
 
-`dashboard` 只編 WASM，不在 `default-members`，用 Trunk 建置。
+`dashboard` 只編 WASM，不在 `default-members`，用 Trunk 建置；它的檢查另外跑，指令在 skill。
 
 每階段回報三件事：**做了什麼、如何驗證、剩什麼**。
 
