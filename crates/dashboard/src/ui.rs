@@ -3,7 +3,7 @@
 
 use leptos::prelude::*;
 use signalforge_shared::api::{EventKind, IntersectionState, LiveState};
-use signalforge_shared::geo::{Arm, Junction, Link};
+use signalforge_shared::geo::{Junction, Link};
 use signalforge_shared::types::{Direction, SignalState};
 use wasm_bindgen::JsValue;
 
@@ -43,8 +43,8 @@ pub fn avg_wait(total_wait_s: u64, passed: u64) -> Option<f64> {
     (passed > 0).then(|| total_wait_s as f64 / passed as f64)
 }
 
-/// 號誌狀態的文字、剩餘秒數與顏色（Tailwind class）。
-pub fn signal_view(inter: &IntersectionState) -> (String, u8, &'static str) {
+/// 號誌狀態的文字與剩餘秒數。
+pub fn signal_view(inter: &IntersectionState) -> (String, u8) {
     let label = |p: u8| {
         inter
             .phases
@@ -53,13 +53,11 @@ pub fn signal_view(inter: &IntersectionState) -> (String, u8, &'static str) {
     };
     let rem = inter.signal.remaining();
     match inter.signal {
-        SignalState::Green { phase, .. } => (format!("綠燈・{}", label(phase)), rem, "sig-green"),
-        SignalState::Yellow { phase, .. } => (format!("黃燈・{}", label(phase)), rem, "sig-yellow"),
-        SignalState::AllRed { .. } => ("全紅清空".to_string(), rem, "sig-red"),
-        SignalState::Pedestrian { .. } => ("行人時相（全紅）".to_string(), rem, "sky-300"),
-        SignalState::Ambulance { phase, .. } => {
-            (format!("救護車優先・{}", label(phase)), rem, "amb-blue")
-        }
+        SignalState::Green { phase, .. } => (format!("綠燈，{}", label(phase)), rem),
+        SignalState::Yellow { phase, .. } => (format!("黃燈，{}", label(phase)), rem),
+        SignalState::AllRed { .. } => ("全紅清空".to_string(), rem),
+        SignalState::Pedestrian { .. } => ("行人時相（全紅）".to_string(), rem),
+        SignalState::Ambulance { phase, .. } => (format!("救護車優先，{}", label(phase)), rem),
     }
 }
 
@@ -71,8 +69,9 @@ fn live_map<T: Send + Sync + 'static>(
     Signal::derive(move || live.with(|l| l.as_ref().map(&f)))
 }
 
-// ---------------------------------------------------------------- 通用元件
+// ---------------------------------------------------------------- 舊版外框區塊（只給路口實驗室）
 
+/// 舊版的外框區塊：只剩路口實驗室頁（`lab/`）在用，實驗室重做後移除。
 #[component]
 pub(crate) fn Panel(
     #[prop(into)] title: String,
@@ -84,78 +83,63 @@ pub(crate) fn Panel(
         <section class=format!("panel p-3 sm:p-4 {class}")>
             <div class="mb-3 flex items-baseline justify-between gap-3">
                 <h2 class="panel-title">{title}</h2>
-                <span class="truncate text-[11px] text-slate-500">{hint}</span>
+                <span class="truncate text-[13px] text-slate-500">{hint}</span>
             </div>
             {children()}
         </section>
     }
 }
 
-// ---------------------------------------------------------------- 頁首
+// ---------------------------------------------------------------- 頁首：路名牌、導覽、連線狀態
 
 #[component]
 pub fn Header() -> impl IntoView {
-    let sig = expect_context::<Sig>();
-    let tick = live_map(sig, |s| s.tick);
     view! {
-        <header class="sticky top-0 z-30 border-b border-white/[0.06] bg-ink-950/85 backdrop-blur-md">
-            <div class="mx-auto flex max-w-[1520px] items-center justify-between gap-3 px-3 py-2.5 sm:px-5">
-                <div class="flex min-w-0 items-center gap-3">
-                    <svg class="h-8 w-8 flex-none" viewBox="0 0 32 32" aria-hidden="true">
-                        <rect x="9" y="2" width="14" height="28" rx="5" fill="#0b1015" stroke="#3a4754" stroke-width="1.5" />
-                        <circle cx="16" cy="9" r="3.2" fill="#ff4d4f" />
-                        <circle cx="16" cy="16" r="3.2" fill="#6b5a1f" />
-                        <circle cx="16" cy="23" r="3.2" fill="#2fd68b" />
-                    </svg>
-                    <div class="min-w-0 leading-tight">
-                        <h1 class="truncate text-[15px] font-semibold tracking-wide text-slate-100 sm:text-base">
-                            "SignalForge "
-                            <span class="font-medium text-slate-400">"中正路交流道"</span>
-                        </h1>
-                        <p class="truncate text-[11px] text-slate-500 sm:text-xs">"邊緣運算智慧號誌系統・高雄中正路交流道"</p>
+        <header class="mx-auto max-w-[1600px] px-4 pt-4 sm:px-6">
+            <div class="flex flex-wrap items-center gap-x-8 gap-y-2">
+                <div class="roadsign">
+                    <div class="roadsign-in">
+                        <h1 class="text-head font-bold tracking-wide">"中正交流道 智慧號誌"</h1>
+                        <p class="num text-note leading-snug tracking-wide">"SignalForge Zhongzheng Interchange"</p>
                     </div>
                 </div>
-                <div class="flex flex-none items-center gap-3">
-                    <span class="hidden text-xs tabular-nums text-slate-500 sm:inline">
-                        {move || tick.get().map(|t| format!("tick {t}")).unwrap_or_default()}
-                    </span>
-                    <ConnBadge />
-                </div>
-            </div>
-            <div class="mx-auto max-w-[1520px] px-3 pb-2 sm:px-5">
-                <crate::lab::NavTabs lab=false />
+                <nav class="flex flex-wrap items-center gap-x-6" aria-label="頁面">
+                    <a class="nav-link" href="#/" aria-current="page">
+                        "即時路況"
+                    </a>
+                    <a class="nav-link" href="#/lab">
+                        "路口實驗室"
+                    </a>
+                    <a class="nav-link" href="/docs.html" target="_blank" rel="noopener">
+                        "技術文件"
+                        <span class="sr-only">"（另開新分頁）"</span>
+                    </a>
+                    <a class="nav-link" href="/slides/" target="_blank" rel="noopener">
+                        "簡報"
+                        <span class="sr-only">"（另開新分頁）"</span>
+                    </a>
+                </nav>
+                <ConnBadge />
             </div>
         </header>
     }
 }
 
+/// 連線狀態：一個燈點加文字，靠右。
 #[component]
 fn ConnBadge() -> impl IntoView {
     let sig = expect_context::<Sig>();
     let conn = sig.conn;
     view! {
-        <span
-            role="status"
-            class=move || {
-                let tone = match conn.get() {
-                    ConnStatus::Connected => "border-sig-green/30 bg-sig-green/10 text-sig-green",
-                    ConnStatus::Connecting | ConnStatus::Reconnecting => {
-                        "border-sig-yellow/40 bg-sig-yellow/10 text-sig-yellow"
-                    }
-                };
-                format!("inline-flex items-center gap-2 rounded-full border px-3 py-1 text-xs font-medium {tone}")
-            }
-        >
+        <p role="status" class="ml-auto inline-flex items-center gap-2 text-body font-medium">
             <span
-                class=move || {
-                    match conn.get() {
-                        ConnStatus::Connected => "h-2 w-2 rounded-full bg-sig-green",
-                        _ => "h-2 w-2 rounded-full bg-sig-yellow blink",
-                    }
+                class=move || match conn.get() {
+                    ConnStatus::Connected => "h-3 w-3 rounded-full bg-lamp-green",
+                    _ => "h-3 w-3 rounded-full bg-lamp-yellow blink",
                 }
             ></span>
             {move || conn.get().label()}
-        </span>
+        </p>
     }
 }
 
@@ -175,13 +159,10 @@ pub fn Banners() -> impl IntoView {
                 ConnStatus::Reconnecting => ("即時連線中斷", "自動重試中；畫面與數字停在最後一筆，不是現在的狀態。"),
             };
             Some(view! {
-                <div class="banner border-sig-yellow/50 bg-sig-yellow/10 text-amber-100" role="status">
-                    <span class="mt-1 h-2 w-2 flex-none rounded-full bg-sig-yellow blink"></span>
-                    <p>
-                        <span class="font-semibold">{title}</span>
-                        "：" {text}
-                    </p>
-                </div>
+                <p class="strip mt-4" role="status">
+                    <span class="font-bold">{title}</span>
+                    "：" {text}
+                </p>
             })
         }}
         {move || {
@@ -202,13 +183,10 @@ pub fn Banners() -> impl IntoView {
                         "固定配時不優先，照常等綠燈"
                     };
                     view! {
-                        <div class="banner amb-banner" role="status">
-                            <span class="amb-arrow text-lg leading-none">"▲"</span>
-                            <p class="min-w-0 text-slate-100">
-                                <span class="font-semibold">"救護車通過中・" {route}</span>
-                                <span class="ml-2 text-sm text-slate-300">{at} "・" {status} "・已出現 " {a.waited_s} " 秒（含行駛與等燈）"</span>
-                            </p>
-                        </div>
+                        <p class="strip strip-red mt-4" role="status">
+                            <span class="font-bold">"救護車通過中，" {route}</span>
+                            "　" {at} "，" {status} "，已出現 " <span class="num">{a.waited_s}</span> " 秒（含行駛與等燈）"
+                        </p>
                     }
                 })
         }}
@@ -218,42 +196,58 @@ pub fn Banners() -> impl IntoView {
                 .filter(|(off, _)| *off)
                 .map(|(_, left)| {
                     view! {
-                        <div class="banner border-sig-yellow/50 bg-sig-yellow/10 text-amber-100" role="status">
-                            <span class="mt-1 h-2 w-2 flex-none rounded-full bg-sig-yellow blink"></span>
-                            <p>
-                                <span class="font-semibold">"感知層離線"</span>
-                                "：排隊數字是最後一筆，號誌退回固定秒數。"
-                                {(left > 0).then(|| format!("（模擬斷線剩 {left} 秒）"))}
-                            </p>
-                        </div>
+                        <p class="strip strip-red mt-4" role="status">
+                            <span class="font-bold">"感知層離線"</span>
+                            "：排隊數字是最後一筆，號誌退回固定秒數。"
+                            {(left > 0).then(|| format!("（模擬斷線剩 {left} 秒）"))}
+                        </p>
                     }
                 })
         }}
     }
 }
 
-// ---------------------------------------------------------------- 場景
+// ---------------------------------------------------------------- 地圖
+
+/// 地圖旁的小按鈕（視角、縮放）。
+fn corner_btn(
+    label: &'static str,
+    aria: &'static str,
+    on: impl Fn() -> bool + Send + Sync + 'static,
+    disabled: impl Fn() -> bool + Send + Sync + 'static,
+    click: impl Fn() + 'static,
+) -> impl IntoView {
+    let on = std::sync::Arc::new(on);
+    let on2 = on.clone();
+    view! {
+        <button
+            type="button"
+            class=move || if on() { "sw sw-sm sw-on" } else { "sw sw-sm" }
+            aria-label=aria
+            aria-pressed=move || on2().to_string()
+            prop:disabled=disabled
+            on:click=move |_| click()
+        >
+            {label}
+        </button>
+    }
+}
 
 #[component]
 pub fn ScenePanel() -> impl IntoView {
     let sig = expect_context::<Sig>();
     let refs = expect_context::<Refs>();
-    let btn = move |label: &'static str, v: View| {
-        view! {
-            <button
-                type="button"
-                class=move || {
-                    if sig.view.get() == v { "seg seg-on" } else { "seg" }
-                }
-                aria-pressed=move || (sig.view.get() == v).to_string()
-                on:click=move |_| {
-                    sig.view.set(v);
-                    crate::gesture::reset(refs.scene.get_untracked(), sig.user_view);
-                }
-            >
-                {label}
-            </button>
-        }
+    let view_btn = move |label: &'static str, v: View| {
+        corner_btn(
+            label,
+            label,
+            move || sig.view.get() == v,
+            || false,
+            move || {
+                sig.view.set(v);
+                crate::gesture::reset(refs.scene.get_untracked(), sig.user_view);
+            },
+        )
     };
     // 畫布掛上之後只掛一次手勢（拖曳、滾輪、雙指）
     let attached = std::cell::Cell::new(false);
@@ -265,91 +259,302 @@ pub fn ScenePanel() -> impl IntoView {
         }
     });
     let zoom_btn = move |label: &'static str, aria: &'static str, factor: f64| {
-        view! {
-            <button
-                type="button"
-                class="seg seg-icon"
-                aria-label=aria
-                on:click=move |_| {
-                    if let Some(c) = refs.scene.get_untracked() {
-                        crate::gesture::zoom_by(&c, sig.user_view, factor);
-                    }
+        corner_btn(
+            label,
+            aria,
+            || false,
+            || false,
+            move || {
+                if let Some(c) = refs.scene.get_untracked() {
+                    crate::gesture::zoom_by(&c, sig.user_view, factor);
                 }
-            >
-                {label}
-            </button>
-        }
+            },
+        )
     };
     view! {
-        <Panel title="交流道即時畫面" hint="北在上・車輛依後端每秒回報重建" class="order-1 lg:order-none">
-            <div class="mb-2 flex flex-wrap items-center justify-between gap-2">
-                <div class="seg-group" role="group" aria-label="場景鏡頭">
-                    {btn("全景", View::Full)}
-                    {btn("西側路口", View::West)}
-                    {btn("東側路口", View::East)}
+        <section class="min-w-0" aria-label="交流道即時畫面">
+            <div class="mb-2 flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+                <div class="sw-group" role="group" aria-label="場景鏡頭">
+                    {view_btn("全景", View::Full)}
+                    {view_btn("西側路口", View::West)}
+                    {view_btn("東側路口", View::East)}
                 </div>
-                <div class="seg-group" role="group" aria-label="縮放與平移">
+                <div class="sw-group hidden sm:flex" role="group" aria-label="縮放與平移">
                     {zoom_btn("＋", "放大", 1.4)}
                     {zoom_btn("－", "縮小", 1.0 / 1.4)}
-                    <button
-                        type="button"
-                        class="seg"
-                        disabled=move || sig.user_view.get().is_default()
-                        on:click=move |_| crate::gesture::reset(refs.scene.get_untracked(), sig.user_view)
-                    >
-                        "回到預設視角"
-                    </button>
+                    {corner_btn(
+                        "重設",
+                        "回到預設視角",
+                        || false,
+                        move || sig.user_view.get().is_default(),
+                        move || crate::gesture::reset(refs.scene.get_untracked(), sig.user_view),
+                    )}
                 </div>
             </div>
-            <p class="mb-2 text-[11px] text-slate-500">
-                "可拖曳平移、滾輪或雙指縮放・高架橋上的車只是風景，不代表數據"
-            </p>
-            <div class=move || {
-                if sig.view.get() == View::Full { "scene-wrap" } else { "scene-wrap scene-zoom" }
-            }>
+            <div class=move || if sig.view.get() == View::Full { "map-wrap" } else { "map-wrap map-zoom" }>
                 <canvas
                     node_ref=refs.scene
-                    class="block h-full w-full cursor-grab touch-pan-y rounded-lg"
+                    class="block h-full w-full cursor-grab touch-pan-y"
                     role="img"
                     aria-label="中正路交流道俯視動畫：兩個路口、連接段、下匝道與平面側車道的車流與號誌"
                 ></canvas>
             </div>
-        </Panel>
+        </section>
     }
 }
 
-// ---------------------------------------------------------------- 即時數據
+// ---------------------------------------------------------------- 數據帶
 
 #[component]
-fn Stat(
+fn Kpi(
     label: &'static str,
     #[prop(into)] value: Signal<String>,
     #[prop(optional)] unit: &'static str,
+    #[prop(optional)] tip: &'static str,
 ) -> impl IntoView {
     view! {
-        <div class="min-w-0 rounded-lg border border-white/[0.06] bg-ink-900/60 px-3 py-2">
-            <p class="stat-label">{label}</p>
-            <p class="mt-0.5 flex items-baseline gap-1">
-                <span class="text-xl font-bold leading-none tabular-nums text-slate-50">{move || value.get()}</span>
-                <span class="text-[11px] text-slate-400">{unit}</span>
-            </p>
+        <div class="kpi" title=tip>
+            <dt class="kpi-label">{label}</dt>
+            <dd>
+                <span class="kpi-val">{move || value.get()}</span>
+                <span class="kpi-unit">{unit}</span>
+            </dd>
         </div>
     }
 }
 
+/// 兩個路口合起來的平均等待：各路口「通過數 × 平均等待」加總再除以總通過數。
+/// 切換過情境就是本情境的數字，沒切換過是全部累計。
+fn combined_avg_wait(s: &LiveState, epoch: Option<&crate::epoch::Epoch>) -> Option<f64> {
+    let (mut wait, mut passed) = (0.0, 0_u64);
+    for i in 0..2 {
+        match epoch {
+            Some(e) => {
+                let x = e.since(s, i);
+                passed += x.passed;
+                wait += x.avg_wait_s.unwrap_or(0.0) * x.passed as f64;
+            }
+            None => {
+                passed += s.intersections[i].passed;
+                wait += s.intersections[i].total_wait_s as f64;
+            }
+        }
+    }
+    (passed > 0).then(|| wait / passed as f64)
+}
+
 #[component]
-fn JunctionCard(junction: Junction) -> impl IntoView {
+pub fn KpiBand() -> impl IntoView {
+    let sig = expect_context::<Sig>();
+    let refs = expect_context::<Refs>();
+    let (epoch, live) = (sig.epoch, sig.live);
+    let q = |i: usize| {
+        Signal::derive(move || {
+            live.with(|l| {
+                l.as_ref().map_or("—".to_string(), |s| {
+                    s.intersections[i].queue_len().to_string()
+                })
+            })
+        })
+    };
+    let avg = Signal::derive(move || {
+        live.with(|l| {
+            l.as_ref().map_or("—".to_string(), |s| {
+                fmt_num(combined_avg_wait(s, epoch.get().as_ref()), 0)
+            })
+        })
+    });
+    let link = Signal::derive(move || {
+        live.with(|l| {
+            l.as_ref().map_or("—".to_string(), |s| {
+                let (a, b) = (s.link.get(Link::Eastbound), s.link.get(Link::Westbound));
+                format!("{}/{}", a.occupancy + b.occupancy, a.capacity + b.capacity)
+            })
+        })
+    });
+    let conflicts = Signal::derive(move || {
+        live.with(|l| {
+            l.as_ref().map_or("—".to_string(), |s| {
+                match epoch.get() {
+                    Some(e) => e.conflicts(s),
+                    None => s.weaving_conflicts,
+                }
+                .to_string()
+            })
+        })
+    });
+    let layout = live_map(sig, |s| s.layout);
+    let conflict_tip = Signal::derive(move || match layout.get() {
+        Some(signalforge_shared::geo::Layout::After) => {
+            "改善後兩股車流分開放行，結構上不會有交織衝突"
+        }
+        _ => "同一秒兩個來向各有一台交織動線的車駛離計一次",
+    });
+    view! {
+        <section class="blk mt-8" aria-label="即時數據">
+            <dl class="grid grid-cols-2 gap-x-6 gap-y-5 pt-2 lg:grid-cols-[repeat(5,minmax(0,1fr))_15rem]">
+                <Kpi label="西側排隊" value=q(0) unit="輛" tip="西側路口各進入車道的排隊車輛總數" />
+                <Kpi label="東側排隊" value=q(1) unit="輛" tip="東側路口各進入車道的排隊車輛總數" />
+                <Kpi
+                    label="平均等待"
+                    value=avg
+                    unit="秒"
+                    tip="兩個路口通過車輛的平均等待；切換情境後從切換那一刻重新累計"
+                />
+                <Kpi
+                    label="連接段"
+                    value=link
+                    tip="連接段占用／容量：行駛中的車加下游路口被供車來向的排隊，滿載時上游要在停止線等"
+                />
+                <div class="kpi" title=move || conflict_tip.get()>
+                    <dt class="kpi-label">"交織衝突"</dt>
+                    <dd>
+                        <span class="kpi-val">{move || conflicts.get()}</span>
+                        <span class="kpi-unit">"次"</span>
+                    </dd>
+                </div>
+                <div class="kpi col-span-2 lg:col-span-1">
+                    <dt class="kpi-label flex flex-wrap items-center justify-between gap-x-3">
+                        <span>"排隊走勢，近 3 分鐘"</span>
+                        <span class="inline-flex items-center gap-3">
+                            <span class="inline-flex items-center gap-1">
+                                <span class="inline-block h-[3px] w-4" style="background:#114b9b"></span>
+                                "西"
+                            </span>
+                            <span class="inline-flex items-center gap-1">
+                                <span class="inline-block h-[3px] w-4" style="background:#24272b"></span>
+                                "東"
+                            </span>
+                        </span>
+                    </dt>
+                    <dd class="mt-1">
+                        <canvas
+                            node_ref=refs.chart
+                            class="block h-14 w-full"
+                            role="img"
+                            aria-label="兩個路口總排隊台數的走勢小圖，最近三分鐘"
+                        ></canvas>
+                    </dd>
+                </div>
+            </dl>
+        </section>
+    }
+}
+
+// ---------------------------------------------------------------- 資料流
+
+fn transport_text(
+    health: RwSignal<Option<signalforge_shared::api::Health>>,
+    f: fn(&signalforge_shared::api::TransportInfo) -> String,
+) -> Signal<String> {
+    Signal::derive(move || {
+        health.with(|h| {
+            h.as_ref()
+                .and_then(|h| h.sensor.transport.as_ref())
+                .map_or_else(|| "—".to_string(), f)
+        })
+    })
+}
+
+#[component]
+fn FlowNode(
+    name: &'static str,
+    role: &'static str,
+    #[prop(optional)] children: Option<Children>,
+) -> impl IntoView {
+    view! {
+        <li class="min-w-0 lg:flex-none">
+            <p class="text-lead font-bold">{name}</p>
+            <p class="note">{role}</p>
+            {children.map(|c| c())}
+        </li>
+    }
+}
+
+/// 兩個節點之間的一段：一條粗線（和節點名稱同高），線下面是實測數字與它的說明。
+#[component]
+fn FlowLink(
+    #[prop(into)] label: Signal<String>,
+    #[prop(into)] value: Signal<String>,
+    caption: &'static str,
+) -> impl IntoView {
+    view! {
+        <li class="ml-1 flex min-w-0 flex-col border-l-2 border-asphalt py-1 pl-4 lg:ml-0 lg:flex-1 lg:border-l-0 lg:py-0 lg:pl-0">
+            <div class="flow-line mt-[12px] hidden lg:block"></div>
+            <p class="num text-head font-bold leading-tight lg:mt-2">{move || value.get()}</p>
+            <p class="note">{caption}"，" {move || label.get()}</p>
+        </li>
+    }
+}
+
+#[component]
+pub fn FlowStrip() -> impl IntoView {
+    let sig = expect_context::<Sig>();
+    let health = sig.health;
+    let proto = Signal::derive(move || {
+        health.with(|h| {
+            h.as_ref()
+                .and_then(|h| h.sensor.transport.as_ref())
+                .map_or_else(
+                    || "CoAP／DTLS／CBOR".to_string(),
+                    |t| format!("CoAP／{}／CBOR", t.dtls_version),
+                )
+        })
+    });
+    let size = transport_text(health, |t| format!("{} B", t.report_cbor_bytes));
+    let lat = Signal::derive(move || match fmt_num(sig.latency_last.get(), 0) {
+        v if v == "—" => v,
+        v => format!("{v} ms"),
+    });
+    let fps = Signal::derive(
+        move || match fmt_num(sig.fps.get().map(|f| f.median_fps), 0) {
+            v if v == "—" => v,
+            v => format!("{v} fps"),
+        },
+    );
+    view! {
+        <section class="blk mt-8" aria-label="資料怎麼來的">
+            <h2 class="blk-title">"資料怎麼來的"</h2>
+            <ol class="mt-3 flex flex-col gap-2 lg:flex-row lg:items-start lg:gap-5">
+                <FlowNode name="樹莓派" role="感知層" />
+                <FlowLink label=proto value=size caption="每筆上報大小" />
+                <FlowNode name="控制器" role="邊緣" />
+                <FlowLink label="SSE" value=lat caption="推播延遲" />
+                <FlowNode name="你的瀏覽器" role="畫面">
+                    <p class="num text-head font-bold leading-tight">{move || fps.get()}</p>
+                    <p class="note">"畫面幀率"</p>
+                </FlowNode>
+            </ol>
+            <p class="note mt-2">
+                "三個數字都是即時量到的：上報大小來自控制器回報，延遲與幀率由這個瀏覽器量測。"
+            </p>
+        </section>
+    }
+}
+
+// ---------------------------------------------------------------- 系統細節
+
+#[component]
+fn DlRow(label: &'static str, #[prop(into)] value: Signal<String>) -> impl IntoView {
+    view! {
+        <dt class="text-asphalt-2">{label}</dt>
+        <dd class="num min-w-0 break-words text-right">{move || value.get()}</dd>
+    }
+}
+
+type JunctionCells = (String, u32, u64, String, u32);
+
+#[component]
+fn JunctionRow(junction: Junction) -> impl IntoView {
     let sig = expect_context::<Sig>();
     let i = junction.index();
-    let sv = live_map(sig, move |s| signal_view(&s.intersections[i]));
-    let queue = live_map(sig, move |s| s.intersections[i].queue_len());
-    // 切換情境後顯示「本情境」數字，沒切換過就是全部累計；全部累計另列一行
     let epoch = sig.epoch;
-    let shown = Signal::derive(move || {
+    let row = Signal::derive(move || {
         sig.live.with(|l| {
             l.as_ref().map(|s| {
                 let inter = &s.intersections[i];
-                match epoch.get() {
+                let (text, rem) = signal_view(inter);
+                let (passed, avg, maxq) = match epoch.get() {
                     Some(e) => {
                         let x = e.since(s, i);
                         (x.passed, x.avg_wait_s, x.max_queue)
@@ -359,78 +564,29 @@ fn JunctionCard(junction: Junction) -> impl IntoView {
                         avg_wait(inter.total_wait_s, inter.passed),
                         inter.max_queue,
                     ),
-                }
+                };
+                (
+                    format!("{text}　{rem} 秒"),
+                    inter.queue_len(),
+                    passed,
+                    fmt_num(avg, 1),
+                    maxq,
+                )
             })
         })
     });
-    let passed = Signal::derive(move || shown.get().map(|v| v.0));
-    let avg = Signal::derive(move || shown.get().map(|v| v.1));
-    let maxq = Signal::derive(move || shown.get().map(|v| v.2));
-    let total_line = live_map(sig, move |s| {
-        let inter = &s.intersections[i];
-        format!(
-            "全部累計：通過 {} 輛・平均等待 {} 秒・最大排隊 {} 輛",
-            inter.passed,
-            fmt_num(avg_wait(inter.total_wait_s, inter.passed), 1),
-            inter.max_queue
-        )
-    });
-    let arms = live_map(sig, move |s| {
-        s.intersections[i]
-            .arms
-            .iter()
-            .map(|a| (a.arm, a.queue, s.intersections[i].release.contains(a.arm)))
-            .collect::<Vec<_>>()
-    });
+    let cell = move |f: fn(&JunctionCells) -> String| {
+        move || row.get().map_or("—".to_string(), |r| f(&r))
+    };
     view! {
-        <div class="rounded-xl border border-white/[0.07] bg-ink-900/50 p-3">
-            <div class="flex items-baseline justify-between gap-2">
-                <h3 class="text-sm font-semibold text-slate-100">{junction.label()}</h3>
-                <p class="min-w-0 truncate text-xs text-slate-400">
-                    {move || sv.get().map(|(t, r, _)| format!("{t}　{r} 秒")).unwrap_or_else(|| "—".into())}
-                </p>
-            </div>
-            <div class="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-4">
-                <Stat label="排隊" value=Signal::derive(move || queue.get().map_or("—".into(), |v| v.to_string())) unit="輛" />
-                <Stat label="通過" value=Signal::derive(move || passed.get().map_or("—".into(), |v| v.to_string())) unit="輛" />
-                <Stat label="平均等待" value=Signal::derive(move || fmt_num(avg.get().flatten(), 1)) unit="秒" />
-                <Stat label="最大排隊" value=Signal::derive(move || maxq.get().map_or("—".into(), |v| v.to_string())) unit="輛" />
-            </div>
-            <p class="mt-1.5 text-[11px] leading-snug text-slate-500">
-                {move || {
-                    if epoch.get().is_some() { total_line.get().unwrap_or_default() } else { String::new() }
-                }}
-            </p>
-            <ul class="mt-2.5 space-y-1.5">
-                {Arm::ALL
-                    .into_iter()
-                    .map(|arm| {
-                        let q = move || {
-                            arms.get()
-                                .and_then(|v| v.iter().find(|a| a.0 == arm).copied())
-                                .map_or((0, false), |a| (a.1, a.2))
-                        };
-                        view! {
-                            <li class="grid grid-cols-[6.5rem_minmax(0,1fr)_2rem] items-center gap-2 text-xs">
-                                <span class="flex items-center gap-1.5 truncate text-slate-400">
-                                    <span class=move || {
-                                        if q().1 { "h-2 w-2 flex-none rounded-full bg-sig-green" } else { "h-2 w-2 flex-none rounded-full bg-sig-red/80" }
-                                    }></span>
-                                    {arm.label()}
-                                </span>
-                                <span class="h-2 rounded-sm bg-white/[0.05]">
-                                    <span
-                                        class="block h-2 rounded-sm bg-sky-400/80 transition-[width] duration-500"
-                                        style=move || format!("width:{:.1}%", (f64::from(q().0) / 40.0 * 100.0).min(100.0))
-                                    ></span>
-                                </span>
-                                <span class="text-right tabular-nums text-slate-200">{move || q().0}</span>
-                            </li>
-                        }
-                    })
-                    .collect_view()}
-            </ul>
-        </div>
+        <tr>
+            <th scope="row">{junction.label()}</th>
+            <td class="!text-left">{cell(|r| r.0.clone())}</td>
+            <td>{cell(|r| r.1.to_string())}</td>
+            <td>{cell(|r| r.2.to_string())}</td>
+            <td>{cell(|r| r.3.clone())}</td>
+            <td>{cell(|r| r.4.to_string())}</td>
+        </tr>
     }
 }
 
@@ -438,315 +594,210 @@ fn JunctionCard(junction: Junction) -> impl IntoView {
 fn LinkRow(link: Link) -> impl IntoView {
     let sig = expect_context::<Sig>();
     let d = live_map(sig, move |s| *s.link.get(link));
+    let cell = move |f: fn(&signalforge_shared::api::LinkDirState) -> String| {
+        move || d.get().map_or("—".to_string(), |d| f(&d))
+    };
     view! {
-        <li class="space-y-1">
-            <div class="flex items-baseline justify-between gap-2 text-xs">
-                <span class="text-slate-300">{link.label()}</span>
-                <span class="tabular-nums text-slate-400">
-                    {move || {
-                        d.get()
-                            .map(|d| format!("占用 {}／{}・行駛中 {}・累計滿載 {} 秒", d.occupancy, d.capacity, d.in_transit, d.full_s))
-                            .unwrap_or_default()
-                    }}
-                </span>
-            </div>
-            <div class="h-2 rounded-sm bg-white/[0.05]">
-                <div
-                    class=move || {
-                        match d.get() {
-                            Some(d) if d.occupancy >= d.capacity && d.capacity > 0 => "h-2 rounded-sm bg-sig-red blink",
-                            Some(d) if f64::from(d.occupancy) >= f64::from(d.capacity) * 0.6 => "h-2 rounded-sm bg-sig-yellow",
-                            _ => "h-2 rounded-sm bg-sky-400/80",
-                        }
-                    }
-                    style=move || {
-                        let p = d.get().map_or(0.0, |d| if d.capacity == 0 { 0.0 } else { f64::from(d.occupancy) / f64::from(d.capacity) * 100.0 });
-                        format!("width:{:.1}%", p.min(100.0))
-                    }
-                ></div>
-            </div>
-        </li>
+        <tr>
+            <th scope="row">{link.label()}</th>
+            <td>{cell(|d| format!("{}／{}", d.occupancy, d.capacity))}</td>
+            <td>{cell(|d| d.in_transit.to_string())}</td>
+            <td>{cell(|d| format!("{} 秒", d.full_s))}</td>
+        </tr>
     }
 }
 
 #[component]
-pub fn StatsPanel() -> impl IntoView {
+pub fn SystemDetails() -> impl IntoView {
     let sig = expect_context::<Sig>();
-    let epoch = sig.epoch;
-    let live = sig.live;
-    let conflicts = Signal::derive(move || {
-        live.with(|l| {
-            l.as_ref().map(|s| match epoch.get() {
-                Some(e) => e.conflicts(s),
-                None => s.weaving_conflicts,
+    let health = sig.health;
+    let online = live_map(sig, |s| s.sensor.online);
+    let scope = Signal::derive(move || match (sig.epoch.get(), sig.live.get()) {
+        (Some(e), Some(s)) => format!(
+            "統計範圍：本情境「{}」累計 {} 秒，切換情境時重新起算。",
+            e.scenario.label(),
+            e.secs(&s)
+        ),
+        _ => "統計範圍：全部累計，自感知層啟動或重置起算；切換情境後改為從切換那一刻起算。"
+            .to_string(),
+    });
+    let sensor = move |f: fn(&signalforge_shared::api::SensorHealth) -> String| {
+        Signal::derive(move || {
+            health.with(|h| h.as_ref().map_or_else(|| "—".to_string(), |h| f(&h.sensor)))
+        })
+    };
+    let ctrl = move |f: fn(&signalforge_shared::api::ControllerHealth) -> String| {
+        Signal::derive(move || {
+            health.with(|h| {
+                h.as_ref()
+                    .map_or_else(|| "—".to_string(), |h| f(&h.controller))
             })
         })
+    };
+    let age = Signal::derive(move || {
+        sig.live.with(|l| {
+            l.as_ref()
+                .and_then(|s| s.sensor.last_report_age_ms)
+                .map_or("—".to_string(), |ms| format!("{ms} ms 前"))
+        })
     });
-    let layout = live_map(sig, |s| s.layout);
-    view! {
-        <Panel title="即時數據" hint="全部來自感知層上報" class="order-3 lg:order-none">
-            <p class="mb-2 text-xs text-slate-300" aria-live="polite">
-                {move || {
-                    let e = epoch.get();
-                    let l = live.get();
-                    match (e, l) {
-                        (Some(e), Some(s)) => format!(
-                            "統計範圍：本情境「{}」累計 {} 秒（切換情境時重新起算；各路口下方另列全部累計）",
-                            e.scenario.label(),
-                            e.secs(&s)
-                        ),
-                        _ => "統計範圍：全部累計（自感知層啟動或重置起算；切換情境後改為從切換那一刻起算）".to_string(),
-                    }
-                }}
-            </p>
-            <div class="grid gap-3 xl:grid-cols-2">
-                <JunctionCard junction=Junction::W />
-                <JunctionCard junction=Junction::E />
-            </div>
-            <div class="mt-3 grid gap-3 md:grid-cols-[minmax(0,1fr)_minmax(0,14rem)]">
-                <div class="rounded-xl border border-white/[0.07] bg-ink-900/50 p-3">
-                    <h3 class="mb-2 text-sm font-semibold text-slate-100">"連接段占用"</h3>
-                    <ul class="space-y-2.5">
-                        <LinkRow link=Link::Eastbound />
-                        <LinkRow link=Link::Westbound />
-                    </ul>
-                    <p class="mt-2 text-[11px] leading-snug text-slate-500">
-                        "占用 ＝ 行駛中的車 ＋ 下游路口被供車來向的排隊；滿載時上游要在停止線等。"
-                    </p>
-                </div>
-                <div class="rounded-xl border border-white/[0.07] bg-ink-900/50 p-3">
-                    <h3 class="text-sm font-semibold text-slate-100">"交織衝突"</h3>
-                    <p class="mt-1 flex items-baseline gap-1.5">
-                        <span class="text-3xl font-bold tabular-nums text-slate-50">
-                            {move || conflicts.get().map_or("—".into(), |c| c.to_string())}
-                        </span>
-                        <span class="text-xs text-slate-400">{move || if epoch.get().is_some() { "次（本情境）" } else { "次（累計）" }}</span>
-                    </p>
-                    <p class="mt-1.5 text-[11px] leading-snug text-slate-500">
-                        {move || match layout.get() {
-                            Some(signalforge_shared::geo::Layout::After) => {
-                                "改善後兩股車流分開放行，結構上不會有交織衝突。"
-                            }
-                            _ => "同一秒兩個來向各有一台交織動線的車駛離計一次。",
-                        }}
-                    </p>
-                </div>
-            </div>
-        </Panel>
-    }
-}
-
-#[component]
-pub fn ChartPanel() -> impl IntoView {
-    let refs = expect_context::<Refs>();
-    view! {
-        <Panel
-            title="排隊歷史"
-            hint="最近 3 分鐘・兩個路口總排隊"
-            class="order-4 lg:order-none lg:flex lg:min-h-[240px] lg:grow lg:basis-0 lg:flex-col"
-        >
-            <div class="mb-2 flex flex-wrap items-center gap-x-5 gap-y-1 text-xs text-slate-300">
-                <span class="inline-flex items-center gap-2">
-                    <span class="h-0.5 w-4 rounded-sm bg-ns"></span>
-                    "西側路口"
-                </span>
-                <span class="inline-flex items-center gap-2">
-                    <span class="h-0.5 w-4 rounded-sm bg-ew"></span>
-                    "東側路口"
-                </span>
-            </div>
-            <div class="relative h-[170px] sm:h-[200px] lg:h-auto lg:min-h-[200px] lg:flex-1">
-                <canvas
-                    node_ref=refs.chart
-                    class="absolute inset-0 block h-full w-full"
-                    role="img"
-                    aria-label="兩個路口總排隊台數的折線圖，最近三分鐘"
-                ></canvas>
-            </div>
-        </Panel>
-    }
-}
-
-// ---------------------------------------------------------------- 系統健康
-
-#[component]
-pub fn HealthPanel() -> impl IntoView {
-    let sig = expect_context::<Sig>();
-    let online = live_map(sig, |s| s.sensor.online);
-    let age = live_map(sig, |s| s.sensor.last_report_age_ms);
-    let health = sig.health;
-    let sensor_line = move |f: fn(&signalforge_shared::api::SensorHealth) -> String| {
-        move || {
-            health.with(|h| {
-                h.as_ref()
-                    .map(|h| f(&h.sensor))
-                    .unwrap_or_else(|| "—".to_string())
-            })
-        }
-    };
-    let transport_line = move |f: fn(&signalforge_shared::api::TransportInfo) -> String| {
-        move || {
-            health.with(|h| {
-                h.as_ref()
-                    .and_then(|h| h.sensor.transport.as_ref())
-                    .map(f)
-                    .unwrap_or_else(|| "—".to_string())
-            })
-        }
-    };
-    let ctrl_line = move |f: fn(&signalforge_shared::api::ControllerHealth) -> String| {
-        move || {
-            health.with(|h| {
-                h.as_ref()
-                    .map(|h| f(&h.controller))
-                    .unwrap_or_else(|| "—".to_string())
-            })
-        }
-    };
-    view! {
-        <Panel title="系統健康" hint="感知層與裝置段" class="order-6 lg:order-none">
-            <div class="flex items-center justify-between gap-2">
-                <p class="stat-label">"感知層（Raspberry Pi 模擬器）"</p>
-                <span class=move || match online.get() {
-                    Some(true) => "inline-flex items-center gap-1.5 text-xs font-medium text-sig-green",
-                    Some(false) => "inline-flex items-center gap-1.5 text-xs font-medium text-sig-red",
-                    None => "inline-flex items-center gap-1.5 text-xs font-medium text-slate-500",
-                }>
-                    {move || match online.get() {
-                        Some(true) => "在線",
-                        Some(false) => "離線",
-                        None => "未知",
-                    }}
-                </span>
-            </div>
-            <dl class="mt-2.5 grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1.5 text-xs">
-                <dt class="text-slate-500">"裝置段協定"</dt>
-                <dd class="truncate text-right font-mono text-slate-200">{sensor_line(|s| s.link.clone())}</dd>
-                <dt class="text-slate-500">"最後上報"</dt>
-                <dd class="text-right tabular-nums text-slate-200">
-                    {move || age.get().flatten().map_or("—".to_string(), |ms| format!("{ms} ms 前"))}
-                </dd>
-                <dt class="text-slate-500">"CoAP 往返"</dt>
-                <dd class="text-right tabular-nums text-slate-200">
-                    {transport_line(|t| fmt_rtt(t.rtt_us))}
-                </dd>
-                <dt class="text-slate-500">"上報大小"</dt>
-                <dd class="text-right text-slate-200">
-                    {transport_line(|t| fmt_size_compare(t.report_cbor_bytes, t.report_json_bytes))}
-                </dd>
-                <dt class="text-slate-500">"握手次數"</dt>
-                <dd class="text-right tabular-nums text-slate-200">{transport_line(|t| t.handshakes.to_string())}</dd>
-                <dt class="text-slate-500">"對端憑證指紋"</dt>
-                <dd class="truncate text-right font-mono text-slate-200">
-                    {transport_line(|t| short_fingerprint(&t.peer_sha256))}
-                </dd>
-                <dt class="text-slate-500">"已收上報／遲到丟棄"</dt>
-                <dd class="text-right tabular-nums text-slate-200">
-                    {sensor_line(|s| format!("{} ／ {}", s.reports_received, s.reports_stale))}
-                </dd>
-                <dt class="text-slate-500">"控制器版本・運行"</dt>
-                <dd class="truncate text-right tabular-nums text-slate-200">
-                    {ctrl_line(|c| format!("{} ・ {}", c.version, fmt_uptime(c.uptime_s)))}
-                </dd>
-                <dt class="text-slate-500">"SSE 連線數"</dt>
-                <dd class="text-right tabular-nums text-slate-200">{ctrl_line(|c| c.sse_clients.to_string())}</dd>
-            </dl>
-        </Panel>
-    }
-}
-
-// ---------------------------------------------------------------- 效能
-
-#[component]
-fn Metric(
-    label: &'static str,
-    #[prop(into)] value: Signal<String>,
-    #[prop(optional)] unit: &'static str,
-    #[prop(into)] sub: Signal<String>,
-) -> impl IntoView {
-    view! {
-        <div class="rounded-lg border border-white/[0.06] bg-ink-900/60 p-3">
-            <p class="stat-label">{label}</p>
-            <p class="mt-1 flex items-baseline gap-1">
-                <span class="text-2xl font-bold leading-none tabular-nums text-slate-50">{move || { let v = value.get(); if v.is_empty() { "—".to_string() } else { v } }}</span>
-                <span class="text-xs text-slate-400">{unit}</span>
-            </p>
-            <p class="mt-1.5 text-[11px] leading-snug text-slate-500">{move || sub.get()}</p>
-        </div>
-    }
-}
-
-#[component]
-pub fn PerfPanel() -> impl IntoView {
-    let sig = expect_context::<Sig>();
-    let lat_last = Signal::derive(move || fmt_num(sig.latency_last.get(), 0));
-    let lat_sub = Signal::derive(move || {
+    let lat = Signal::derive(move || {
         let n = sig.latency_n.get();
         if n == 0 {
             "等待時鐘差量測與第一筆推播".to_string()
         } else {
-            format!("近 {n} 筆平均 {} ms", fmt_num(sig.latency_avg.get(), 1))
+            format!(
+                "{} ms (近 {n} 筆平均 {} ms)",
+                fmt_num(sig.latency_last.get(), 0),
+                fmt_num(sig.latency_avg.get(), 1)
+            )
         }
     });
-    let fps = Signal::derive(move || fmt_num(sig.fps.get().map(|f| f.median_fps), 0));
-    let fps_sub = Signal::derive(move || match sig.fps.get() {
+    let fps = Signal::derive(move || match sig.fps.get() {
         Some(f) => format!(
-            "最近 2 秒中位數（{} 幀），p95 幀間隔 {:.1} ms。瀏覽器實測，受螢幕更新率限制",
-            f.n, f.p95_ms
-        ),
-        None => "量測中（收集最近 2 秒的幀間隔）".to_string(),
-    });
-    let frame = Signal::derive(move || match sig.frame.get() {
-        Some(f) => format!("{:.1}", f.p50_ms),
-        None => "—".to_string(),
-    });
-    let frame_sub = Signal::derive(move || match sig.frame.get() {
-        Some(f) => format!(
-            "p99 {:.1} ms・最大 {:.1} ms（更新＋繪製）",
-            f.p99_ms, f.max_ms
+            "{:.0} fps (近 2 秒 {} 幀，p95 間隔 {:.1} ms)",
+            f.median_fps, f.n, f.p95_ms
         ),
         None => "量測中".to_string(),
     });
-    let clock_line = Signal::derive(move || match sig.clock.get() {
+    let frame = Signal::derive(move || match sig.frame.get() {
+        Some(f) => format!(
+            "p50 {:.1} ms，p99 {:.1} ms，最大 {:.1} ms",
+            f.p50_ms, f.p99_ms, f.max_ms
+        ),
+        None => "量測中".to_string(),
+    });
+    let clock = Signal::derive(move || match sig.clock.get() {
         Some(c) => format!(
-            "時鐘差 {:+.0} ms（取 RTT 最小樣本：{:.0} ms，每 30 秒重估）",
+            "{:+.0} ms (最小 RTT 樣本 {:.0} ms，每 30 秒重估)",
             c.offset_ms, c.rtt_ms
         ),
-        None => "時鐘差：尚未量到".to_string(),
+        None => "尚未量到".to_string(),
     });
+    let transport =
+        move |f: fn(&signalforge_shared::api::TransportInfo) -> String| transport_text(health, f);
     view! {
-        <Panel title="效能實測" hint="全部由瀏覽器即時量測" class="order-5 lg:order-none">
-            <div class="grid grid-cols-2 gap-2">
-                <Metric label="SSE 推播延遲" value=lat_last unit="ms" sub=lat_sub />
-                <Metric label="動畫幀率（中位數）" value=fps unit="fps" sub=fps_sub />
-                <Metric label="每幀耗時 p50" value=frame unit="ms" sub=frame_sub />
-                <Metric
-                    label="推播延遲樣本"
-                    value=Signal::derive(move || sig.latency_n.get().to_string())
-                    unit="筆"
-                    sub=Signal::derive(|| "最近 60 筆滾動".to_string())
-                />
+        <details class="fold mt-4">
+            <summary>"系統細節"</summary>
+            <div class="grid gap-x-10 gap-y-8 pb-2 pt-3 lg:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)_minmax(0,1fr)]">
+                <div class="min-w-0">
+                    <h3 class="text-lead font-bold">"路口與連接段"</h3>
+                    <div class="mt-2 overflow-x-auto">
+                        <table class="tbl min-w-[30rem]">
+                            <thead>
+                                <tr>
+                                    <th scope="col">"路口"</th>
+                                    <th scope="col">"號誌"</th>
+                                    <th scope="col">"排隊"</th>
+                                    <th scope="col">"通過"</th>
+                                    <th scope="col">"平均等待"</th>
+                                    <th scope="col">"最大排隊"</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                <JunctionRow junction=Junction::W />
+                                <JunctionRow junction=Junction::E />
+                            </tbody>
+                        </table>
+                    </div>
+                    <div class="mt-4 overflow-x-auto">
+                        <table class="tbl min-w-[24rem]">
+                            <thead>
+                                <tr>
+                                    <th scope="col">"連接段"</th>
+                                    <th scope="col">"占用／容量"</th>
+                                    <th scope="col">"行駛中"</th>
+                                    <th scope="col">"累計滿載"</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                <LinkRow link=Link::Eastbound />
+                                <LinkRow link=Link::Westbound />
+                            </tbody>
+                        </table>
+                    </div>
+                    <p class="note mt-2">{move || scope.get()}</p>
+                </div>
+
+                <div class="min-w-0">
+                    <h3 class="text-lead font-bold">
+                        "感知層與裝置段"
+                        <span class=move || match online.get() {
+                            Some(true) => "ml-3 text-body font-medium",
+                            Some(false) => "ml-3 text-body font-bold text-stop-red",
+                            None => "ml-3 text-body font-medium text-asphalt-2",
+                        }>
+                            {move || match online.get() {
+                                Some(true) => "在線",
+                                Some(false) => "離線",
+                                None => "未知",
+                            }}
+                        </span>
+                    </h3>
+                    <dl class="mt-2 grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1.5">
+                        <DlRow label="裝置段協定" value=sensor(|s| s.link.clone()) />
+                        <DlRow label="最後上報" value=age />
+                        <DlRow label="CoAP 往返" value=transport(|t| fmt_rtt(t.rtt_us)) />
+                        <DlRow
+                            label="上報大小"
+                            value=transport(|t| fmt_size_compare(t.report_cbor_bytes, t.report_json_bytes))
+                        />
+                        <DlRow label="握手次數" value=transport(|t| t.handshakes.to_string()) />
+                        <DlRow label="對端憑證指紋" value=transport(|t| short_fingerprint(&t.peer_sha256)) />
+                        <DlRow
+                            label="已收上報／遲到丟棄"
+                            value=sensor(|s| format!("{}／{}", s.reports_received, s.reports_stale))
+                        />
+                        <DlRow
+                            label="控制器版本與運行"
+                            value=ctrl(|c| format!("{}，{}", c.version, fmt_uptime(c.uptime_s)))
+                        />
+                        <DlRow label="SSE 連線數" value=ctrl(|c| c.sse_clients.to_string()) />
+                    </dl>
+                </div>
+
+                <div class="min-w-0">
+                    <h3 class="text-lead font-bold">"瀏覽器實測"</h3>
+                    <dl class="mt-2 grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1.5">
+                        <DlRow label="SSE 推播延遲" value=lat />
+                        <DlRow label="動畫幀率" value=fps />
+                        <DlRow label="每幀耗時" value=frame />
+                        <DlRow label="時鐘差" value=clock />
+                    </dl>
+                    <p class="note mt-2">
+                        "延遲 = 本機時間 + 時鐘差 − 伺服器送出時間，誤差約 ±RTT/2；幀率受螢幕更新率限制。"
+                    </p>
+                </div>
             </div>
-            <p class="mt-2.5 text-[11px] leading-snug text-slate-500">
-                {move || clock_line.get()}
-                "。延遲 = 本機時間 + 時鐘差 − 伺服器送出時間，誤差約 ±RTT/2。"
-            </p>
-        </Panel>
+        </details>
     }
 }
 
 // ---------------------------------------------------------------- 事件紀錄
 
-fn kind_style(k: EventKind) -> (&'static str, &'static str) {
+fn kind_label(k: EventKind) -> &'static str {
     match k {
-        EventKind::Phase => ("號誌", "bg-slate-400/15 text-slate-300"),
-        EventKind::Ambulance => ("救護車", "bg-amb-red/20 text-red-300"),
-        EventKind::Pedestrian => ("行人", "bg-sig-yellow/15 text-sig-yellow"),
-        EventKind::Mode => ("模式", "bg-sky-400/15 text-sky-300"),
-        EventKind::Scenario => ("情境", "bg-teal-400/15 text-teal-300"),
-        EventKind::Sensor => ("感知", "bg-orange-400/15 text-orange-300"),
-        EventKind::System => ("系統", "bg-zinc-400/15 text-zinc-300"),
-        EventKind::Layout => ("配置", "bg-emerald-400/15 text-emerald-300"),
+        EventKind::Phase => "號誌",
+        EventKind::Ambulance => "救護車",
+        EventKind::Pedestrian => "行人",
+        EventKind::Mode => "模式",
+        EventKind::Scenario => "情境",
+        EventKind::Sensor => "感知",
+        EventKind::System => "系統",
+        EventKind::Layout => "配置",
+    }
+}
+
+fn event_row(ev: signalforge_shared::api::LiveEvent) -> impl IntoView {
+    view! {
+        <li class="grid grid-cols-[4.4rem_3.6rem_minmax(0,1fr)] items-baseline gap-x-2 border-b border-kerb py-1.5">
+            <span class="num text-note text-asphalt-2">{clock_hms(ev.server_ms)}</span>
+            <span class="text-note font-bold">{kind_label(ev.kind)}</span>
+            <span class="min-w-0 leading-snug">
+                {ev.junction.map(|j| format!("［{}］", j.label())).unwrap_or_default()}
+                {ev.text}
+            </span>
+        </li>
     }
 }
 
@@ -755,61 +806,31 @@ pub fn EventsPanel() -> impl IntoView {
     let sig = expect_context::<Sig>();
     let events = sig.events;
     view! {
-        <Panel
-            title="事件紀錄"
-            hint="最近 20 筆"
-            class="order-7 lg:order-none lg:flex lg:min-h-[160px] lg:grow lg:basis-0 lg:flex-col"
-        >
+        <section class="mt-6" aria-label="事件">
+            <h2 class="text-lead font-bold">"最近事件"</h2>
             <Show
                 when=move || !events.with(Vec::is_empty)
-                fallback=|| view! { <p class="py-4 text-center text-xs text-slate-500">"等待事件…"</p> }
+                fallback=|| view! { <p class="note py-2">"等待事件"</p> }
             >
-                <ul class="max-h-[340px] divide-y divide-white/[0.05] overflow-y-auto pr-1 lg:max-h-none lg:min-h-0 lg:flex-1">
-                    <For each=move || events.get() key=|e| e.id let:ev>
-                        {
-                            let (label, tone) = kind_style(ev.kind);
-                            view! {
-                                <li class="event-row flex items-start gap-2.5 py-1.5 text-[13px]">
-                                    <span class="mt-0.5 w-[58px] flex-none font-mono text-[11px] tabular-nums text-slate-500">
-                                        {clock_hms(ev.server_ms)}
-                                    </span>
-                                    <span class=format!("mt-px flex-none rounded px-1.5 py-0.5 text-[11px] font-medium {tone}")>
-                                        {label}
-                                    </span>
-                                    <span class="min-w-0 flex-1 leading-snug text-slate-300">
-                                        {ev.junction.map(|j| format!("［{}］", j.label())).unwrap_or_default()}
-                                        {ev.text}
-                                    </span>
-                                </li>
-                            }
-                        }
-                    </For>
+                <ul class="mt-1 border-t border-kerb">
+                    {move || {
+                        events.with(|v| v.iter().take(3).cloned().map(event_row).collect_view())
+                    }}
                 </ul>
+                <details class="fold">
+                    <summary>"全部事件"</summary>
+                    <ul class="max-h-[340px] overflow-y-auto border-t border-kerb pr-1">
+                        <For each=move || events.get() key=|e| e.id let:ev>
+                            {event_row(ev)}
+                        </For>
+                    </ul>
+                </details>
             </Show>
-        </Panel>
+        </section>
     }
 }
 
-// ---------------------------------------------------------------- 頁尾與通知
-
-#[component]
-pub fn DocsFooter() -> impl IntoView {
-    view! {
-        <footer class="mt-2 flex flex-col items-center gap-2 border-t border-white/[0.06] pb-4 pt-6 text-center">
-            <p class="text-xs text-slate-500">"技術版本、通訊協定、資料格式與演算法說明"</p>
-            <a
-                href="/docs.html"
-                target="_blank"
-                rel="noopener"
-                class="docs-btn"
-            >
-                "技術文件"
-                <span aria-hidden="true">"↗"</span>
-                <span class="sr-only">"（另開新分頁）"</span>
-            </a>
-        </footer>
-    }
-}
+// ---------------------------------------------------------------- 通知
 
 #[component]
 pub fn Toasts() -> impl IntoView {
@@ -820,16 +841,22 @@ pub fn Toasts() -> impl IntoView {
             aria-live="polite"
         >
             <For each=move || sig.toasts.get() key=|t| t.id let:t>
-                <div class=match t.kind {
-                    ToastKind::Ok => "toast border-sig-green/40 text-slate-100",
-                    ToastKind::Err => "toast border-sig-red/50 text-slate-100",
-                    ToastKind::Locked => "toast border-sig-yellow/60 text-slate-100",
-                }>
-                    <span class=match t.kind {
-                        ToastKind::Ok => "mt-1 h-2 w-2 flex-none rounded-full bg-sig-green",
-                        ToastKind::Err => "mt-1 h-2 w-2 flex-none rounded-full bg-sig-red",
-                        ToastKind::Locked => "mt-1 h-2 w-2 flex-none rounded-full bg-sig-yellow",
-                    }></span>
+                <div
+                    class="toast"
+                    style=match t.kind {
+                        ToastKind::Ok => "",
+                        ToastKind::Err => "border-color:#c4161c",
+                        ToastKind::Locked => "border-color:#f4b400",
+                    }
+                >
+                    <span
+                        class="mt-[0.45rem] h-3 w-3 flex-none rounded-full"
+                        style=match t.kind {
+                            ToastKind::Ok => "background:#2fd68b",
+                            ToastKind::Err => "background:#ff4d4f",
+                            ToastKind::Locked => "background:#ffc93d",
+                        }
+                    ></span>
                     <span>{t.text}</span>
                 </div>
             </For>
