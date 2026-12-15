@@ -48,6 +48,14 @@ tracing = "0.1.45"
 tracing-subscriber = { version = "0.3.24", features = ["env-filter"] }
 anyhow = "1.0.105"
 
+# 可觀測性（階段 4）：OpenTelemetry traces／metrics 經 OTLP HTTP／protobuf 匯出
+# 不開 grpc-tonic（會拉 tonic、prost、h2、tower 一大串）；不開任何 TLS 後端（避免 ring／aws-lc 的 C 編譯，
+# 利於交叉編譯到 aarch64-musl）。匯出端點用明文 http:// 指向本機或區網的收集器。
+opentelemetry = { version = "0.33.1", default-features = false, features = ["trace", "metrics"] }
+opentelemetry_sdk = { version = "0.33.1", default-features = false, features = ["trace", "metrics"] }
+opentelemetry-otlp = { version = "0.33.1", default-features = false, features = ["http-proto", "reqwest-blocking-client", "trace", "metrics"] }
+tracing-opentelemetry = { version = "0.34.0", default-features = false }
+
 # 對照實驗（階段 3）：SQLite（WAL）存原始紀錄，DuckDB 做分析並匯出 Parquet／CSV
 # sqlx 0.9.1：只開 tokio runtime、內嵌編譯的 SQLite、migrations；不開預設的 any／json，
 # 也不用編譯期檢查的 query! 巨集（一律用執行期的 sqlx::query）。`macros` 只為了 `sqlx::migrate!` 內嵌 SQL。

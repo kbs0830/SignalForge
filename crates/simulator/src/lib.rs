@@ -12,6 +12,7 @@
 //!    停止放行（規格要求），連上後以 controller 的回應為準。啟動時 controller 還沒開也走同一套重試。
 
 pub mod config;
+pub mod telemetry;
 
 use std::future::Future;
 use std::net::SocketAddr;
@@ -251,6 +252,7 @@ impl Uplink {
     }
 
     /// 送一筆排隊上報，成功就在這個 tick 內套用回應。
+    #[tracing::instrument(name = "sensor.report", skip_all, fields(seq = report.seq))]
     async fn send_report(&mut self, client: &CoapClient, report: QueueReport) {
         let seq = report.seq;
         let known = (report.controller_boot_id, report.applied_command_id);

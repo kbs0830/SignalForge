@@ -115,6 +115,7 @@ fn bad_cbor(req: &CoapRequest, error: &cbor::CborError) -> CoapOutcome {
     CoapOutcome::BadRequest
 }
 
+#[tracing::instrument(name = "coap.on_queue", skip_all, fields(peer = %req.peer))]
 async fn on_queue(engine: &EngineHandle, req: &CoapRequest) -> CoapOutcome {
     let report: QueueReport = match cbor::from_slice(&req.payload) {
         Ok(r) => r,
