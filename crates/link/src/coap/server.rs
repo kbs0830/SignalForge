@@ -213,6 +213,8 @@ impl DedupCache {
 pub struct CoapServer {
     dtls: DtlsServer,
     events: broadcast::Receiver<ServerEvent>,
+    /// 給外部訂閱者的預訂接收端，在 `bind` 時就建好（見 [`subscribe`](Self::subscribe)）。
+    early_subscriber: std::sync::Mutex<Option<broadcast::Receiver<ServerEvent>>>,
     dedup: DedupConfig,
 }
 
@@ -221,9 +223,11 @@ impl CoapServer {
     pub async fn bind(addr: SocketAddr, cfg: DtlsConfig) -> Result<Self, CoapError> {
         let dtls = DtlsServer::bind(addr, cfg).await?;
         let events = dtls.subscribe();
+        let early_subscriber = std::sync::Mutex::new(Some(dtls.subscribe()));
         Ok(Self {
             dtls,
             events,
+            early_subscriber,
             dedup: DedupConfig::default(),
         })
     }
@@ -244,9 +248,19 @@ impl CoapServer {
         self.dtls.inbound_gate()
     }
 
-    /// 訂閱 DTLS 連線事件（握手完成、拒絕、關閉），原樣轉出。要在握手前訂閱才收得到該次事件。
+    /// 訂閱 DTLS 連線事件（握手完成、拒絕、關閉），原樣轉出。
+    ///
+    /// 第一次呼叫拿到的是 `bind` 時就預訂好的接收端：socket 一綁定就開始接受握手，
+    /// 呼叫端從 `bind` 到訂閱之間若有初始化（開資料庫等），這段期間完成的握手事件也不會漏掉
+    /// （broadcast 的新接收端只看得到訂閱之後的事件，這是 2026-12-15 正式站 `sensor.transport` 一直是 None 的原因）。
+    /// 之後再呼叫就只收得到訂閱後的事件。
     pub fn subscribe(&self) -> broadcast::Receiver<ServerEvent> {
-        self.dtls.subscribe()
+        let early = self
+            .early_subscriber
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        early.unwrap_or_else(|| self.dtls.subscribe())
     }
 
     /// 開始處理請求，直到底下的 DTLS server 結束才回傳；丟棄這個 future 就停止（並關閉 socket）。
