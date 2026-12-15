@@ -1,7 +1,7 @@
 # SignalForge 施工計畫
 
 > 依據：[SPEC.md](SPEC.md)（最終規格 v6）。本檔記錄施工順序、每階段怎麼驗證、進度，以及規格沒寫死而在施工時補上的定案。
-> 最後更新：2026-12-15（階段 2 的程式與本機兩行程互通已完成並驗證；Pi 實機部署、防火牆、封包擷取尚未做，DTLS server 的兩個阻斷服務風險處理中）
+> 最後更新：2026-12-15（階段 2 的程式、本機兩行程互通、DTLS server 的阻斷服務修正都已完成並驗證；simulator 已部署到 Pi 並執行中，雷達不受影響；**還沒連上桌機**——卡在桌機防火牆 UDP 5684 要管理員開，所以 Pi 到桌機的實機連線與封包擷取尚未驗證）
 
 ## 1. 現況
 
@@ -10,13 +10,13 @@
 | 最終規格 v6 | 已入 repo（[SPEC.md](SPEC.md)） |
 | 課程 PDF 核對 | 完成。評分比例與規格第 1 節一致；多出兩件事見下方 |
 | 最新穩定版查詢 | 完成（2026-12-15），見 [TECH-VERSIONS.md](TECH-VERSIONS.md) |
-| DTLS 1.3 可行性 | **已實測**：`dimpl` 0.9.0 的 `Dtls::new_13` 雙向憑證握手可用，測試錄下每個 datagram 斷言為 1.3（見階段 2 驗證）。尚未在 Pi 上執行、尚未用真正的封包擷取工具驗證 |
+| DTLS 1.3 可行性 | **已實測（本機）**：`dimpl` 0.9.0 的 `Dtls::new_13` 雙向憑證握手可用，測試錄下每個 datagram 斷言為 1.3（見階段 2 驗證）。Pi 上的執行檔已在跑，但還沒連上桌機，所以 Pi 到桌機這一段的握手與封包擷取尚未驗證 |
 | 桌機開發工具鏈 | **已裝好並實際編譯通過**，見第 3.1 節 |
 | 階段 1 後端 | 完成並驗證（階段 2 已把行程內鷹架換成 CoAP） |
 | 階段 1 儀表板 | 完成並驗證（`crates/dashboard`，桌機與手機尺寸都實際開過） |
-| 階段 2 程式 | **完成並驗證（本機）**：`crates/link`、`crates/simulator` 新增，controller 改收 CoAP，`scaffold.rs` 已刪除。測試共 176 個全過（shared 30、controller 51、link 59、simulator 7、dashboard 29），clippy `-D warnings` 無警告 |
-| 階段 2 Pi 部署 | **尚未**：執行檔已能交叉編譯，還沒在 Pi 上執行；桌機防火牆 UDP 5684 與 controller 改綁區網位址也還沒做 |
-| DTLS server 阻斷服務風險 | **處理中**：偽造來源的握手占滿名額；新舊連線並存時的封包分派 |
+| 階段 2 程式 | **完成並驗證（本機）**：`crates/link`、`crates/simulator` 新增，controller 改收 CoAP，`scaffold.rs` 已刪除。測試共 192 個全過（shared 30、controller 51、link 75〔單元 46、CoAP 整合 17、DTLS 整合 12〕、simulator 7、dashboard 29），clippy `-D warnings` 無警告 |
+| 階段 2 Pi 部署 | **已部署，尚未連上桌機**（2026-12-15）：`signalforge-simulator` 服務在 Pi 上執行中、開機自動啟動；實體記憶體約 2 MB、位址空間約 5 MB、CPU 約 0.8%；部署前後 `fr24feed` 都是 `connected`、`rx_connected: 1`，可用記憶體 735 → 734 MB。Pi 每約 20 秒重試握手，被桌機防火牆擋住。**剩**：桌機防火牆開 UDP 5684 輸入（要管理員）、controller 改綁 `0.0.0.0:5684`、確認連上 |
+| DTLS server 阻斷服務風險 | **已修正並測試**（三項）：偽造來源的握手占滿名額；新舊連線並存時的封包分派；已通過 cookie 的握手池沒有每個來源 IP 的上限。殘留限制見階段 2 |
 | Pi 架構 | **已確認**：Raspberry Pi 3 Model B Rev 1.2，核心與使用者空間都是 aarch64，Debian 12，glibc 2.36，記憶體 906 MB（可用約 740 MB），UDP 5684 未占用，`fr24feed` 執行中且已連線（唯讀檢查，沒改任何東西） |
 | 階段 3 以後 | 尚未開始 |
 
@@ -102,17 +102,17 @@
 - [x] controller：刪除行程內鷹架 `scaffold.rs`，新增 `coap.rs`；缺 DTLS 金鑰就直接結束，沒有任何後備路徑
 - [x] 儀表板：系統特色第 03 項與健康狀態卡片顯示連線的實測值
 - [x] 交叉編譯：`cargo build --release -p signalforge-simulator --target aarch64-unknown-linux-musl`（`.cargo/config.toml` 設 `linker = "rust-lld"`）從 Windows 直接產出 aarch64 靜態連結 ELF，約 2.6 MB，不需要 C 工具鏈
-- [ ] **Pi 部署**（卡在：還沒在 Pi 上放執行檔與裝服務；桌機防火牆 UDP 5684 輸入要管理員；controller 要改綁 `0.0.0.0:5684`）。步驟寫在 [deploy/pi/README.md](../deploy/pi/README.md)；unit 已寫好（`Nice=10`、`CPUQuota=30%`、`MemoryMax=128M`、`Restart=on-failure`）。Pi 唯讀檢查已做（見第 1 節）
-- [ ] DTLS server 兩個阻斷服務風險（**處理中，未修好**）：偽造來源的握手占滿名額；新舊連線並存時的封包分派
+- [ ] **Pi 部署**：執行檔、env 檔（root、600）、systemd unit 已裝到 Pi 並啟動（2026-12-15），部署前列過服務清單、確認 UDP 5684 沒人用，部署後雷達狀態不變。**還沒連上桌機**（卡在：桌機防火牆 UDP 5684 輸入要管理員；之後 controller 改綁 `0.0.0.0:5684`）。步驟寫在 [deploy/pi/README.md](../deploy/pi/README.md)；unit 的上限：`Nice=10`、`CPUQuota=30%`、`LimitAS=128M`（Pi 的核心沒開 memory cgroup，`MemoryMax` 不生效，見第 5 節 #35）
+- [x] DTLS server 的阻斷服務風險（三項都已修正並測試）：(1) 新握手分成「尚未通過 cookie」（上限 128、存活 5 秒、每個來源 IP 最多 8 個）與「已通過 cookie」（上限 64、每個來源 IP 最多 4 個）兩個池子，滿了踢最舊的而不是拒絕新來的；(2) 新舊連線並存時，epoch 位元為 2 的紀錄兩條會話都給（dimpl 對解不開的紀錄只靜默丟棄，已讀原始碼確認），分派規則是純函式；(3) 已通過 cookie 的池子全域滿了優先踢占最多名額的來源。測試：300 個偽造來源灌握手時合法握手仍成功、既有連線不受影響；把 AEAD 上限調低強制 KeyUpdate 到 epoch 6，新握手並存時資料全部送達（改回舊規則這個測試會失敗）。**殘留限制**：能回應 cookie 且擁有很多不同 IP 的攻擊者仍可能填滿已通過 cookie 的池子；能偽造確切「IP:埠」的攻擊者可在 5 秒內占住該位址的新握手位置。兩者都只會造成連不上，不能解密或注入資料
 
 驗證（2026-12-15 本機實測）：
 - [x] DTLS 1.3 證據（測試裡夾一個 UDP 轉送器，錄下每個 datagram 後斷言）：ClientHello 的 `supported_versions` 只有 `0xFEFC`；HelloRetryRequest 與 ServerHello 選的都是 `0xFEFC`；握手後的應用資料都是 unified header（第一個位元組 `& 0xE0 == 0x20`）；整個過程找不到明文的路徑字串與 payload；DTLS 1.2 的 client 連不上；client 或 server 任一邊釘錯指紋都握手失敗、上層收不到資料；每個 datagram 重送兩次（重播）也只交付一次
 - [x] 不降級的做法：只用 `Dtls::new_13`；關掉全部 DTLS 1.2 cipher suite；握手完成後再檢查協商版本；PSK 只支援 1.2，所以用憑證加指紋釘選
 - [x] 兩個獨立行程實跑（release 版，本機）：握手成功，雙方回報 DTLS 1.3；`/api/health` 的 `sensor.transport` 有值。排隊上報 CBOR 61–71 位元組，同一筆用 JSON 約 360–371 位元組（約省 81%）；回應 27–28 位元組；本機 CoAP 往返約 0.2–0.3 ms
 - [x] 恢復與順序：停掉 simulator 約 5 秒後顯示「感知離線」，重開後自動恢復、握手次數加一；先開 simulator 再開 controller 也能連上；controller 中途重啟，simulator 自動重新握手
-- [x] 測試共 176 個全過（shared 30、controller 51、link 59〔單元 34、CoAP 整合 17、DTLS 整合 8〕、simulator 7、dashboard 29），clippy `-D warnings` 無警告
+- [x] 測試共 192 個全過（shared 30、controller 51、link 75〔單元 46、CoAP 整合 17、DTLS 整合 12〕、simulator 7、dashboard 29），clippy `-D warnings` 無警告
 - [x] 儀表板在 1440×900 與 375×812 都實際看過，無橫向溢出
-- [ ] **尚未驗證**：Pi 上實際執行；用真正的封包擷取工具（Pi 上的 `tcpdump`）確認線上只有 DTLS 紀錄（目前的證據來自測試內的轉送器）；拔 Pi 網路的實機斷線測試；部署前後的 FR24 雷達狀態比對；DTLS server 兩個阻斷服務風險修好後的重測
+- [ ] **尚未驗證**：Pi 到桌機的實際連線（握手版本、往返時間、5 秒離線與重連）；真正的封包擷取（Pi 上沒有裝 `tcpdump`，要另外想辦法擷取或安裝；目前的證據來自測試內的轉送器）；拔 Pi 網路的實機斷線測試。**已驗證**：執行檔能在 Pi 上執行、資源用量、部署前後 FR24 雷達狀態不變
 
 ### 階段 3 — 實驗引擎 ＋ DuckDB ＋ Parquet／CSV ＋ 對照圖
 
@@ -200,6 +200,8 @@
 | 32 | controller 的 CoAP 綁定 | 預設只綁 `127.0.0.1:5684`；要讓區網的 Pi 連進來改成 `0.0.0.0:5684`（環境變數 `SF__COAP__BIND`） | 預設不對區網開放 |
 | 33 | 缺金鑰時 | controller 與 simulator 都直接結束，不留明文或降級後備 | 不做保底降級 |
 | 34 | Pi 的執行檔怎麼編 | `aarch64-unknown-linux-musl` 靜態連結，linker 用 `rust-lld` | 不受 Pi 上 glibc 版本影響，不需要 C 工具鏈 |
+| 35 | Pi 上的記憶體上限 | `LimitAS=128M`（位址空間硬上限），`MemoryMax=128M` 仍留著 | Pi 的核心預設沒有啟用 memory cgroup（`cgroup.controllers` 裡沒有 memory），`MemoryMax` 不會生效；啟用要改開機參數並重開機，會動到雷達，所以不做 |
+| 36 | DTLS server 的握手名額 | 尚未通過 cookie：全域 128、每個來源 IP 8、存活 5 秒；已通過 cookie：全域 64、每個來源 IP 4。滿了踢最舊的（已通過 cookie 的池子優先踢占最多名額的來源） | 偽造來源的握手不能擋住合法握手；單一主機不能占滿名額 |
 
 ## 6. 風險
 
@@ -207,7 +209,7 @@
 |---|---|
 | 工具鏈未裝，Build Tools 要管理員 | 已解除（第 3.1 節，2026-12-15） |
 | dimpl 的 DTLS 1.3 雙向憑證 | **已解決**：本機握手與測試證據齊全（階段 2 驗證）。仍待：在 Pi 上執行、`tcpdump` 實機擷取 |
-| DTLS server 的阻斷服務風險（偽造來源占滿名額、新舊連線並存的分派） | 處理中，修好前不上公開網路；修好後重測 |
+| DTLS server 的阻斷服務風險 | **已修正**（偽造來源占滿名額、新舊連線並存的分派、已通過 cookie 的池子缺每 IP 上限）。殘留：擁有很多真實 IP 的攻擊者、能偽造確切 IP:埠的攻擊者仍能讓握手失敗，不能解密或注入 |
 | DuckDB 首次從原始碼編譯很久 | 階段 1 就先把依賴編起來；CI 加快取 |
 | Pi 可能是 32 位元系統 | **已解決**：確認為 aarch64（Debian 12），CI target 用 `aarch64-unknown-linux-musl` |
 | 公開網址被亂按 | 限流、冷卻、reset |

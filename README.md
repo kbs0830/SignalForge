@@ -7,7 +7,7 @@
 | 線上展示 | https://traffic.kbs0830.com （階段 6 上線後開放） |
 | 課程 | 115 學年第一學期「智聯網系統設計與應用實務」期末專題（高科大智慧商務系） |
 | 報告日 | 2026-12-22（demo 影片與投影片都要在 12-21 前寄給老師） |
-| 目前狀態 | 階段 1、2 的程式完成並在本機驗證：狀態機、HTTP API、SSE、WASM 儀表板，以及 CoAP over DTLS 1.3 ＋ CBOR 的兩個獨立行程（controller、simulator）互通。**尚未**：Pi 實機部署、封包擷取工具驗證、實驗引擎（階段 3）；DTLS server 的兩個阻斷服務風險處理中（2026-12-15）。進度看 [docs/PLAN.md](docs/PLAN.md) |
+| 目前狀態 | 階段 1、2 的程式完成並在本機驗證：狀態機、HTTP API、SSE、WASM 儀表板，以及 CoAP over DTLS 1.3 ＋ CBOR 的兩個獨立行程（controller、simulator）互通。simulator 已部署到 Raspberry Pi 並執行中（雷達不受影響），**還沒連上桌機**：桌機防火牆 UDP 5684 尚未開放。**尚未**：Pi 到桌機的實機連線與封包擷取驗證、實驗引擎（階段 3）（2026-12-15）。進度看 [docs/PLAN.md](docs/PLAN.md) |
 
 ## 這是什麼
 

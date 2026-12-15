@@ -1,6 +1,6 @@
 # 部署 simulator 到 Raspberry Pi
 
-> 狀態：**步驟已備好，尚未在 Pi 上執行過**。Pi 唯讀檢查結果：Raspberry Pi 3 Model B，aarch64，Debian 12，glibc 2.36，可用記憶體約 740 MB，UDP 5684 未占用，`fr24feed` 執行中且已連線。
+> 狀態：**2026-12-15 已照這份步驟部署到 Pi**，服務執行中、開機自動啟動；實體記憶體約 2 MB、CPU 約 0.8%；部署前後 `fr24feed` 都是 `connected`、`rx_connected: 1`。**還沒連上桌機**（第 4 節的防火牆尚未開）。Pi：Raspberry Pi 3 Model B，aarch64，Debian 12，glibc 2.36，可用記憶體約 740 MB。
 
 ## 鐵則
 
@@ -54,7 +54,7 @@ sudo systemctl daemon-reload
 sudo systemctl enable --now signalforge-simulator
 ```
 
-unit 的資源上限：`Nice=10`、`CPUQuota=30%`、`MemoryMax=128M`、`Restart=on-failure`，另有唯讀檔案系統等沙箱設定。
+unit 的資源上限：`Nice=10`、`CPUQuota=30%`、`LimitAS=128M`、`Restart=on-failure`，另有唯讀檔案系統等沙箱設定。**注意**：Pi 的核心預設沒有啟用 memory cgroup，`MemoryMax=128M` 寫了不會生效（`systemctl show` 的 `MemoryCurrent` 是 `[not set]`），所以用不靠 cgroup 的 `LimitAS`；確認方式：`sudo grep 'Max address space' /proc/<PID>/limits`。不要為了這個去改開機參數或重開機。
 
 ## 4. 桌機這邊要做的事
 
@@ -75,7 +75,7 @@ ss -lunp                                    # 確認沒占用別的埠
 
 桌機：`curl -s http://127.0.0.1:8787/api/health`，`sensor.transport` 應顯示 DTLS 1.3；儀表板不再顯示「感知離線」。
 
-可選（尚未做）：在 Pi 上用 `tcpdump -i any -n -w <檔案> udp port 5684` 擷取，確認線上只有 DTLS 紀錄、沒有明文。
+尚未做：封包擷取。Pi 上**沒有安裝 `tcpdump`**（2026-12-15 確認）；要擷取得先安裝，或改用不需要安裝套件的方式。目的是確認線上只有 DTLS 紀錄、沒有明文。
 
 ## 6. 移除
 
