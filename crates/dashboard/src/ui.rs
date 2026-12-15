@@ -163,7 +163,24 @@ pub fn Banners() -> impl IntoView {
     let sig = expect_context::<Sig>();
     let amb = live_map(sig, |s| s.ambulance);
     let offline = live_map(sig, |s| (!s.sensor.online, s.outage_left_s));
+    let conn = sig.conn;
     view! {
+        {move || {
+            let (title, text) = match conn.get() {
+                ConnStatus::Connected => return None,
+                ConnStatus::Connecting => ("連線中", "正在連到控制器的即時串流（SSE），收到第一筆資料前畫面是空的。"),
+                ConnStatus::Reconnecting => ("即時連線中斷", "自動重試中；畫面與數字停在最後一筆，不是現在的狀態。"),
+            };
+            Some(view! {
+                <div class="banner border-sig-yellow/50 bg-sig-yellow/10 text-amber-100" role="status">
+                    <span class="mt-1 h-2 w-2 flex-none rounded-full bg-sig-yellow blink"></span>
+                    <p>
+                        <span class="font-semibold">{title}</span>
+                        "：" {text}
+                    </p>
+                </div>
+            })
+        }}
         {move || {
             amb.get()
                 .flatten()
@@ -186,7 +203,7 @@ pub fn Banners() -> impl IntoView {
                             <span class="amb-arrow text-lg leading-none">"▲"</span>
                             <p class="min-w-0 text-slate-100">
                                 <span class="font-semibold">"救護車通過中・" {route}</span>
-                                <span class="ml-2 text-sm text-slate-300">{at} "・" {status} "・已等 " {a.waited_s} " 秒"</span>
+                                <span class="ml-2 text-sm text-slate-300">{at} "・" {status} "・已出現 " {a.waited_s} " 秒（含行駛與等燈）"</span>
                             </p>
                         </div>
                     }
@@ -226,7 +243,35 @@ pub fn ScenePanel() -> impl IntoView {
                     if sig.view.get() == v { "seg seg-on" } else { "seg" }
                 }
                 aria-pressed=move || (sig.view.get() == v).to_string()
-                on:click=move |_| sig.view.set(v)
+                on:click=move |_| {
+                    sig.view.set(v);
+                    crate::gesture::reset(refs.scene.get_untracked(), sig);
+                }
+            >
+                {label}
+            </button>
+        }
+    };
+    // 畫布掛上之後只掛一次手勢（拖曳、滾輪、雙指）
+    let attached = std::cell::Cell::new(false);
+    Effect::new(move |_| {
+        if let Some(c) = refs.scene.get()
+            && !attached.replace(true)
+        {
+            crate::gesture::attach(&c, sig);
+        }
+    });
+    let zoom_btn = move |label: &'static str, aria: &'static str, factor: f64| {
+        view! {
+            <button
+                type="button"
+                class="seg seg-icon"
+                aria-label=aria
+                on:click=move |_| {
+                    if let Some(c) = refs.scene.get_untracked() {
+                        crate::gesture::zoom_by(&c, sig, factor);
+                    }
+                }
             >
                 {label}
             </button>
@@ -240,14 +285,28 @@ pub fn ScenePanel() -> impl IntoView {
                     {btn("西側路口", View::West)}
                     {btn("東側路口", View::East)}
                 </div>
-                <p class="text-[11px] text-slate-500">"高架橋上的車只是風景，不代表數據"</p>
+                <div class="seg-group" role="group" aria-label="縮放與平移">
+                    {zoom_btn("＋", "放大", 1.4)}
+                    {zoom_btn("－", "縮小", 1.0 / 1.4)}
+                    <button
+                        type="button"
+                        class="seg"
+                        disabled=move || sig.user_view.get().is_default()
+                        on:click=move |_| crate::gesture::reset(refs.scene.get_untracked(), sig)
+                    >
+                        "回到預設視角"
+                    </button>
+                </div>
             </div>
+            <p class="mb-2 text-[11px] text-slate-500">
+                "可拖曳平移、滾輪或雙指縮放・高架橋上的車只是風景，不代表數據"
+            </p>
             <div class=move || {
                 if sig.view.get() == View::Full { "scene-wrap" } else { "scene-wrap scene-zoom" }
             }>
                 <canvas
                     node_ref=refs.scene
-                    class="block h-full w-full rounded-lg"
+                    class="block h-full w-full cursor-grab touch-pan-y rounded-lg"
                     role="img"
                     aria-label="中正路交流道俯視動畫：兩個路口、連接段、下匝道與平面側車道的車流與號誌"
                 ></canvas>
@@ -281,11 +340,38 @@ fn JunctionCard(junction: Junction) -> impl IntoView {
     let i = junction.index();
     let sv = live_map(sig, move |s| signal_view(&s.intersections[i]));
     let queue = live_map(sig, move |s| s.intersections[i].queue_len());
-    let passed = live_map(sig, move |s| s.intersections[i].passed);
-    let avg = live_map(sig, move |s| {
-        avg_wait(s.intersections[i].total_wait_s, s.intersections[i].passed)
+    // 切換情境後顯示「本情境」數字，沒切換過就是全部累計；全部累計另列一行
+    let epoch = sig.epoch;
+    let shown = Signal::derive(move || {
+        sig.live.with(|l| {
+            l.as_ref().map(|s| {
+                let inter = &s.intersections[i];
+                match epoch.get() {
+                    Some(e) => {
+                        let x = e.since(s, i);
+                        (x.passed, x.avg_wait_s, x.max_queue)
+                    }
+                    None => (
+                        inter.passed,
+                        avg_wait(inter.total_wait_s, inter.passed),
+                        inter.max_queue,
+                    ),
+                }
+            })
+        })
     });
-    let maxq = live_map(sig, move |s| s.intersections[i].max_queue);
+    let passed = Signal::derive(move || shown.get().map(|v| v.0));
+    let avg = Signal::derive(move || shown.get().map(|v| v.1));
+    let maxq = Signal::derive(move || shown.get().map(|v| v.2));
+    let total_line = live_map(sig, move |s| {
+        let inter = &s.intersections[i];
+        format!(
+            "全部累計：通過 {} 輛・平均等待 {} 秒・最大排隊 {} 輛",
+            inter.passed,
+            fmt_num(avg_wait(inter.total_wait_s, inter.passed), 1),
+            inter.max_queue
+        )
+    });
     let arms = live_map(sig, move |s| {
         s.intersections[i]
             .arms
@@ -307,6 +393,11 @@ fn JunctionCard(junction: Junction) -> impl IntoView {
                 <Stat label="平均等待" value=Signal::derive(move || fmt_num(avg.get().flatten(), 1)) unit="秒" />
                 <Stat label="最大排隊" value=Signal::derive(move || maxq.get().map_or("—".into(), |v| v.to_string())) unit="輛" />
             </div>
+            <p class="mt-1.5 text-[11px] leading-snug text-slate-500">
+                {move || {
+                    if epoch.get().is_some() { total_line.get().unwrap_or_default() } else { String::new() }
+                }}
+            </p>
             <ul class="mt-2.5 space-y-1.5">
                 {Arm::ALL
                     .into_iter()
@@ -378,10 +469,33 @@ fn LinkRow(link: Link) -> impl IntoView {
 #[component]
 pub fn StatsPanel() -> impl IntoView {
     let sig = expect_context::<Sig>();
-    let conflicts = live_map(sig, |s| s.weaving_conflicts);
+    let epoch = sig.epoch;
+    let live = sig.live;
+    let conflicts = Signal::derive(move || {
+        live.with(|l| {
+            l.as_ref().map(|s| match epoch.get() {
+                Some(e) => e.conflicts(s),
+                None => s.weaving_conflicts,
+            })
+        })
+    });
     let layout = live_map(sig, |s| s.layout);
     view! {
         <Panel title="即時數據" hint="全部來自感知層上報" class="order-3 lg:order-none">
+            <p class="mb-2 text-xs text-slate-300" aria-live="polite">
+                {move || {
+                    let e = epoch.get();
+                    let l = live.get();
+                    match (e, l) {
+                        (Some(e), Some(s)) => format!(
+                            "統計範圍：本情境「{}」累計 {} 秒（切換情境時重新起算；各路口下方另列全部累計）",
+                            e.scenario.label(),
+                            e.secs(&s)
+                        ),
+                        _ => "統計範圍：全部累計（自感知層啟動或重置起算；切換情境後改為從切換那一刻起算）".to_string(),
+                    }
+                }}
+            </p>
             <div class="grid gap-3 xl:grid-cols-2">
                 <JunctionCard junction=Junction::W />
                 <JunctionCard junction=Junction::E />
@@ -403,7 +517,7 @@ pub fn StatsPanel() -> impl IntoView {
                         <span class="text-3xl font-bold tabular-nums text-slate-50">
                             {move || conflicts.get().map_or("—".into(), |c| c.to_string())}
                         </span>
-                        <span class="text-xs text-slate-400">"次（累計）"</span>
+                        <span class="text-xs text-slate-400">{move || if epoch.get().is_some() { "次（本情境）" } else { "次（累計）" }}</span>
                     </p>
                     <p class="mt-1.5 text-[11px] leading-snug text-slate-500">
                         {move || match layout.get() {
@@ -551,7 +665,7 @@ fn Metric(
         <div class="rounded-lg border border-white/[0.06] bg-ink-900/60 p-3">
             <p class="stat-label">{label}</p>
             <p class="mt-1 flex items-baseline gap-1">
-                <span class="text-2xl font-bold leading-none tabular-nums text-slate-50">{move || value.get()}</span>
+                <span class="text-2xl font-bold leading-none tabular-nums text-slate-50">{move || { let v = value.get(); if v.is_empty() { "—".to_string() } else { v } }}</span>
                 <span class="text-xs text-slate-400">{unit}</span>
             </p>
             <p class="mt-1.5 text-[11px] leading-snug text-slate-500">{move || sub.get()}</p>
@@ -571,13 +685,13 @@ pub fn PerfPanel() -> impl IntoView {
             format!("近 {n} 筆平均 {} ms", fmt_num(sig.latency_avg.get(), 1))
         }
     });
-    let fps = Signal::derive(move || fmt_num(sig.fps.get(), 0));
-    let fps_sub = Signal::derive(move || match sig.frame.get() {
+    let fps = Signal::derive(move || fmt_num(sig.fps.get().map(|f| f.median_fps), 0));
+    let fps_sub = Signal::derive(move || match sig.fps.get() {
         Some(f) => format!(
-            "近 {} 幀 p50 {:.1} ms・p99 {:.1} ms",
-            f.n, f.p50_ms, f.p99_ms
+            "最近 2 秒中位數（{} 幀），p95 幀間隔 {:.1} ms。瀏覽器實測，受螢幕更新率限制",
+            f.n, f.p95_ms
         ),
-        None => "量測中".to_string(),
+        None => "量測中（收集最近 2 秒的幀間隔）".to_string(),
     });
     let frame = Signal::derive(move || match sig.frame.get() {
         Some(f) => format!("{:.1}", f.p50_ms),
@@ -601,7 +715,7 @@ pub fn PerfPanel() -> impl IntoView {
         <Panel title="效能實測" hint="全部由瀏覽器即時量測" class="order-5 lg:order-none">
             <div class="grid grid-cols-2 gap-2">
                 <Metric label="SSE 推播延遲" value=lat_last unit="ms" sub=lat_sub />
-                <Metric label="動畫幀率" value=fps unit="fps" sub=fps_sub />
+                <Metric label="動畫幀率（中位數）" value=fps unit="fps" sub=fps_sub />
                 <Metric label="每幀耗時 p50" value=frame unit="ms" sub=frame_sub />
                 <Metric
                     label="推播延遲樣本"

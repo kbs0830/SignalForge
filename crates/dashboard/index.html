@@ -18,5 +18,28 @@
     <link data-trunk rel="copy-dir" href="slides" />
     <link data-trunk rel="rust" href="Cargo.toml" data-wasm-opt="z" data-wasm-opt-params="--all-features" />
   </head>
-  <body class="bg-ink-950 text-slate-200"></body>
+  <body class="bg-ink-950 text-slate-200">
+    <!-- 載入提示：純 HTML＋CSS，WASM 起來後由 main.rs 移除；超過 8 秒沒載入就多顯示一行說明（不靠 JS） -->
+    <div id="boot" role="status" aria-live="polite">
+      <style>
+        #boot { position: fixed; inset: 0; z-index: 50; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; background: #0a0e13; color: #cbd5e1; font-family: "Segoe UI", "PingFang TC", "Microsoft JhengHei", "Noto Sans TC", system-ui, sans-serif; text-align: center; padding: 24px; }
+        #boot .lamp { display: flex; flex-direction: column; gap: 7px; padding: 10px 12px; border: 1.5px solid #364250; border-radius: 12px; background: #0e1318; }
+        #boot .lamp i { width: 14px; height: 14px; border-radius: 50%; background: #2a323c; animation: boot-blink 1.8s infinite; }
+        #boot .lamp i:nth-child(1) { background: #ff4d4f; animation-delay: 0s; }
+        #boot .lamp i:nth-child(2) { background: #ffc93d; animation-delay: .6s; }
+        #boot .lamp i:nth-child(3) { background: #34d399; animation-delay: 1.2s; }
+        #boot h1 { margin: 0; font-size: 1.05rem; font-weight: 700; letter-spacing: .08em; color: #f1f5f9; }
+        #boot p { margin: 0; font-size: .85rem; color: #94a3b8; }
+        #boot .slow { opacity: 0; animation: boot-show 0s 8s forwards; color: #fbbf24; max-width: 28em; }
+        @keyframes boot-blink { 0%, 100% { opacity: .25; } 40% { opacity: 1; } }
+        @keyframes boot-show { to { opacity: 1; } }
+        @media (prefers-reduced-motion: reduce) { #boot .lamp i { animation: none; opacity: .8; } }
+      </style>
+      <div class="lamp" aria-hidden="true"><i></i><i></i><i></i></div>
+      <h1>SignalForge 訊號鍛造場</h1>
+      <p>儀表板載入中…</p>
+      <p class="slow">載入比預期久：可能是網路較慢，或伺服器暫時連不上。請稍候或重新整理；若一直停在這裡，表示控制器沒有回應。</p>
+      <noscript><p>這個儀表板需要啟用 JavaScript 與 WebAssembly 才能顯示。</p></noscript>
+    </div>
+  </body>
 </html>

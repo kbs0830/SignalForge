@@ -203,6 +203,17 @@ fn handle_state(rt: &RtRef, sig: Sig, st: LiveState, measure: bool) {
         sig.latency_avg.set(avg);
         sig.latency_n.set(n);
     }
+    {
+        // 切換情境時從那一刻重新累計（後端的累計不分情境）
+        let mut epoch = sig.epoch.get_untracked();
+        let before = epoch.clone();
+        let mut r = rt.borrow_mut();
+        crate::epoch::track(&mut r.last_scenario, &mut epoch, &st);
+        drop(r);
+        if epoch != before {
+            sig.epoch.set(epoch);
+        }
+    }
     sig.live.set(Some(st));
 }
 
@@ -298,8 +309,13 @@ fn start_frame_loop(rt: RtRef, sig: Sig, refs: Refs) {
             }
             r.scene.update(dt);
             if let Some(canvas) = refs.scene.get_untracked() {
-                r.renderer
-                    .draw(&canvas, &r.scene, sig.view.get_untracked(), t0);
+                r.renderer.draw(
+                    &canvas,
+                    &r.scene,
+                    sig.view.get_untracked(),
+                    sig.user_view.get_untracked(),
+                    t0,
+                );
             }
             if let Some(canvas) = refs.chart.get_untracked() {
                 if r.chart_ctx.is_none() {

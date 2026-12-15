@@ -90,39 +90,64 @@ impl LatencyStats {
     }
 }
 
-/// 由 rAF 時間戳統計幀率：每滿 `FPS_WINDOW_MS` 結算一次。
-#[derive(Debug, Default)]
-pub struct FpsMeter {
-    window_start: Option<f64>,
-    frames: u32,
+/// 幀率的結算結果：最近 `FPS_WINDOW_MS` 內幀間隔的中位數與 p95。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FpsSummary {
+    /// 以幀間隔中位數換算的幀率（比「幀數 ÷ 時間」穩，不會被一兩次卡頓拉歪）。
+    pub median_fps: f64,
+    /// 幀間隔的 p95（毫秒）：每 20 幀有 1 幀比這個更慢。
+    pub p95_ms: f64,
+    pub n: usize,
 }
 
-const FPS_WINDOW_MS: f64 = 500.0;
+/// 由 rAF 時間戳統計幀率：滑動視窗（最近 2 秒）的幀間隔，每 0.5 秒結算一次。
+/// 受螢幕更新率影響（60 Hz 螢幕上限約 60 fps），這是瀏覽器實測值。
+#[derive(Debug, Default)]
+pub struct FpsMeter {
+    /// (時間戳, 與前一幀的間隔)
+    window: VecDeque<(f64, f64)>,
+    last_ts: Option<f64>,
+    last_emit: Option<f64>,
+}
+
+pub const FPS_WINDOW_MS: f64 = 2000.0;
+const FPS_EMIT_MS: f64 = 500.0;
 
 impl FpsMeter {
-    /// 每一幀呼叫一次，傳入 rAF 的時間戳（毫秒）。結算時回傳 fps。
-    pub fn frame(&mut self, ts_ms: f64) -> Option<f64> {
-        let Some(start) = self.window_start else {
-            self.window_start = Some(ts_ms);
-            self.frames = 0;
-            return None;
-        };
-        self.frames += 1;
-        let elapsed = ts_ms - start;
-        if elapsed >= FPS_WINDOW_MS {
-            let fps = f64::from(self.frames) * 1000.0 / elapsed;
-            self.window_start = Some(ts_ms);
-            self.frames = 0;
-            Some(fps)
-        } else {
-            None
+    /// 每一幀呼叫一次，傳入 rAF 的時間戳（毫秒）。每 0.5 秒結算一次，其餘回傳 `None`。
+    pub fn frame(&mut self, ts_ms: f64) -> Option<FpsSummary> {
+        if let Some(prev) = self.last_ts {
+            self.window.push_back((ts_ms, (ts_ms - prev).max(0.0)));
         }
+        self.last_ts = Some(ts_ms);
+        while self
+            .window
+            .front()
+            .is_some_and(|(t, _)| ts_ms - t > FPS_WINDOW_MS)
+        {
+            self.window.pop_front();
+        }
+        let start = *self.last_emit.get_or_insert(ts_ms);
+        if ts_ms - start < FPS_EMIT_MS || self.window.is_empty() {
+            return None;
+        }
+        self.last_emit = Some(ts_ms);
+        let mut v: Vec<f64> = self.window.iter().map(|(_, d)| *d).collect();
+        v.sort_by(|a, b| a.total_cmp(b));
+        let at = |q: f64| v[(((v.len() - 1) as f64) * q).round() as usize];
+        let med = at(0.5).max(0.001);
+        Some(FpsSummary {
+            median_fps: 1000.0 / med,
+            p95_ms: at(0.95),
+            n: v.len(),
+        })
     }
 
     /// 分頁被切到背景再回來等長時間中斷後，重新起算。
     pub fn restart(&mut self) {
-        self.window_start = None;
-        self.frames = 0;
+        self.window.clear();
+        self.last_ts = None;
+        self.last_emit = None;
     }
 }
 
@@ -230,17 +255,41 @@ mod tests {
     }
 
     #[test]
-    fn 幀率每半秒結算一次() {
+    fn 幀率是滑動視窗中位數_偶發卡頓不會拉歪() {
         let mut f = FpsMeter::default();
         assert_eq!(f.frame(0.0), None);
         let mut out = None;
-        for i in 1..=40 {
-            if let Some(v) = f.frame(f64::from(i) * 16.0) {
+        let mut t = 0.0;
+        for i in 1..=200 {
+            // 每 50 幀一次 120 ms 的卡頓，其餘 16 ms
+            t += if i % 50 == 0 { 120.0 } else { 16.0 };
+            if let Some(v) = f.frame(t) {
                 out = Some(v);
             }
         }
-        let fps = out.unwrap();
-        assert!((fps - 62.5).abs() < 1.0, "{fps}");
+        let s = out.unwrap();
+        assert!((s.median_fps - 62.5).abs() < 0.5, "{s:?}");
+        assert!(s.p95_ms <= 16.0 + 1e-9, "{s:?}");
+        assert!(s.n <= 130, "視窗只留最近 2 秒：{}", s.n);
+    }
+
+    #[test]
+    fn 幀率視窗只留最近兩秒() {
+        let mut f = FpsMeter::default();
+        let mut t = 0.0;
+        // 前 3 秒 30 fps，後 3 秒 120 fps：結算值要反映最近的
+        let mut last = None;
+        for _ in 0..90 {
+            t += 33.3;
+            last = f.frame(t).or(last);
+        }
+        for _ in 0..360 {
+            t += 8.33;
+            last = f.frame(t).or(last);
+        }
+        assert!((last.unwrap().median_fps - 120.0).abs() < 2.0);
+        f.restart();
+        assert_eq!(f.frame(t), None);
     }
 
     #[test]
