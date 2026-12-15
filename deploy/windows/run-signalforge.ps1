@@ -2,10 +2,14 @@
 #
 #   powershell -NoProfile -ExecutionPolicy Bypass -File deploy\windows\run-signalforge.ps1 -Component controller
 #   powershell -NoProfile -ExecutionPolicy Bypass -File deploy\windows\run-signalforge.ps1 -Component tunnel
+#   powershell -NoProfile -ExecutionPolicy Bypass -File deploy\windows\run-signalforge.ps1 -Component jaeger
 #
 # - controller：HTTP 只綁本機 127.0.0.1:8787（對外只經 Tunnel），CoAP 對區網 0.0.0.0:5684（讓 Pi 連進來）。
 # - tunnel：SignalForge 專用的 cloudflared（token 模式），指定 deploy\tunnel\cloudflared.yml，
 #   不讀 ~/.cloudflared/config.yml、不裝成 Windows 服務，所以不影響 kbs0830 正式站的 Cloudflared 服務。
+# - jaeger：看 OpenTelemetry traces（deploy\jaeger\jaeger.yml，全部只聽 127.0.0.1）。執行檔預設在
+#   %USERPROFILE%\tools\jaeger-2.23.0\jaeger-2.23.0-windows-amd64\jaeger.exe，可用環境變數 SF_JAEGER_EXE 改。
+#   有 Jaeger 時 controller 會設 OTEL_EXPORTER_OTLP_ENDPOINT 把 traces 送過去；沒有就不匯出。
 # - 程式結束（當掉）就等 5 秒重開；log 在 data\logs\。
 # - 機密：DTLS 金鑰與管理 token 在 secrets\controller.env，Tunnel token 在 secrets\tunnel.env；
 #   這個腳本只把它們交給程式（環境變數或 --env-file），不寫進 log、不放在命令列。
@@ -14,7 +18,7 @@
 
 param(
     [Parameter(Mandatory = $true)]
-    [ValidateSet('controller', 'tunnel')]
+    [ValidateSet('controller', 'tunnel', 'jaeger')]
     [string]$Component
 )
 
@@ -22,6 +26,9 @@ $ErrorActionPreference = 'Stop'
 $Repo = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 Set-Location $Repo
 $LogDir = Join-Path $Repo 'data\logs'
+$JaegerExe = if ($env:SF_JAEGER_EXE) { $env:SF_JAEGER_EXE } else {
+    Join-Path $env:USERPROFILE 'tools\jaeger-2.23.0\jaeger-2.23.0-windows-amd64\jaeger.exe'
+}
 New-Item -ItemType Directory -Force $LogDir | Out-Null
 
 function Write-RunLog([string]$Text) {
@@ -35,6 +42,10 @@ if ($Component -eq 'controller') {
     $env:SF__COAP__BIND = '0.0.0.0:5684'
     # 正式站的靜態檔放 data\live-dist（不進版控），開發時 trunk 輸出到 crates\dashboard\dist 不會影響正式站
     $env:SF__SERVER__STATIC_DIR = Join-Path $Repo 'data\live-dist'
+    if (Test-Path $JaegerExe) { $env:OTEL_EXPORTER_OTLP_ENDPOINT = 'http://127.0.0.1:4318' }
+} elseif ($Component -eq 'jaeger') {
+    $exe = $JaegerExe
+    $argList = @('--config=file:deploy\jaeger\jaeger.yml')
 } else {
     $exe = Join-Path ${env:ProgramFiles(x86)} 'cloudflared\cloudflared.exe'
     if (-not (Test-Path $exe)) { $exe = (Get-Command cloudflared -ErrorAction Stop).Source }
@@ -55,6 +66,8 @@ function Stop-Stale {
     $mine = Get-CimInstance Win32_Process | Where-Object {
         if ($Component -eq 'controller') {
             $_.Name -eq 'signalforge-controller.exe' -and $_.ExecutablePath -like (Join-Path $Repo 'target\release\*')
+        } elseif ($Component -eq 'jaeger') {
+            $_.Name -eq 'jaeger.exe' -and $_.CommandLine -like '*jaeger.yml*'
         } else {
             $_.Name -eq 'cloudflared.exe' -and $_.CommandLine -like '*deploy\tunnel\cloudflared.yml*'
         }

@@ -1,11 +1,11 @@
-﻿# 註冊兩個開機自動啟動的排程工作（要用「系統管理員」身分的 PowerShell 執行一次）：
+﻿# 註冊開機自動啟動的排程工作（要用「系統管理員」身分的 PowerShell 執行一次）：
 #
 #   powershell -NoProfile -ExecutionPolicy Bypass -File deploy\windows\install-tasks.ps1
 #
-# - SignalForge-Controller、SignalForge-Tunnel：開機時以目前使用者身分執行（S4U，不必登入、不存密碼），
+# - SignalForge-Controller、SignalForge-Tunnel、SignalForge-Jaeger：開機時以目前使用者身分執行（S4U，不必登入、不存密碼），
 #   一般權限（不提權），當掉由 run-signalforge.ps1 自己重開。
-# - 只新增這兩個工作，不動 kbs0830 正式站的 Cloudflared 服務或其他排程。
-# - 移除：Unregister-ScheduledTask -TaskName SignalForge-Controller,SignalForge-Tunnel -Confirm:$false
+# - 只新增這幾個工作（重跑會覆蓋同名工作），不動 kbs0830 正式站的 Cloudflared 服務或其他排程。
+# - 移除：Unregister-ScheduledTask -TaskName SignalForge-Controller,SignalForge-Tunnel,SignalForge-Jaeger -Confirm:$false
 #
 # 注意：這支腳本要存成 UTF-8 with BOM（Windows PowerShell 5.1 才不會把中文當 Big5 讀）。
 
@@ -19,8 +19,8 @@ $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoi
     -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew `
     -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1) -StartWhenAvailable
 
-foreach ($c in @('controller', 'tunnel')) {
-    $name = if ($c -eq 'controller') { 'SignalForge-Controller' } else { 'SignalForge-Tunnel' }
+foreach ($c in @('jaeger', 'controller', 'tunnel')) {
+    $name = 'SignalForge-' + $c.Substring(0, 1).ToUpper() + $c.Substring(1)
     $trigger = New-ScheduledTaskTrigger -AtStartup
     # tunnel 晚 20 秒，等 controller 起來
     if ($c -eq 'tunnel') { $trigger.Delay = 'PT20S' }
@@ -31,4 +31,4 @@ foreach ($c in @('controller', 'tunnel')) {
     Write-Host "已註冊 $name"
 }
 
-Write-Host '完成。立刻啟動（不用重開機）：Start-ScheduledTask -TaskName SignalForge-Controller; Start-ScheduledTask -TaskName SignalForge-Tunnel'
+Write-Host '完成。立刻啟動（不用重開機）：Start-ScheduledTask -TaskName SignalForge-Jaeger'
