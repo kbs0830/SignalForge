@@ -122,6 +122,9 @@ pub fn Header() -> impl IntoView {
                     <ConnBadge />
                 </div>
             </div>
+            <div class="mx-auto max-w-[1520px] px-3 pb-2 sm:px-5">
+                <crate::lab::NavTabs lab=false />
+            </div>
         </header>
     }
 }
@@ -245,7 +248,7 @@ pub fn ScenePanel() -> impl IntoView {
                 aria-pressed=move || (sig.view.get() == v).to_string()
                 on:click=move |_| {
                     sig.view.set(v);
-                    crate::gesture::reset(refs.scene.get_untracked(), sig);
+                    crate::gesture::reset(refs.scene.get_untracked(), sig.user_view);
                 }
             >
                 {label}
@@ -258,7 +261,7 @@ pub fn ScenePanel() -> impl IntoView {
         if let Some(c) = refs.scene.get()
             && !attached.replace(true)
         {
-            crate::gesture::attach(&c, sig);
+            crate::gesture::attach(&c, sig.user_view);
         }
     });
     let zoom_btn = move |label: &'static str, aria: &'static str, factor: f64| {
@@ -269,7 +272,7 @@ pub fn ScenePanel() -> impl IntoView {
                 aria-label=aria
                 on:click=move |_| {
                     if let Some(c) = refs.scene.get_untracked() {
-                        crate::gesture::zoom_by(&c, sig, factor);
+                        crate::gesture::zoom_by(&c, sig.user_view, factor);
                     }
                 }
             >
@@ -292,7 +295,7 @@ pub fn ScenePanel() -> impl IntoView {
                         type="button"
                         class="seg"
                         disabled=move || sig.user_view.get().is_default()
-                        on:click=move |_| crate::gesture::reset(refs.scene.get_untracked(), sig)
+                        on:click=move |_| crate::gesture::reset(refs.scene.get_untracked(), sig.user_view)
                     >
                         "回到預設視角"
                     </button>

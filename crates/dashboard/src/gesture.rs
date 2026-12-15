@@ -10,8 +10,10 @@ use leptos::prelude::*;
 use wasm_bindgen::{JsCast, closure::Closure};
 use web_sys::{AddEventListenerOptions, HtmlCanvasElement, PointerEvent, WheelEvent};
 
-use crate::state::Sig;
 use crate::viewctl::{UserView, pinch};
+
+/// 使用者縮放與平移的 signal（主畫面與路口實驗室各用一個）。
+pub type ViewSig = RwSignal<UserView>;
 
 #[derive(Default)]
 struct Pointers {
@@ -41,7 +43,7 @@ pub fn sync_touch_action(canvas: &HtmlCanvasElement, uv: &UserView) {
 }
 
 /// 掛上手勢；每個畫布只掛一次。
-pub fn attach(canvas: &HtmlCanvasElement, sig: Sig) {
+pub fn attach(canvas: &HtmlCanvasElement, view: ViewSig) {
     let ptrs: Rc<RefCell<Pointers>> = Rc::default();
     sync_touch_action(canvas, &UserView::RESET);
 
@@ -49,7 +51,7 @@ pub fn attach(canvas: &HtmlCanvasElement, sig: Sig) {
         let (w, h) = size(canvas);
         let uv = uv.clamped(w, h);
         sync_touch_action(canvas, &uv);
-        sig.user_view.set(uv);
+        view.set(uv);
     };
 
     let down = {
@@ -73,7 +75,7 @@ pub fn attach(canvas: &HtmlCanvasElement, sig: Sig) {
             };
             let old = p.list.clone();
             p.list[i] = (e.pointer_id(), x, y);
-            let uv = sig.user_view.get_untracked();
+            let uv = view.get_untracked();
             let next = match p.list.len() {
                 1 => uv.panned(x - old[i].1, y - old[i].2),
                 2 => {
@@ -114,7 +116,7 @@ pub fn attach(canvas: &HtmlCanvasElement, sig: Sig) {
                 f64::from(e.client_y()) - r.top(),
             );
             let (w, h) = size(&c);
-            let uv = sig.user_view.get_untracked().zoom_at(factor, x, y, w, h);
+            let uv = view.get_untracked().zoom_at(factor, x, y, w, h);
             apply(&c, uv);
         })
     };
@@ -139,21 +141,20 @@ pub fn attach(canvas: &HtmlCanvasElement, sig: Sig) {
 }
 
 /// 以畫布中心為準縮放（按鈕用）。
-pub fn zoom_by(canvas: &HtmlCanvasElement, sig: Sig, factor: f64) {
+pub fn zoom_by(canvas: &HtmlCanvasElement, view: ViewSig, factor: f64) {
     let (w, h) = size(canvas);
-    let uv = sig
-        .user_view
+    let uv = view
         .get_untracked()
         .zoom_at(factor, w / 2.0, h / 2.0, w, h)
         .clamped(w, h);
     sync_touch_action(canvas, &uv);
-    sig.user_view.set(uv);
+    view.set(uv);
 }
 
 /// 回到預設視角。
-pub fn reset(canvas: Option<HtmlCanvasElement>, sig: Sig) {
+pub fn reset(canvas: Option<HtmlCanvasElement>, view: ViewSig) {
     if let Some(c) = canvas {
         sync_touch_action(&c, &UserView::RESET);
     }
-    sig.user_view.set(UserView::RESET);
+    view.set(UserView::RESET);
 }

@@ -12,6 +12,7 @@ use crate::anim::{frame_loop, perf_now, wall_now};
 use crate::controls::ControlPanel;
 use crate::experiment::{ExperimentPanel, refresh_experiments};
 use crate::gfx::{context_2d, fit_canvas};
+use crate::lab::LabPage;
 use crate::net::{
     ConnStatus, StreamHandlers, fetch_geometry, fetch_health_timed, fetch_snapshot, open_stream,
 };
@@ -26,6 +27,22 @@ use crate::ui::{
 const STALL_MS: f64 = 6000.0;
 const CLOCK_SYNC_EVERY_MS: i32 = 30_000;
 
+/// 頁面（hash 路由）：`#/lab` 是路口實驗室，其餘是中正路即時儀表板。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Route {
+    Dashboard,
+    Lab,
+}
+
+fn route_from_hash() -> Route {
+    let hash = window().location().hash().unwrap_or_default();
+    if hash.starts_with("#/lab") {
+        Route::Lab
+    } else {
+        Route::Dashboard
+    }
+}
+
 #[component]
 pub fn App() -> impl IntoView {
     let sig = Sig::new();
@@ -36,8 +53,20 @@ pub fn App() -> impl IntoView {
     let rt: RtRef = Rc::new(RefCell::new(Rt::new()));
     boot(&rt, sig, refs);
 
+    // 儀表板一直掛著（只是在實驗室頁面時藏起來），畫布與 SSE 連線不必重建；
+    // 藏起來時畫布寬高為 0，主迴圈的 `fit_canvas` 會回 None，等於不畫。
+    let route = RwSignal::new(route_from_hash());
+    let _ = window_event_listener(leptos::ev::hashchange, move |_| {
+        let next = route_from_hash();
+        if next != route.get_untracked() {
+            route.set(next);
+            window().scroll_to_with_x_and_y(0.0, 0.0);
+        }
+    });
+
     view! {
-        <div class="min-h-dvh">
+        {move || (route.get() == Route::Lab).then(|| view! { <LabPage /> })}
+        <div class=move || if route.get() == Route::Lab { "hidden" } else { "min-h-dvh" }>
             <Header />
             <main class="mx-auto flex max-w-[1520px] flex-col gap-3 px-3 pb-12 pt-3 sm:px-5 lg:gap-4">
                 <Banners />
