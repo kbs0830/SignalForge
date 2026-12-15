@@ -35,3 +35,6 @@ desktop.ini
 
 # 瀏覽器自動化工具的暫存
 .playwright-mcp/
+
+# 封包擷取（含區網位址，不進版控）
+captures/

@@ -1,7 +1,7 @@
 # SignalForge 施工計畫
 
 > 依據：[SPEC.md](SPEC.md)（最終規格 v6）。本檔記錄施工順序、每階段怎麼驗證、進度，以及規格沒寫死而在施工時補上的定案。
-> 最後更新：2026-12-15（階段 2 的程式、本機兩行程互通、DTLS server 的阻斷服務修正都已完成並驗證；simulator 已部署到 Pi 並執行中，雷達不受影響；**還沒連上桌機**——卡在桌機防火牆 UDP 5684 要管理員開，所以 Pi 到桌機的實機連線與封包擷取尚未驗證）
+> 最後更新：2026-12-15（**階段 2 完成並驗證**：Pi 上的 simulator 以 CoAP over DTLS 1.3 ＋ CBOR 連上桌機的 controller，實機測過離線判定與自動重連，並在 Pi 上擷取封包確認線上只有 DTLS 1.3；雷達不受影響。只剩「拔網路線」的實機斷線測試沒做。下一步是階段 3）
 
 ## 1. 現況
 
@@ -10,12 +10,12 @@
 | 最終規格 v6 | 已入 repo（[SPEC.md](SPEC.md)） |
 | 課程 PDF 核對 | 完成。評分比例與規格第 1 節一致；多出兩件事見下方 |
 | 最新穩定版查詢 | 完成（2026-12-15），見 [TECH-VERSIONS.md](TECH-VERSIONS.md) |
-| DTLS 1.3 可行性 | **已實測（本機）**：`dimpl` 0.9.0 的 `Dtls::new_13` 雙向憑證握手可用，測試錄下每個 datagram 斷言為 1.3（見階段 2 驗證）。Pi 上的執行檔已在跑，但還沒連上桌機，所以 Pi 到桌機這一段的握手與封包擷取尚未驗證 |
+| DTLS 1.3 可行性 | **已實測（本機與 Pi 實機）**：`dimpl` 0.9.0 的 `Dtls::new_13` 雙向憑證握手可用。Pi 到桌機：DTLS 1.3；排隊上報 CBOR 73–79 位元組（同一筆 JSON 375–381，約省 80%）、回應 28–29 位元組；區網的 CoAP 往返約 7–12 ms。封包擷取：在 Pi 的網卡上擷取 29.8 秒、48 個 datagram（含一次完整的重新握手）：明文紀錄只有 ClientHello ×2（第二個帶 cookie）、HelloRetryRequest、ServerHello，`supported_versions` 提供與選定的都只有 `0xFEFC`；其餘全部是 unified header 的密文紀錄；明文的應用資料紀錄 0 筆；`sensors`、`queue`、`event`、`health` 等字串出現 0 次 |
 | 桌機開發工具鏈 | **已裝好並實際編譯通過**，見第 3.1 節 |
 | 階段 1 後端 | 完成並驗證（階段 2 已把行程內鷹架換成 CoAP） |
 | 階段 1 儀表板 | 完成並驗證（`crates/dashboard`，桌機與手機尺寸都實際開過） |
 | 階段 2 程式 | **完成並驗證（本機）**：`crates/link`、`crates/simulator` 新增，controller 改收 CoAP，`scaffold.rs` 已刪除。測試共 192 個全過（shared 30、controller 51、link 75〔單元 46、CoAP 整合 17、DTLS 整合 12〕、simulator 7、dashboard 29），clippy `-D warnings` 無警告 |
-| 階段 2 Pi 部署 | **已部署，尚未連上桌機**（2026-12-15）：`signalforge-simulator` 服務在 Pi 上執行中、開機自動啟動；實體記憶體約 2 MB、位址空間約 5 MB、CPU 約 0.8%；部署前後 `fr24feed` 都是 `connected`、`rx_connected: 1`，可用記憶體 735 → 734 MB。Pi 每約 20 秒重試握手，被桌機防火牆擋住。**剩**：桌機防火牆開 UDP 5684 輸入（要管理員）、controller 改綁 `0.0.0.0:5684`、確認連上 |
+| 階段 2 Pi 部署 | **完成並驗證**（2026-12-15）：`signalforge-simulator` 服務在 Pi 上執行、開機自動啟動，已連上桌機。在 Pi 上停掉服務後 5.8 秒 controller 判定感知離線（兩台機器各自的時鐘）；重新啟動後 0.7 秒握手完成、1.8 秒恢復在線，握手次數加一。連線中實體記憶體約 2.2 MB、CPU 約 0.4%；部署前後 `fr24feed` 都是 `connected`、`rx_connected: 1`，可用記憶體維持約 735 MB。桌機防火牆規則由使用者以管理員建立（UDP 5684 輸入、私人網路、只收同一區網），controller 以 `SF__COAP__BIND=0.0.0.0:5684` 啟動 |
 | DTLS server 阻斷服務風險 | **已修正並測試**（三項）：偽造來源的握手占滿名額；新舊連線並存時的封包分派；已通過 cookie 的握手池沒有每個來源 IP 的上限。殘留限制見階段 2 |
 | Pi 架構 | **已確認**：Raspberry Pi 3 Model B Rev 1.2，核心與使用者空間都是 aarch64，Debian 12，glibc 2.36，記憶體 906 MB（可用約 740 MB），UDP 5684 未占用，`fr24feed` 執行中且已連線（唯讀檢查，沒改任何東西） |
 | 階段 3 以後 | 尚未開始 |
@@ -102,7 +102,7 @@
 - [x] controller：刪除行程內鷹架 `scaffold.rs`，新增 `coap.rs`；缺 DTLS 金鑰就直接結束，沒有任何後備路徑
 - [x] 儀表板：系統特色第 03 項與健康狀態卡片顯示連線的實測值
 - [x] 交叉編譯：`cargo build --release -p signalforge-simulator --target aarch64-unknown-linux-musl`（`.cargo/config.toml` 設 `linker = "rust-lld"`）從 Windows 直接產出 aarch64 靜態連結 ELF，約 2.6 MB，不需要 C 工具鏈
-- [ ] **Pi 部署**：執行檔、env 檔（root、600）、systemd unit 已裝到 Pi 並啟動（2026-12-15），部署前列過服務清單、確認 UDP 5684 沒人用，部署後雷達狀態不變。**還沒連上桌機**（卡在：桌機防火牆 UDP 5684 輸入要管理員；之後 controller 改綁 `0.0.0.0:5684`）。步驟寫在 [deploy/pi/README.md](../deploy/pi/README.md)；unit 的上限：`Nice=10`、`CPUQuota=30%`、`LimitAS=128M`（Pi 的核心沒開 memory cgroup，`MemoryMax` 不生效，見第 5 節 #35）
+- [x] **Pi 部署**：執行檔、env 檔（root、600）、systemd unit 已裝到 Pi 並啟動（2026-12-15），部署前列過服務清單、確認 UDP 5684 沒人用，部署後雷達狀態不變；已連上桌機。步驟寫在 [deploy/pi/README.md](../deploy/pi/README.md)；unit 的上限：`Nice=10`、`CPUQuota=30%`、`LimitAS=128M`（Pi 的核心沒開 memory cgroup，`MemoryMax` 不生效，見第 5 節 #35）。**注意**：桌機的區網位址是 DHCP 給的，位址變了要改 Pi 上 env 檔的 `SF_SIM_SERVER` 並重啟服務
 - [x] DTLS server 的阻斷服務風險（三項都已修正並測試）：(1) 新握手分成「尚未通過 cookie」（上限 128、存活 5 秒、每個來源 IP 最多 8 個）與「已通過 cookie」（上限 64、每個來源 IP 最多 4 個）兩個池子，滿了踢最舊的而不是拒絕新來的；(2) 新舊連線並存時，epoch 位元為 2 的紀錄兩條會話都給（dimpl 對解不開的紀錄只靜默丟棄，已讀原始碼確認），分派規則是純函式；(3) 已通過 cookie 的池子全域滿了優先踢占最多名額的來源。測試：300 個偽造來源灌握手時合法握手仍成功、既有連線不受影響；把 AEAD 上限調低強制 KeyUpdate 到 epoch 6，新握手並存時資料全部送達（改回舊規則這個測試會失敗）。**殘留限制**：能回應 cookie 且擁有很多不同 IP 的攻擊者仍可能填滿已通過 cookie 的池子；能偽造確切「IP:埠」的攻擊者可在 5 秒內占住該位址的新握手位置。兩者都只會造成連不上，不能解密或注入資料
 
 驗證（2026-12-15 本機實測）：
@@ -112,7 +112,11 @@
 - [x] 恢復與順序：停掉 simulator 約 5 秒後顯示「感知離線」，重開後自動恢復、握手次數加一；先開 simulator 再開 controller 也能連上；controller 中途重啟，simulator 自動重新握手
 - [x] 測試共 192 個全過（shared 30、controller 51、link 75〔單元 46、CoAP 整合 17、DTLS 整合 12〕、simulator 7、dashboard 29），clippy `-D warnings` 無警告
 - [x] 儀表板在 1440×900 與 375×812 都實際看過，無橫向溢出
-- [ ] **尚未驗證**：Pi 到桌機的實際連線（握手版本、往返時間、5 秒離線與重連）；真正的封包擷取（Pi 上沒有裝 `tcpdump`，要另外想辦法擷取或安裝；目前的證據來自測試內的轉送器）；拔 Pi 網路的實機斷線測試。**已驗證**：執行檔能在 Pi 上執行、資源用量、部署前後 FR24 雷達狀態不變
+- [x] Pi 到桌機的實機連線（2026-12-15）：DTLS 1.3；排隊上報 CBOR 73–79 位元組（同一筆 JSON 375–381，約省 80%）、回應 28–29 位元組；區網的 CoAP 往返約 7–12 ms；儀表板顯示的對端是 Pi 的位址與憑證指紋
+- [x] 實機離線與重連：在 Pi 上停掉服務後 5.8 秒 controller 判定感知離線（兩台機器各自的時鐘）；重新啟動後 0.7 秒握手完成、1.8 秒恢復在線，握手次數加一
+- [x] 封包擷取（Pi 上沒有 `tcpdump`，改用 [deploy/pi/capture](../deploy/pi/capture) 的腳本以 AF_PACKET 擷取，不需安裝套件）：在 Pi 的網卡上擷取 29.8 秒、48 個 datagram（含一次完整的重新握手）：明文紀錄只有 ClientHello ×2（第二個帶 cookie）、HelloRetryRequest、ServerHello，`supported_versions` 提供與選定的都只有 `0xFEFC`；其餘全部是 unified header 的密文紀錄；明文的應用資料紀錄 0 筆；`sensors`、`queue`、`event`、`health` 等字串出現 0 次。擷取檔在 `captures/`（含區網位址，不進版控）
+- [x] 執行檔在 Pi 上的資源用量、部署前後 FR24 雷達狀態不變
+- [ ] **尚未驗證**：實際拔掉 Pi 網路的斷線測試（目前是用停掉服務來模擬）；桌機區網位址變動後的處理只寫了步驟、沒演練
 
 ### 階段 3 — 實驗引擎 ＋ DuckDB ＋ Parquet／CSV ＋ 對照圖
 

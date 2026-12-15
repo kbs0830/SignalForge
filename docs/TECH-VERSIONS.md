@@ -110,8 +110,8 @@
 
 **尚未驗證：**
 
-- 在 Pi 上執行（執行檔已能交叉編譯為 aarch64 靜態連結 ELF，約 2.6 MB，還沒放上 Pi）
-- 用真正的封包擷取工具（Pi 上的 `tcpdump`）確認線上只有 DTLS 紀錄；目前的證據來自測試內的轉送器
+- （已驗證，2026-12-15）在 Pi 上執行並連上桌機：DTLS 1.3；排隊上報 CBOR 73–79 位元組（同一筆 JSON 375–381，約省 80%）、回應 28–29 位元組；區網的 CoAP 往返約 7–12 ms
+- （已驗證，2026-12-15）封包擷取：在 Pi 的網卡上擷取 29.8 秒、48 個 datagram（含一次完整的重新握手）：明文紀錄只有 ClientHello ×2（第二個帶 cookie）、HelloRetryRequest、ServerHello，`supported_versions` 提供與選定的都只有 `0xFEFC`；其餘全部是 unified header 的密文紀錄；明文的應用資料紀錄 0 筆；`sensors`、`queue`、`event`、`health` 等字串出現 0 次。Pi 上沒有 `tcpdump`，用 `deploy/pi/capture/sniff.py`（AF_PACKET）擷取、`pcap_check.py` 分析
 - DTLS server 的阻斷服務風險已修正並測試（偽造來源的握手占滿名額；新舊連線並存時的封包分派；已通過 cookie 的握手池缺每個來源 IP 的上限）。殘留限制寫在 PLAN 階段 2
 
 其他 DTLS 實作（`openssl`、`boring`、`wolfssl`、`webrtc-dtls`）沒有逐一查證是否支援 1.3，因為 dimpl 已符合需求而且是純 Rust。
