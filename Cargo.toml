@@ -1,8 +1,8 @@
 [workspace]
 resolver = "3"
-members = ["crates/shared", "crates/controller", "crates/dashboard"]
+members = ["crates/shared", "crates/controller", "crates/link", "crates/dashboard"]
 # dashboard 只編成 WASM（用 Trunk），平常的 cargo build／test 不帶它
-default-members = ["crates/shared", "crates/controller"]
+default-members = ["crates/shared", "crates/controller", "crates/link"]
 
 [workspace.package]
 version = "0.1.0"
@@ -19,6 +19,21 @@ serde_json = "1.0.157"
 rand_core = "0.10"
 rand_chacha = { version = "0.10", default-features = false }
 libm = "0.2"
+
+# 通訊（裝置段）：CoAP over DTLS 1.3 ＋ CBOR
+minicbor = { version = "2.3.1", features = ["derive", "alloc"] }
+# CoAP 訊息編解碼（只用 Packet 的 to_bytes／from_bytes，不用它的明文 UDP 傳輸）
+coap-lite = { version = "0.13.3", default-features = false }
+# Message ID 與 token 的亂數（純 Rust 呼叫作業系統亂數來源）
+getrandom = "0.4.4"
+# DTLS 1.3：純 Rust 加密後端（rust-crypto），不用預設的 aws-lc-rs（要 C 編譯器／NASM，不利交叉編譯到 Pi）
+dimpl = { version = "0.9.0", default-features = false, features = ["rust-crypto"] }
+# 自簽憑證與指紋（純 Rust；dimpl 內建的 rcgen 產生器綁 aws-lc-rs，所以自己用 RustCrypto 系列產生）
+p256 = { version = "0.14.0", features = ["ecdsa", "pkcs8", "getrandom"] }
+x509-cert = { version = "0.3.1", features = ["builder"] }
+sha2 = "0.11.3"
+base64 = "0.23.1"
+thiserror = "2.0.21"
 
 # 運算層
 tokio = { version = "1.54", features = ["rt-multi-thread", "macros", "sync", "time", "signal", "net"] }

@@ -2,15 +2,19 @@
 
 use std::ops::{Index, IndexMut};
 
+use minicbor::{Decode, Encode};
 use serde::{Deserialize, Serialize};
 
 /// 路口的兩個車流方向。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Encode, Decode)]
 #[serde(rename_all = "snake_case")]
+#[cbor(index_only)]
 pub enum Direction {
     /// 南北向
+    #[n(0)]
     NorthSouth,
     /// 東西向
+    #[n(1)]
     EastWest,
 }
 
@@ -34,9 +38,12 @@ impl Direction {
 }
 
 /// 每個方向各一份的資料。
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, Encode, Decode)]
+#[cbor(map)]
 pub struct PerDir<T> {
+    #[n(0)]
     pub ns: T,
+    #[n(1)]
     pub ew: T,
 }
 
@@ -74,25 +81,60 @@ impl<T> IndexMut<Direction> for PerDir<T> {
 }
 
 /// 單一方向看到的燈色。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Encode, Decode)]
 #[serde(rename_all = "snake_case")]
+#[cbor(index_only)]
 pub enum Lamp {
+    #[n(0)]
     Red,
+    #[n(1)]
     Yellow,
+    #[n(2)]
     Green,
 }
 
 /// 號誌狀態機的狀態（規格 6.1）。`remaining` 是這個狀態還剩幾秒。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Encode, Decode)]
 #[serde(tag = "phase", rename_all = "snake_case")]
+#[cbor(map)]
 pub enum SignalState {
-    NorthSouthGreen { remaining: u8 },
-    NorthSouthYellow { remaining: u8 },
-    EastWestGreen { remaining: u8 },
-    EastWestYellow { remaining: u8 },
-    PedestrianPhase { remaining: u8 },
-    AmbulancePriority { direction: Direction, remaining: u8 },
-    AllRed { remaining: u8 },
+    #[n(0)]
+    NorthSouthGreen {
+        #[n(0)]
+        remaining: u8,
+    },
+    #[n(1)]
+    NorthSouthYellow {
+        #[n(0)]
+        remaining: u8,
+    },
+    #[n(2)]
+    EastWestGreen {
+        #[n(0)]
+        remaining: u8,
+    },
+    #[n(3)]
+    EastWestYellow {
+        #[n(0)]
+        remaining: u8,
+    },
+    #[n(4)]
+    PedestrianPhase {
+        #[n(0)]
+        remaining: u8,
+    },
+    #[n(5)]
+    AmbulancePriority {
+        #[n(0)]
+        direction: Direction,
+        #[n(1)]
+        remaining: u8,
+    },
+    #[n(6)]
+    AllRed {
+        #[n(0)]
+        remaining: u8,
+    },
 }
 
 impl SignalState {
@@ -164,12 +206,15 @@ impl SignalState {
 }
 
 /// 配時模式。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Encode, Decode)]
 #[serde(rename_all = "snake_case")]
+#[cbor(index_only)]
 pub enum Mode {
     /// 固定配時（對照組）：兩向各固定秒數，不做救護車優先。
+    #[n(0)]
     Fixed,
     /// 智慧配時：依排隊長度動態調整，含救護車優先。
+    #[n(1)]
     Smart,
 }
 
@@ -183,14 +228,18 @@ impl Mode {
 }
 
 /// 車流情境（規格第 5 節）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Encode, Decode)]
 #[serde(rename_all = "snake_case")]
+#[cbor(index_only)]
 pub enum Scenario {
     /// 尖峰不對稱：南北 λ=0.30、東西 λ=0.10 輛/秒
+    #[n(0)]
     PeakAsymmetric,
     /// 離峰均衡：兩向 λ=0.12 輛/秒
+    #[n(1)]
     OffPeakBalanced,
     /// 突發壅塞：南北 λ 升到 0.8 持續一段時間後自動回到尖峰值。暫態情境，不做穩態實驗。
+    #[n(2)]
     Surge,
 }
 
