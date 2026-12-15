@@ -1,0 +1,714 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<meta name="color-scheme" content="dark" />
+<meta name="theme-color" content="#0a0e13" />
+<title>SignalForge 技術文件｜邊緣運算智慧號誌系統</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect x='10' y='2' width='12' height='28' rx='4' fill='%230e1318' stroke='%23364250' stroke-width='1.5'/%3E%3Ccircle cx='16' cy='9' r='3' fill='%23ff4d4f'/%3E%3Ccircle cx='16' cy='16' r='3' fill='%23554a1a'/%3E%3Ccircle cx='16' cy='23' r='3' fill='%2334d399'/%3E%3C/svg%3E" />
+<style>
+:root{
+  --bg:#07090c; --panel:#0e131a; --panel2:#121921; --line:rgba(255,255,255,.08);
+  --text:#d5dde8; --dim:#8190a3; --head:#f1f5f9;
+  --ns:#38bdf8; --ew:#fb923c; --ok:#2fd68b; --warn:#ffc93d; --bad:#ff4d4f;
+  --mono: ui-monospace,"Cascadia Mono","SFMono-Regular",Consolas,monospace;
+  --sans: "Segoe UI","PingFang TC","Microsoft JhengHei","Noto Sans TC",system-ui,sans-serif;
+}
+*{box-sizing:border-box}
+html{color-scheme:dark;-webkit-text-size-adjust:100%;scroll-behavior:smooth;scroll-padding-top:76px}
+body{margin:0;background:var(--bg);color:var(--text);font-family:var(--sans);font-size:15.5px;line-height:1.75;-webkit-font-smoothing:antialiased}
+a{color:var(--ns);text-decoration:none}
+a:hover{text-decoration:underline}
+a:focus-visible,summary:focus-visible{outline:2px solid var(--ns);outline-offset:2px;border-radius:4px}
+::selection{background:rgba(56,189,248,.3)}
+.topbar{position:sticky;top:0;z-index:20;display:flex;align-items:center;gap:14px;padding:10px 16px;background:rgba(7,9,12,.92);backdrop-filter:blur(8px);border-bottom:1px solid var(--line)}
+.topbar .back{display:inline-flex;align-items:center;min-height:40px;padding:0 14px;border:1px solid var(--line);border-radius:10px;background:var(--panel2);color:var(--head);font-size:14px;white-space:nowrap}
+.topbar .back:hover{background:#1a232d;text-decoration:none}
+.topbar .name{font-weight:600;color:var(--head);letter-spacing:.04em;font-size:14px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.layout{max-width:1280px;margin:0 auto;padding:20px 16px 80px;display:grid;grid-template-columns:minmax(0,1fr);gap:20px}
+.toc{border:1px solid var(--line);border-radius:12px;background:var(--panel);padding:4px 14px}
+.toc summary{cursor:pointer;min-height:44px;display:flex;align-items:center;font-size:13px;letter-spacing:.12em;color:var(--dim);font-weight:600;list-style:none}
+.toc summary::-webkit-details-marker{display:none}
+.toc summary::before{content:"目錄";}
+.toc ol{list-style:none;margin:0;padding:0 0 10px;display:grid;gap:2px}
+.toc a{display:block;padding:6px 8px;border-radius:8px;color:var(--text);font-size:14px;line-height:1.5}
+.toc a:hover{background:var(--panel2);text-decoration:none}
+.toc a.on{background:rgba(56,189,248,.12);color:var(--head)}
+.toc .n{display:inline-block;min-width:1.9em;color:var(--dim);font-family:var(--mono);font-size:12px}
+main{min-width:0}
+header.hero{padding:10px 0 6px}
+.eyebrow{font-size:12px;letter-spacing:.18em;color:var(--ns);font-weight:600}
+h1{margin:6px 0 10px;font-size:clamp(26px,5vw,38px);line-height:1.25;color:var(--head)}
+.lead{color:var(--dim);max-width:62em;margin:0 0 14px}
+.badges{display:flex;flex-wrap:wrap;gap:8px;margin:14px 0 0}
+.badge{font-size:12.5px;padding:3px 10px;border-radius:999px;border:1px solid var(--line);background:var(--panel);color:var(--text)}
+section{margin-top:44px;padding-top:6px}
+h2{margin:0 0 14px;font-size:clamp(21px,3.4vw,27px);line-height:1.3;color:var(--head);padding-bottom:10px;border-bottom:1px solid var(--line)}
+h2 .num{font-family:var(--mono);color:var(--ns);font-size:.7em;margin-right:.55em;vertical-align:.08em}
+h3{margin:26px 0 8px;font-size:18px;color:var(--head)}
+h4{margin:18px 0 6px;font-size:15.5px;color:var(--ns)}
+p{margin:0 0 12px}
+ul,ol.l{margin:0 0 14px;padding-left:1.4em}
+li{margin:3px 0}
+strong{color:var(--head)}
+code{font-family:var(--mono);font-size:.88em;padding:1px 6px;border-radius:6px;background:var(--panel2);border:1px solid var(--line);color:#e2e8f0;overflow-wrap:anywhere}
+pre{margin:0 0 16px;padding:14px 16px;overflow-x:auto;background:#0a0e13;border:1px solid var(--line);border-radius:10px;font-family:var(--mono);font-size:13px;line-height:1.65;color:#dbe4ef;tab-size:2;-webkit-overflow-scrolling:touch}
+pre code{padding:0;border:0;background:none;font-size:inherit;overflow-wrap:normal}
+.tw{overflow-x:auto;margin:0 0 18px;border:1px solid var(--line);border-radius:10px;background:var(--panel);-webkit-overflow-scrolling:touch}
+table{border-collapse:collapse;width:100%;min-width:560px;font-size:14px;line-height:1.55}
+th,td{padding:9px 12px;text-align:left;vertical-align:top;border-bottom:1px solid var(--line)}
+th{background:var(--panel2);color:var(--head);font-weight:600;font-size:13px;letter-spacing:.03em;white-space:nowrap}
+tr:last-child td{border-bottom:0}
+td.mono,.mono{font-family:var(--mono);font-size:13px}
+.note,.warn,.good{margin:0 0 16px;padding:11px 14px;border-radius:10px;border:1px solid var(--line);border-left-width:4px;background:var(--panel)}
+.note{border-left-color:var(--ns)}
+.warn{border-left-color:var(--warn)}
+.good{border-left-color:var(--ok)}
+.note p:last-child,.warn p:last-child,.good p:last-child{margin:0}
+.tag{display:inline-block;font-size:12px;padding:0 8px;border-radius:6px;font-family:var(--mono);vertical-align:.05em}
+.tag.ok{background:rgba(47,214,139,.14);color:var(--ok)}
+.tag.todo{background:rgba(255,201,61,.14);color:var(--warn)}
+.tag.no{background:rgba(255,77,79,.14);color:var(--bad)}
+/* 架構圖：用 HTML/CSS 堆疊，任何寬度都自動換行，不靠縮小文字 */
+.arch{display:grid;gap:0;margin:0 0 18px}
+.node{border:1px solid var(--line);border-radius:12px;background:var(--panel);padding:12px 14px}
+.node .t{font-size:12px;letter-spacing:.14em;font-weight:600;margin-bottom:2px}
+.node .h{color:var(--head);font-weight:600}
+.node .d{color:var(--dim);font-size:13.5px;line-height:1.6;margin-top:2px}
+.node.l1{border-color:rgba(47,214,139,.4)} .node.l1 .t{color:var(--ok)}
+.node.l2{border-color:rgba(56,189,248,.4)} .node.l2 .t{color:var(--ns)}
+.node.l3{border-color:rgba(251,146,60,.4)} .node.l3 .t{color:var(--ew)}
+.node.edge{border-style:dashed}
+.link{display:flex;align-items:center;gap:10px;padding:2px 0 2px 22px;min-height:46px;position:relative}
+.link::before{content:"";position:absolute;left:30px;top:0;bottom:0;border-left:2px dashed #364250}
+.link::after{content:"";position:absolute;left:25px;bottom:3px;border:6px solid transparent;border-top:8px solid #364250;border-bottom:0}
+.link span{margin-left:28px;font-size:13px;color:var(--dim);font-family:var(--mono);line-height:1.5;padding:4px 0}
+.link b{color:var(--ns);font-weight:600}
+.cols{display:grid;gap:14px;grid-template-columns:minmax(0,1fr)}
+.card{border:1px solid var(--line);border-radius:12px;background:var(--panel);padding:12px 14px}
+.card h4{margin-top:0}
+.kv{display:grid;grid-template-columns:minmax(0,1fr);gap:0}
+footer{margin-top:60px;padding-top:16px;border-top:1px solid var(--line);color:var(--dim);font-size:13px}
+@media (min-width:640px){.cols{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media (min-width:980px){
+  .layout{grid-template-columns:250px minmax(0,1fr);gap:36px;padding-top:28px}
+  .toc{position:sticky;top:72px;align-self:start;max-height:calc(100dvh - 92px);overflow-y:auto}
+  .toc summary{pointer-events:none}
+  body{font-size:16px}
+}
+@media (prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
+@media print{.topbar,.toc{display:none}body{background:#fff;color:#000}}
+</style>
+</head>
+<body>
+<div class="topbar">
+  <a class="back" href="/">← 回儀表板</a>
+  <span class="name">SignalForge 技術文件</span>
+</div>
+
+<div class="layout">
+<nav aria-label="目錄">
+  <details class="toc" id="toc" open>
+    <summary></summary>
+    <ol>
+      <li><a href="#overview"><span class="n">01</span>專案概述與系統架構</a></li>
+      <li><a href="#rust"><span class="n">02</span>Rust 技術棧</a></li>
+      <li><a href="#link"><span class="n">03</span>裝置段通訊：CoAP／DTLS 1.3／CBOR</a></li>
+      <li><a href="#web"><span class="n">04</span>即時推播與網頁</a></li>
+      <li><a href="#cloudflare"><span class="n">05</span>Cloudflare Tunnel</a></li>
+      <li><a href="#deploy"><span class="n">06</span>部署與維運</a></li>
+      <li><a href="#pi"><span class="n">07</span>Raspberry Pi 硬體與維護紀錄</a></li>
+      <li><a href="#experiment"><span class="n">08</span>對照實驗與資料分析</a></li>
+      <li><a href="#security"><span class="n">09</span>安全與隱私</a></li>
+      <li><a href="#timeline"><span class="n">10</span>版本與開發時程</a></li>
+    </ol>
+  </details>
+</nav>
+
+<main>
+<header class="hero">
+  <div class="eyebrow">TECHNICAL DOCUMENTATION</div>
+  <h1>SignalForge 訊號鍛造場：技術文件</h1>
+  <p class="lead">邊緣運算智慧號誌系統。感知層、運算層、前端全部用 Rust 寫；裝置段走 CoAP over DTLS 1.3 ＋ CBOR，網頁段走 HTTP ＋ SSE，對外經 Cloudflare Tunnel。本頁記錄用了什麼、為什麼這樣選、實際量到什麼。文中的數字都是實測或來自專案紀錄；沒量過的會明講。</p>
+  <div class="badges">
+    <span class="badge">高科大智慧商務系「智聯網系統設計與應用實務」期末專題</span>
+    <span class="badge">全棧 Rust</span>
+    <span class="badge">DTLS 1.3，無降級路徑</span>
+    <span class="badge">無 WebSocket、無 MQTT</span>
+    <span class="badge">文件更新：2026-12-15</span>
+  </div>
+</header>
+
+<!-- ============ 01 ============ -->
+<section id="overview">
+<h2><span class="num">01</span>專案概述與系統架構</h2>
+
+<p>這是一個十字路口的號誌控制系統。Raspberry Pi 模擬路口車流並上報排隊狀況，桌機依排隊長度動態決定綠燈秒數，同時處理救護車優先與行人時相，結果即時推到網頁儀表板。任何人用手機開網址就能看到路口動畫，也能按按鈕叫救護車、切情境。同一套模擬核心另外拿來跑「固定配時 vs 智慧配時」的對照實驗：同一顆亂數種子、結果可重現。</p>
+
+<h3>資料流</h3>
+<div class="arch" role="img" aria-label="系統架構圖：Raspberry Pi 經 CoAP over DTLS 1.3 連到桌機 controller，再經 SSE 與 HTTP 到儀表板，外網經 Cloudflare Tunnel">
+  <div class="node l1">
+    <div class="t">感知層</div>
+    <div class="h">Raspberry Pi 3 Model B（與 FR24 雷達共存）</div>
+    <div class="d">Rust 車流模擬器 <code>signalforge-simulator</code>：各來向排隊、行人按鈕、救護車事件、健康回報。aarch64 musl 靜態執行檔，連線中實體記憶體約 2.2 MB。</div>
+  </div>
+  <div class="link"><span><b>網路層 ①</b> CoAP（UDP 5684）／ DTLS 1.3 ／ CBOR<br>上行：排隊、事件、健康　下行：燈號、情境、指令</span></div>
+  <div class="node l2">
+    <div class="t">運算層（桌機）</div>
+    <div class="h">Rust controller：Axum ＋ Tokio</div>
+    <div class="d">CoAP 接收器 → 號誌狀態機（enum ＋ match）→ 動態配時、救護車優先、行人時相 → 實驗批次引擎、SQLite（WAL）＋ DuckDB → HTTP API ＋ SSE ＋ 儀表板靜態檔。HTTP 只綁本機回送位址。</div>
+  </div>
+  <div class="link"><span><b>網路層 ③</b> Cloudflare Tunnel：cloudflared 主動對外建立 QUIC 連線<br>桌機不開任何對外埠</span></div>
+  <div class="node edge">
+    <div class="t" style="color:var(--dim)">Cloudflare 邊緣</div>
+    <div class="h">traffic.kbs0830.com</div>
+    <div class="d">對瀏覽器提供 HTTP/3；轉送到桌機本機的 controller。</div>
+  </div>
+  <div class="link"><span><b>網路層 ②</b> HTTP/3 ＋ REST（控制）＋ SSE（即時推播）</span></div>
+  <div class="node l3">
+    <div class="t">應用層（展示）</div>
+    <div class="h">瀏覽器：Leptos WASM 儀表板</div>
+    <div class="d">Canvas 2D 路口動畫、倒數、排隊、折線圖、控制按鈕、對照實驗圖表。</div>
+  </div>
+</div>
+
+<h3>對應課程的物聯網三層</h3>
+<p>課程要求說明「感知層、網路層、應用層」，並以<strong>網路層技術為主軸</strong>。對應如下：</p>
+<div class="tw"><table>
+<thead><tr><th>課程的說法</th><th>本系統</th></tr></thead>
+<tbody>
+<tr><td>感知層</td><td>Raspberry Pi 車流模擬器（排隊、行人按鈕、救護車事件）</td></tr>
+<tr><td><strong>網路層（主軸）</strong></td><td>① CoAP over DTLS 1.3（UDP，Pi ↔ 桌機）　② HTTP REST ＋ SSE（桌機 ↔ 瀏覽器）　③ Cloudflare Tunnel 的 QUIC 與邊緣 HTTP/3</td></tr>
+<tr><td>應用層</td><td>號誌狀態機與配時演算法、對照實驗分析、網頁儀表板</td></tr>
+</tbody></table></div>
+
+<h3>為什麼這樣分工</h3>
+<ul>
+<li><strong>Pi 只做感知</strong>：Pi 3B 可用記憶體約 740 MB，還要跟 FR24 雷達共用，所以只放輕量的模擬器；配時與實驗放桌機。</li>
+<li><strong>桌機算、Cloudflare 只當入口</strong>：Cloudflare 不跑任何邏輯，只負責把外網請求送到本機。</li>
+<li><strong>單一事實來源</strong>：即時模式與批次實驗用同一份狀態機與模擬核心，展示看到的決策就是實驗量到的決策。</li>
+</ul>
+</section>
+
+<!-- ============ 02 ============ -->
+<section id="rust">
+<h2><span class="num">02</span>Rust 技術棧</h2>
+
+<h3>為什麼全棧 Rust</h3>
+<ul>
+<li><strong>型別共用一份</strong>：Pi、桌機、瀏覽器（WASM）三邊共用 <code>shared</code> crate 的資料型別與模擬核心，API 欄位改了，三邊一起編譯失敗，不會有「前端與後端不同步」。</li>
+<li><strong>窮舉檢查</strong>：號誌狀態是 <code>enum</code>，用 <code>match</code> 處理；漏掉一種狀態就編不過。</li>
+<li><strong>不用鎖的並行</strong>：狀態機由單一 Tokio task 擁有，外部指令走 channel。</li>
+<li><strong>禁用 unsafe</strong>：workspace 設 <code>unsafe_code = "forbid"</code>，自己寫的程式一行 unsafe 都沒有。</li>
+<li><strong>一個工具鏈從 Pi 到瀏覽器</strong>：同一份程式碼編成 aarch64 Linux 執行檔、Windows 執行檔、WASM。</li>
+</ul>
+
+<h3>Workspace 與各 crate 職責</h3>
+<div class="tw"><table>
+<thead><tr><th>crate</th><th>執行在哪</th><th>職責</th></tr></thead>
+<tbody>
+<tr><td class="mono">shared</td><td>Pi、桌機、WASM</td><td>模擬核心（Poisson 到達、逐台 FIFO、ChaCha8 固定種子）、車道與轉向模型、感知節點邏輯、Pi ↔ controller 訊息（CBOR）、API 資料格式</td></tr>
+<tr><td class="mono">link</td><td>Pi、桌機</td><td>裝置段傳輸：DTLS 1.3 ＋ CoAP；<code>sf-keygen</code> 產生金鑰與管理 token</td></tr>
+<tr><td class="mono">simulator</td><td>Pi</td><td>獨立執行檔 <code>signalforge-simulator</code>，感知層模擬器</td></tr>
+<tr><td class="mono">controller</td><td>桌機</td><td>CoAP 接收器、狀態機（<code>machine.rs</code>）與引擎（<code>engine.rs</code>）、HTTP API ＋ SSE、實驗引擎（批次、SQLite、DuckDB、匯出、管理 token 驗證）</td></tr>
+<tr><td class="mono">dashboard</td><td>瀏覽器</td><td>Leptos CSR 儀表板，只編成 WASM，不在 <code>default-members</code>，用 Trunk 建置</td></tr>
+</tbody></table></div>
+
+<h3>版本</h3>
+<p>全部用最新<strong>穩定版</strong>，不用預覽版（例如 Leptos 0.9.0-rc 沒採用）。版本以 <code>Cargo.lock</code> 為準；<code>Cargo.lock</code> 入版控。下表是 2026-12-15 查證並實際使用的版本。</p>
+<div class="tw"><table>
+<thead><tr><th>層</th><th>技術</th><th>版本</th><th>用途與特色</th></tr></thead>
+<tbody>
+<tr><td>語言</td><td>Rust stable，Edition 2024</td><td class="mono">1.100.1</td><td>專案最低要求 <code>rust-version = "1.100"</code>；resolver 3</td></tr>
+<tr><td>執行環境</td><td>Tokio</td><td class="mono">1.54.2</td><td>感知層與運算層的非同步執行環境</td></tr>
+<tr><td>運算層</td><td>Axum</td><td class="mono">0.8.9</td><td>HTTP API、SSE（內建 keep-alive）、靜態檔；0.8 起路徑參數寫成 <code>/{id}</code></td></tr>
+<tr><td></td><td>tower-http</td><td class="mono">0.7.1</td><td>靜態檔、br／gzip／zstd 壓縮、標頭設定</td></tr>
+<tr><td></td><td>governor</td><td class="mono">0.10.4</td><td>每 IP 限流，做在 controller 本身，不依賴 Cloudflare 方案</td></tr>
+<tr><td>裝置段</td><td>dimpl</td><td class="mono">0.9.0</td><td>DTLS 1.3；純 Rust、Sans-IO；用 <code>rust-crypto</code> feature，交叉編譯到 Pi 不需 C 工具鏈</td></tr>
+<tr><td></td><td>coap-lite</td><td class="mono">0.13.3</td><td>只用 CoAP 訊息編解碼；傳輸、重傳、重複偵測自己接在 DTLS 上</td></tr>
+<tr><td></td><td>minicbor</td><td class="mono">2.3.1</td><td>CBOR payload，整數鍵編碼</td></tr>
+<tr><td></td><td>p256、x509-cert、sha2、base64</td><td class="mono">0.14.0、0.3.1、0.11.3、0.23.1</td><td>自簽 ECDSA P-256 憑證、SHA-256 指紋（純 RustCrypto 系列）</td></tr>
+<tr><td>資料</td><td>sqlx（SQLite，WAL）</td><td class="mono">0.9.1</td><td>即時實驗紀錄；只用執行期 <code>sqlx::query</code>；schema 在 <code>migrations/</code></td></tr>
+<tr><td></td><td>duckdb（crate）</td><td class="mono">1.20001.0</td><td>實際 DuckDB v2.0.1；<code>bundled</code> ＋ <code>parquet</code> 靜態連結，不在執行期下載 extension</td></tr>
+<tr><td>前端</td><td>Leptos（CSR）</td><td class="mono">0.8.23</td><td>Rust 編成 WASM；細粒度響應式，沒有虛擬 DOM</td></tr>
+<tr><td></td><td>Trunk</td><td class="mono">0.22.2</td><td>WASM 打包，自動處理 wasm-bindgen、wasm-opt、Tailwind</td></tr>
+<tr><td></td><td>Tailwind CSS</td><td class="mono">4.3.5</td><td>v4，設定寫在 CSS 裡</td></tr>
+<tr><td></td><td>wasm-bindgen／web-sys</td><td class="mono">0.2.130／0.3.107</td><td>直接呼叫 Canvas 2D、<code>requestAnimationFrame</code>、EventSource，不用 JS 圖表庫</td></tr>
+<tr><td>亂數</td><td>rand_chacha／rand_core／libm</td><td class="mono">0.10.0／0.10.1／0.2.16</td><td>ChaCha8 位元流；Poisson 取樣（Knuth 法）自己實作；<strong>不用</strong> <code>rand</code>／<code>rand_distr</code></td></tr>
+<tr><td>對外</td><td>cloudflared</td><td class="mono">查詢值 2026.12.0</td><td>桌機已安裝；實際安裝的版本沒有逐項核對</td></tr>
+</tbody></table></div>
+<p>OpenTelemetry 系列（0.33.1）尚未加入依賴，屬階段 4，不在上表。</p>
+
+<h3>為什麼純 Rust 的亂數</h3>
+<p>固定種子要在 Pi 與桌機產生<strong>逐位元相同</strong>的結果，所以不用各平台 C 函式庫的浮點捨入：位元流用 ChaCha8，Poisson 取樣自己實作，指數函式用純 Rust 的 <code>libm</code>。到達與隨機事件用不同亂數串流，所以「號誌怎麼切」不會改變「車怎麼來」，這是對照實驗成立的前提（有測試）。</p>
+
+<h3>WASM 儀表板</h3>
+<ul>
+<li><strong>Trunk 建置</strong>：<code>trunk build --release</code>，產物由 controller 同源提供，沒有 CORS 問題。</li>
+<li><strong>Canvas 2D ＋ <code>requestAnimationFrame</code></strong>：路口動畫與圖表都是自己畫的；tick 之間做位置內插，所以每秒更新一次的資料仍然畫面流暢。</li>
+<li><strong>體積</strong>：<code>wasm-release</code> profile（<code>opt-level = "z"</code>、<code>panic = "abort"</code>、fat LTO）再跑 wasm-opt。階段 1 的量測：2,410,937 → 475,666 bytes，br 傳輸 193,708 bytes；階段 3 加入實驗圖表後約 574 KB。</li>
+<li><strong>不載入外部資源</strong>：字型用系統字型堆疊，圖示內嵌，離線也能開。</li>
+</ul>
+
+<h3>交叉編譯到 Pi</h3>
+<pre><code># .cargo/config.toml
+[target.aarch64-unknown-linux-musl]
+linker = "rust-lld"
+
+# 在 Windows 桌機直接產出 aarch64 靜態連結 ELF（約 2.6 MB）
+cargo build --release -p signalforge-simulator --target aarch64-unknown-linux-musl</code></pre>
+<p>所有依賴都是純 Rust，所以只要 <code>aarch64-unknown-linux-musl</code> target ＋ Rust 內建的 <code>rust-lld</code>，<strong>不需要 aarch64 的 C 工具鏈</strong>；靜態連結也讓執行檔不受 Pi 上 glibc 版本（2.36）影響。</p>
+
+<h3>程式品質與測試</h3>
+<pre><code>cargo fmt --all
+cargo clippy -p signalforge-shared -p signalforge-controller -p signalforge-link -p signalforge-simulator --all-targets -- -D warnings
+cargo test   -p signalforge-shared -p signalforge-controller -p signalforge-link -p signalforge-simulator</code></pre>
+<p>clippy 以 <code>-D warnings</code> 執行，警告視同錯誤。專案紀錄的最新測試數（2026-12-15，車道模型完成後）：shared 49、controller 114、link 81（單元 46、sf-keygen 6、CoAP 整合 17、DTLS 整合 12）、simulator 8、dashboard 41，<strong>共 293 個全過</strong>，clippy 無警告。這個數字取自專案進度紀錄，不是撰寫本頁時重跑的。</p>
+<p>幾個有代表性的測試：隨機亂按 20 萬秒不出現衝突綠燈（安全不變量）、同種子逐位元相同、DTLS 封包擷取斷言只有 DTLS 1.3、偽造來源灌握手時合法握手仍成功。</p>
+</section>
+
+<!-- ============ 03 ============ -->
+<section id="link">
+<h2><span class="num">03</span>裝置段通訊：CoAP／DTLS 1.3／CBOR</h2>
+
+<h3>為什麼是 CoAP，不是 WebSocket 或 MQTT</h3>
+<ul>
+<li><strong>專題規定禁用 WebSocket 與 MQTT</strong>。設計上也站得住腳：網頁端只需要伺服器單向推播，SSE 就夠；裝置端要的是輕量、UDP、請求回應模型，CoAP 是 IoT 裝置段的標準協定（RFC 7252），也更貼近課程「網路層為主軸」。</li>
+<li>CoAP 的請求／回應與 HTTP 對應，Pi 每秒上報排隊、controller 在<strong>同一筆回應</strong>裡帶回目前燈號與指令（piggyback），不需要另外開一條下行通道。</li>
+</ul>
+
+<h3>CoAP（RFC 7252）怎麼用</h3>
+<div class="tw"><table>
+<thead><tr><th>項目</th><th>做法</th></tr></thead>
+<tbody>
+<tr><td>訊息類型</td><td>Confirmable（CON）請求 ＋ piggyback 回應；Content-Format 為 <code>application/cbor</code></td></tr>
+<tr><td>資源</td><td><code>/sensors/queue</code>（每秒）、<code>/sensors/event</code>（即時：救護車、行人）、<code>/sensors/health</code>（每 10 秒）</td></tr>
+<tr><td>函式庫分工</td><td><code>coap-lite</code> 只做編解碼；傳輸與重傳自己接在 DTLS 上</td></tr>
+<tr><td>範圍</td><td>不做 separate response、Observe、block-wise；單一訊息上限 1100 位元組（實際訊息遠小於此）</td></tr>
+<tr><td>重傳</td><td>事件與健康回報用 RFC 7252 退避重傳：2 秒起、每次加倍、最多重傳 4 次。每秒的排隊上報用 CON 但<strong>不重傳</strong>（900 ms 內沒回應就放棄，下一秒有更新的一筆）。同時在途的 CON 因此超過 RFC 預設的 NSTART=1，這是刻意的。</td></tr>
+<tr><td>重複偵測</td><td>server 以（對端位址、Message ID）偵測；重傳的請求不重複處理、原樣重送上次回應。事件（救護車、行人）不能因重傳而處理兩次。</td></tr>
+<tr><td>順序</td><td>上報帶 <code>seq</code> 與時間戳，controller 丟棄遲到的封包</td></tr>
+<tr><td>下行指令</td><td>回應帶目前燈號、期望情境與指令；指令用遞增編號加雙方 boot id，任一邊重啟後不會漏套用或重複套用（有測試）</td></tr>
+</tbody></table></div>
+
+<h3>DTLS 1.3：選型與設定</h3>
+<p>規格要求「選 crate 前先確認它真的支援 DTLS 1.3，不是只支援 1.2」。讀過 <code>dimpl</code> 0.9.0 的文件並實際握手驗證後採用。</p>
+<ul>
+<li><strong>只用 <code>Dtls::new_13</code></strong>，不用能自動協商的 <code>new_auto</code>；關掉全部 DTLS 1.2 cipher suite；握手完成後再檢查一次協商版本。DTLS 1.2 的 client 連不上。</li>
+<li><strong>憑證，不是 PSK</strong>：dimpl 的 PSK 只支援 DTLS 1.2，所以 1.3 走憑證。<strong>ECDSA P-256 自簽憑證，雙向驗證，雙向 SHA-256 指紋釘選</strong>：dimpl 不做 PKI 驗證，握手時把對端憑證交給應用程式，由應用程式自己比對指紋；client 或 server 任一邊釘錯，握手失敗、上層收不到任何資料。</li>
+<li><strong>加密套件</strong>：<code>TLS_AES_128_GCM_SHA256</code>、<code>TLS_AES_256_GCM_SHA384</code>、<code>TLS_CHACHA20_POLY1305_SHA256</code>，全部是 AEAD。</li>
+<li><strong>重播防護</strong>：dimpl 內建且永遠開啟；測試把每個 datagram 重送兩次，只交付一次。</li>
+<li><strong>不支援 session resumption</strong>：斷線後完整重新握手，本專案可接受。</li>
+<li><strong>金鑰不進 repo</strong>：<code>sf-keygen</code> 把兩端的 env 檔寫到 <code>secrets/</code>（已 gitignore），內容透過環境變數 <code>SF_DTLS_CERT_B64</code>、<code>SF_DTLS_KEY_B64</code>、<code>SF_DTLS_PEER_SHA256</code> 注入；已存在的金鑰拒絕覆寫，除非明確加 <code>--force</code>。</li>
+<li><strong>缺金鑰就直接結束</strong>：controller 與 simulator 都不留明文或降級後備路徑。</li>
+</ul>
+
+<h3>cookie、HelloRetryRequest 與握手名額上限</h3>
+<p>DTLS 跑在 UDP 上，來源位址可以偽造，所以 server 端第一個要防的是「用偽造來源灌握手、占滿名額」。流程是：ClientHello → server 回 HelloRetryRequest 帶 cookie → client 帶 cookie 重送 ClientHello → 才開始真的握手。能收到 cookie 的才是真的有那個來源位址。</p>
+<div class="tw"><table>
+<thead><tr><th>池子</th><th>全域上限</th><th>每個來源 IP 上限</th><th>其他</th></tr></thead>
+<tbody>
+<tr><td>尚未通過 cookie</td><td class="mono">128</td><td class="mono">8</td><td>存活 5 秒</td></tr>
+<tr><td>已通過 cookie</td><td class="mono">64</td><td class="mono">4</td><td>全域滿時優先踢占最多名額的來源</td></tr>
+</tbody></table></div>
+<ul>
+<li>池子滿了<strong>踢最舊的，而不是拒絕新來的</strong>，所以偽造來源的垃圾握手擋不住合法握手。</li>
+<li>新舊連線並存時（重新握手期間），epoch 位元為 2 的紀錄兩條會話都給；dimpl 對解不開的紀錄只靜默丟棄（讀原始碼確認）。分派規則是純函式，有測試；把 AEAD 上限調低強制 KeyUpdate 到 epoch 6，新握手並存時資料全部送達。</li>
+<li>測試：300 個偽造來源灌握手時，合法握手仍成功、既有連線不受影響。</li>
+<li><strong>殘留限制（照實寫）</strong>：能回應 cookie 且擁有很多不同 IP 的攻擊者仍可能填滿已通過 cookie 的池子；能偽造確切來源 IP 與埠的攻擊者仍能讓握手失敗。這兩種情況攻擊者<strong>不能解密或注入</strong>，只能造成握手失敗。</li>
+</ul>
+
+<h3>CBOR 對 JSON 的大小</h3>
+<p>payload 用 <code>minicbor</code>，欄位用整數鍵。同一筆排隊上報用 JSON 編碼來比，實測：</p>
+<div class="tw"><table>
+<thead><tr><th>模型</th><th>內容</th><th>CBOR</th><th>JSON</th></tr></thead>
+<tbody>
+<tr><td>早期單隊伍模型</td><td>每軸一個排隊數</td><td class="mono">Pi 實機 73–79 B（本機 61–71 B）</td><td class="mono">375–381 B（本機 360–371 B），約省 80%</td></tr>
+<tr><td>車道模型</td><td>2 車道、排隊短</td><td class="mono">115 B</td><td class="mono">576 B</td></tr>
+<tr><td>車道模型</td><td>2 車道、每道 6 台</td><td class="mono">133 B</td><td class="mono">611 B</td></tr>
+<tr><td>車道模型</td><td>飽和：2 車道、每道 200 台、4 台駛離</td><td class="mono">151 B</td><td class="mono">716 B</td></tr>
+<tr><td>車道模型</td><td>飽和：3 車道、每道 300 台、6 台駛離</td><td class="mono">191 B</td><td class="mono">849 B</td></tr>
+</tbody></table></div>
+<p>車道模型的上報帶了每條車道的排隊、前 8 台的轉向（2 位元一台打包進一個 16 位元整數）、這一秒駛離的車，所以比單隊伍模型大，但仍遠小於單一 UDP 訊息的限制（測試要求 &lt; 1000 B）。新欄位都用 <code>#[cbor(default)]</code>，沒有這些欄位的舊格式也解得開。回應只有 27–29 位元組。<strong>線上沒有 JSON 路徑</strong>：JSON 只在這個比較裡出現。</p>
+
+<h3>斷線偵測與自動重連</h3>
+<ul>
+<li>simulator 連續 <strong>5 秒</strong>沒收到回應就丟掉連線重新握手；重試間隔 1、2、4 秒，上限 5 秒。斷線期間節點照常運轉。</li>
+<li>controller 這側同樣用 5 秒判定感知離線，儀表板顯示「感知離線」；號誌不會因此停住，智慧模式改用固定秒數繼續輪轉（失效安全），恢復後回到動態配時。</li>
+<li><strong>Pi 實機實測</strong>（2026-12-15）：在 Pi 上停掉服務後 5.8 秒 controller 判定感知離線（兩台機器各自的時鐘）；重新啟動後 0.7 秒握手完成、1.8 秒恢復在線，握手次數加一。</li>
+<li>先開 simulator 再開 controller 也能連上；controller 中途重啟，simulator 自動重新握手。</li>
+<li>展示用「模擬感知層斷線」：controller 的 DTLS server 有「入口閘門」，關著時所有收到的 datagram 在進入 DTLS 之前就丟掉（握手封包與資料封包一視同仁），不是在應用層假裝沒收到；持續 10 秒，全站冷卻 60 秒。</li>
+<li><strong>尚未驗證</strong>：實際拔掉 Pi 網路線的斷線測試（目前是用停掉服務與入口閘門來模擬）。</li>
+</ul>
+
+<h3>封包擷取：線上真的只有 DTLS 1.3</h3>
+<p>Pi 上沒有 <code>tcpdump</code>，所以用 <code>deploy/pi/capture/sniff.py</code>（Python 的 AF_PACKET，不需安裝套件）在 Pi 的網卡上擷取，再用 <code>pcap_check.py</code> 在桌機分析。2026-12-15 的結果：</p>
+<div class="tw"><table>
+<thead><tr><th>項目</th><th>結果</th></tr></thead>
+<tbody>
+<tr><td>擷取範圍</td><td>29.8 秒、48 個 datagram，含一次完整的重新握手</td></tr>
+<tr><td>明文紀錄</td><td>只有 ClientHello ×2（第二個帶 cookie）、HelloRetryRequest、ServerHello</td></tr>
+<tr><td><code>supported_versions</code></td><td>提供與選定的都只有 <code>0xFEFC</code>（DTLS 1.3）</td></tr>
+<tr><td>其餘紀錄</td><td>全部是 unified header 的密文紀錄</td></tr>
+<tr><td>明文的應用資料紀錄</td><td>0 筆</td></tr>
+<tr><td>字串搜尋</td><td><code>sensors</code>、<code>queue</code>、<code>event</code>、<code>health</code> 等出現 0 次</td></tr>
+</tbody></table></div>
+<p>測試裡也有同樣的檢查：夾一個 UDP 轉送器錄下每個 datagram 後斷言，握手後的資料第一個位元組 <code>&amp; 0xE0 == 0x20</code>（unified header）。擷取檔含區網位址，不進版控。</p>
+
+<h3>實測效能</h3>
+<ul>
+<li>本機兩個行程的 CoAP 往返約 0.2–0.3 ms；Pi 到桌機（區網、Pi 走 Wi-Fi）約 7–12 ms。</li>
+<li>感知層模擬器在 Pi 上：CPU 約 0.1–0.4%、實體記憶體約 2.2–2.4 MB。</li>
+</ul>
+</section>
+
+<!-- ============ 04 ============ -->
+<section id="web">
+<h2><span class="num">04</span>即時推播與網頁</h2>
+
+<h3>SSE，不是 WebSocket</h3>
+<p>儀表板只需要「伺服器 → 瀏覽器」單向推播，用 Server-Sent Events：</p>
+<ul>
+<li>端點 <code>/api/stream</code>，具名事件 <code>state</code>、<code>event</code>、<code>health</code>；Axum 內建 SSE，每 15 秒送 keep-alive ping。</li>
+<li>回應標頭 <code>Cache-Control: no-cache, no-transform</code> 與 <code>X-Accel-Buffering: no</code>，防止中間層緩衝造成畫面延遲或凍結。</li>
+<li>瀏覽器 EventSource 自動重連。實測：停掉 controller 後頁首變「重連中」、出現斷線橫幅、畫面停在最後一筆；重新啟動後自動回到「已連線」，不用重新整理。</li>
+<li>控制動作（按救護車、切情境等）走一般 HTTP POST，不需要雙向長連線。</li>
+</ul>
+
+<h3>效能數字全部實測，不寫死</h3>
+<p>儀表板顯示的推播延遲、幀率、運算耗時都是當下量到的，不是寫在程式裡的常數。</p>
+<div class="tw"><table>
+<thead><tr><th>指標</th><th>怎麼量</th></tr></thead>
+<tbody>
+<tr><td>推播延遲</td><td>手機與桌機的時鐘不同步，直接相減會得到假數字。所以先打 <code>/api/health</code> 取伺服器時間，用往返的中點估出時鐘差：<code>offset = server_ms − (t0 + t1) / 2</code>；每筆 <code>state</code> 事件的延遲 = 本機現在 + offset − 事件的伺服器時間戳。</td></tr>
+<tr><td>幀率與每幀耗時</td><td>瀏覽器端以 <code>requestAnimationFrame</code> 實際計時</td></tr>
+<tr><td>實驗運算耗時</td><td>批次模擬、寫 SQLite、DuckDB 分析與匯出，各段實際計時後回傳並顯示</td></tr>
+<tr><td>CBOR／JSON 大小、握手次數、對端憑證</td><td>由 controller 實際收到的封包與握手狀態回報</td></tr>
+</tbody></table></div>
+<p>已量到的紀錄：桌機 Chromium（240 Hz 螢幕）連續 8 秒共 1920 幀，沒有任何一幀超過 12 ms，每幀繪製與更新 0.5–0.8 ms；同機 SSE 推播延遲 0–2 ms。經 Cloudflare Tunnel 的外部量測見<a href="#cloudflare">第 05 節</a>。<strong>尚未驗證</strong>：真實手機裝置與 <code>prefers-reduced-motion</code>。</p>
+
+<h3>限流、冷卻與實驗端點保護</h3>
+<div class="tw"><table>
+<thead><tr><th>機制</th><th>內容</th></tr></thead>
+<tbody>
+<tr><td>每 IP 限流</td><td>控制端點每個 IP 每分鐘 60 次、瞬間最多 10 次（governor）；超過回 429。匯出端點也走每 IP 限流。</td></tr>
+<tr><td>IP 怎麼認</td><td>IPv6 取 /64 前綴（使用者通常握有整段 /64，用完整位址當 key 換位址就是新額度）；IPv4-mapped IPv6 轉回 IPv4；IPv4 不變。</td></tr>
+<tr><td>全站冷卻</td><td>救護車、情境切換、重置、車流設定、配時設定各自獨立 20 秒；全站共用，不是每 IP 各算（換一支手機就能繞過的冷卻沒有用）。冷卻中回 429 ＋ <code>Retry-After</code>，按鈕顯示倒數。模擬感知層斷線另有 10 秒持續、60 秒冷卻。</td></tr>
+<tr><td>參數驗證</td><td>車流設定、配時設定不合法時回 400，訊息具體（例如「左轉＋右轉不可超過 70%」），且不吃冷卻。</td></tr>
+<tr><td>實驗端點</td><td><code>POST /api/experiments/run</code> 必須帶管理 token，詳見<a href="#security">第 09 節</a>。</td></tr>
+<tr><td>重置</td><td>維持公開，靠限流與冷卻防濫用。</td></tr>
+</tbody></table></div>
+<p>外網實測：同時送 20 個控制請求，10 個回 200、10 個回 429；連按兩次重置，第一次成功、第二次 429 冷卻 20 秒。</p>
+</section>
+
+<!-- ============ 05 ============ -->
+<section id="cloudflare">
+<h2><span class="num">05</span>Cloudflare Tunnel</h2>
+
+<h3>為什麼用 Tunnel</h3>
+<ul>
+<li><strong>桌機不開任何對外埠</strong>：cloudflared 從桌機主動對 Cloudflare 建立連線（QUIC），外網請求沿著這條連線進來。家用網路不必設定埠轉送，也不暴露家裡的公網位址。</li>
+<li>controller 的 HTTP 只綁本機，對外一律經 Tunnel；UDP 5684 的 CoAP 只開給區網。</li>
+<li>邊緣自動提供 HTTP/3，不必自己處理憑證與 QUIC。</li>
+</ul>
+
+<h3>獨立的 token 模式 tunnel，不碰正式站</h3>
+<p>同一台桌機上另有 kbs0830.com 正式站，已經有一個 cloudflared Windows 服務。本專案<strong>另開一個獨立的 tunnel</strong>，兩者互不影響：</p>
+<ul>
+<li><strong>token 模式</strong>：連接器用環境變數 <code>TUNNEL_TOKEN</code> 啟動，token 放在 <code>secrets/tunnel.env</code>（不進版控）。</li>
+<li><strong>獨立設定檔</strong> <code>deploy/tunnel/cloudflared.yml</code>：啟動時明確指定 <code>--config</code>，所以 cloudflared <strong>不會去讀</strong> <code>~/.cloudflared/config.yml</code>（那是正式站的設定）。檔內只有 <code>no-autoupdate: true</code>，不含機密。</li>
+<li><strong>不裝成 Windows 服務</strong>：用排程工作啟動，不會與既有的 Cloudflared 服務衝突。</li>
+<li>清理遺留行程時只認「命令列含本專案設定檔」的 cloudflared，不會誤殺正式站那個。</li>
+<li>上線全程驗證：Cloudflared 服務照常執行，kbs0830.com 仍回 200。</li>
+</ul>
+
+<h3>公開網址與轉送目標</h3>
+<p><code>traffic.kbs0830.com → http://127.0.0.1:8787</code></p>
+<p>目標寫 <code>127.0.0.1</code> 而不是 <code>localhost</code>：<code>localhost</code> 可能先解析成 IPv6 的 <code>::1</code>，而 controller 只綁 IPv4，會連不上。直接寫 IPv4 回送位址最確定。</p>
+
+<h3>後台設定流程（新版介面）</h3>
+<ol class="l">
+<li>Cloudflare 後台：Networking → Tunnels → Create。</li>
+<li>建立後取得連接器的啟動 token（token 模式；只放進 <code>secrets/tunnel.env</code>，不貼到對話或 repo）。</li>
+<li>在桌機啟動連接器。<strong>要等連接器真的連上，頁面的 Continue 才會亮</strong>；先設定而沒啟動連接器會卡在這裡。</li>
+<li>Continue 後設定 published application：網域 <code>traffic.kbs0830.com</code>，轉送到本機的 8787 埠（用 IPv4 回送位址）。</li>
+</ol>
+
+<h3>實測結果（2026-12-15）</h3>
+<div class="tw"><table>
+<thead><tr><th>項目</th><th>結果</th></tr></thead>
+<tbody>
+<tr><td>連接器連線</td><td>4 條 QUIC 連線，分別在<strong>台北（tpe01）與高雄（khh01）</strong>機房，各兩條</td></tr>
+<tr><td>金鑰交換</td><td>優先使用 <strong>X25519MLKEM768</strong>（後量子混合金鑰交換）</td></tr>
+<tr><td>瀏覽器對外</td><td>整頁與資源的 <code>nextHopProtocol</code> 都是 <code>h3</code>；回應標頭 <code>alt-svc: h3=":443"</code></td></tr>
+<tr><td>SSE 經 Tunnel</td><td>沒有被緩衝：4 秒內收到 4 筆 <code>state</code>；標頭 <code>Cache-Control: no-cache, no-transform</code></td></tr>
+<tr><td>限流的 IP</td><td>經 Tunnel 的請求在 controller 看起來全部來自本機。所以<strong>只對來自本機的連線採信 <code>CF-Connecting-IP</code></strong>，其他來源一律用連線位址（避免外部偽造標頭繞過限流）。實測 controller log 記到的是訪客的公網位址，不是回送位址。</td></tr>
+<tr><td>實驗端點</td><td>經外部網址不帶 token 回 401</td></tr>
+<tr><td>區網位址不外洩</td><td>外部訪客看到的對端顯示「區網裝置」，看不到感知層的區網位址。判斷方式與限流相同：連線來自本機且帶 <code>CF-Connecting-IP</code> 標頭 ＝ 外部訪客。SSE 每條連線各自判斷。</td></tr>
+<tr><td>儀表板量到的推播延遲</td><td>桌機經外部網址約 144 ms</td></tr>
+</tbody></table></div>
+
+<div class="note"><p><strong>為什麼外部量到的延遲比較高。</strong>實測時桌機這端連到的 Cloudflare 邊緣是 <strong>SJC（聖荷西）</strong>，來回約 300 ms。所以從外部量到的推播延遲包含了跨太平洋的路由。這由 Cloudflare 免費方案與網路業者的路由決定，程式無法改變；同機（不經 Tunnel）的推播延遲只有 0–2 ms。本頁把兩種數字分開列，不混在一起。</p></div>
+<p><span class="tag todo">尚未</span> 手機用行動網路開網址的實測。</p>
+</section>
+
+<!-- ============ 06 ============ -->
+<section id="deploy">
+<h2><span class="num">06</span>部署與維運</h2>
+
+<h3>桌機：Windows 開機排程</h3>
+<p>controller 與 tunnel 各一個排程工作，由 <code>deploy/windows/install-tasks.ps1</code> 註冊（需要管理員視窗執行一次）、<code>deploy/windows/run-signalforge.ps1</code> 實際執行。</p>
+<div class="tw"><table>
+<thead><tr><th>項目</th><th>做法與原因</th></tr></thead>
+<tbody>
+<tr><td>工作名稱</td><td><code>SignalForge-Controller</code>、<code>SignalForge-Tunnel</code>；只新增這兩個，不動正式站的服務或其他排程</td></tr>
+<tr><td>身分</td><td><strong>S4U</strong>、<strong>一般權限</strong>（<code>RunLevel Limited</code>）：以目前使用者執行，不必登入、不存密碼、不提權</td></tr>
+<tr><td>觸發</td><td>開機時；tunnel 晚 20 秒，等 controller 先起來</td></tr>
+<tr><td>當掉重開</td><td>腳本偵測到程式結束，<strong>等 5 秒後重開</strong>；排程本身另設失敗重試 3 次、間隔 1 分鐘</td></tr>
+<tr><td>啟動時清遺留行程</td><td>停掉排程工作只會結束腳本，它啟動的程式會留著占用埠，新一輪就綁不上。所以啟動前先清掉「同一個專案的同一個元件」：controller 認執行檔路徑在本專案的 <code>target\release</code>；tunnel 認命令列含本專案的設定檔。</td></tr>
+<tr><td>執行檔更新自動重開</td><td>執行檔被換新（且 15 秒內沒再變動，避免讀到寫到一半的檔）就自動重開，換版不必重開排程。做法：先把執行中的 exe 改名（Windows 允許），再 <code>cargo build --release</code>。</td></tr>
+<tr><td>log</td><td><code>data/logs/</code>：<code>run.log</code>（腳本事件）、各元件的 stdout／stderr，每輪啟動時把上一輪改成 <code>.prev</code>；log 內沒有 token</td></tr>
+<tr><td>機密</td><td>腳本只把 token 以環境變數或 <code>--env-file</code> 交給程式，不寫進 log、不放在命令列</td></tr>
+<tr><td>網路綁定</td><td>HTTP 只綁本機（對外只經 Tunnel）；CoAP 綁所有網卡讓區網的 Pi 連進來，防火牆規則只放行同一區網的 UDP 5684（私人網路設定檔）</td></tr>
+</tbody></table></div>
+<div class="warn"><p><strong>編碼陷阱</strong>：排程用的是 Windows PowerShell 5.1，它會把沒有 BOM 的 <code>.ps1</code> 當 Big5 讀，中文會變亂碼甚至語法錯誤。所以這兩支腳本<strong>必須存成 UTF-8 with BOM</strong>。5.1 也不支援 <code>??</code>、<code>?.</code>、三元運算子。照排程方式（5.1）實跑過：強制結束 controller 後 5 秒自動重開，安裝排程後重開機也連上 Pi。</p></div>
+
+<h3>Pi：systemd 服務</h3>
+<p>unit 檔在 <code>deploy/pi/signalforge-simulator.service</code>，步驟寫在 <code>deploy/pi/README.md</code>。</p>
+<div class="tw"><table>
+<thead><tr><th>設定</th><th>值與原因</th></tr></thead>
+<tbody>
+<tr><td><code>Nice</code></td><td><code>10</code>：優先權低於雷達</td></tr>
+<tr><td><code>CPUQuota</code></td><td><code>30%</code>：最多占 30% 的 CPU 時間</td></tr>
+<tr><td><code>LimitAS</code></td><td><code>128M</code>：位址空間硬上限，不靠 cgroup。實測這支程式的位址空間約 5 MB。</td></tr>
+<tr><td><code>MemoryMax</code></td><td>寫了 <code>128M</code> 但<strong>不生效</strong>：Pi 的核心預設沒有啟用 memory cgroup（<code>/sys/fs/cgroup/cgroup.controllers</code> 裡沒有 memory，<code>systemctl show</code> 的 <code>MemoryCurrent</code> 是 <code>[not set]</code>）。要啟用得改開機參數並重開機，會動到雷達，所以不做，改用不靠 cgroup 的 <code>LimitAS</code>。確認方式：<code>grep 'Max address space' /proc/&lt;PID&gt;/limits</code>。</td></tr>
+<tr><td>重啟</td><td><code>Restart=on-failure</code>、<code>RestartSec=5</code>、<code>StartLimitIntervalSec=0</code>：程式自己會退避重連，這裡只處理異常結束</td></tr>
+<tr><td>沙箱</td><td><code>DynamicUser</code>、<code>NoNewPrivileges</code>、<code>ProtectSystem=strict</code>、<code>ProtectHome</code>、<code>PrivateTmp</code>、<code>PrivateDevices</code>、<code>RestrictAddressFamilies=AF_INET AF_INET6</code>、<code>MemoryDenyWriteExecute</code> 等：不需要任何權限，檔案系統唯讀</td></tr>
+<tr><td>機密檔</td><td><code>/etc/signalforge/simulator.env</code>，root 擁有、權限 600，不進 repo</td></tr>
+</tbody></table></div>
+
+<h3>與 FR24 雷達共存的原則</h3>
+<ol class="l">
+<li><strong>Pi 上的 FR24 雷達不可受影響</strong>；只新增 <code>signalforge-simulator</code> 一個服務，不動既有服務與 watchdog。</li>
+<li><strong>部署前</strong>：列出執行中的服務清單存起來、確認 UDP 5684 沒被占用、記下 <code>fr24feed</code> 狀態與 <code>free -m</code> 當基準。</li>
+<li><strong>部署後</strong>：<code>fr24feed</code> 仍是 <code>connected</code>、<code>rx_connected: 1</code>；可用記憶體與基準相同；沒有占用別的埠。</li>
+<li>2026-12-15 部署結果：部署前後 <code>fr24feed</code> 狀態不變，可用記憶體維持約 735–740 MB。</li>
+<li>寫檔後一定 <code>sync</code>，避免 Pi 斷電遺失。</li>
+</ol>
+</section>
+
+<!-- ============ 07 ============ -->
+<section id="pi">
+<h2><span class="num">07</span>Raspberry Pi 硬體與維護紀錄</h2>
+
+<h3>硬體</h3>
+<div class="tw"><table>
+<thead><tr><th>項目</th><th>內容</th></tr></thead>
+<tbody>
+<tr><td>機型</td><td>Raspberry Pi 3 Model B Rev 1.2</td></tr>
+<tr><td>記憶體</td><td>約 906 MB（可用約 740 MB）</td></tr>
+<tr><td>網路</td><td>Wi-Fi</td></tr>
+<tr><td>系統</td><td>Debian 12（FR24 的 Pi24 映像），aarch64，glibc 2.36</td></tr>
+<tr><td>記憶卡</td><td>SanDisk 16 GB，檔案系統正常，用量約 23%</td></tr>
+<tr><td>同時跑的東西</td><td>FR24 ADS-B 雷達（<code>fr24feed</code>、<code>dump1090</code>）＋ 本專案的感知層模擬器</td></tr>
+</tbody></table></div>
+
+<h3>維護時間線</h3>
+<div class="tw"><table>
+<thead><tr><th>日期</th><th>事件</th><th>結果</th></tr></thead>
+<tbody>
+<tr><td class="mono">2026-11-23</td><td><strong>供電不足</strong></td><td>開機 3 分鐘內 <code>dmesg</code> 多次 <code>Undervoltage detected</code>；USB 的 RTL2832 電視棒（雷達接收器）消失，<code>dump1090</code> 一啟動就斷線，之後整台掉線。結論：電源供應不足。</td></tr>
+<tr><td class="mono">2026-11-26</td><td><strong>換新電源</strong></td><td>換完 <code>get_throttled</code> 為 <code>0x0</code>、<code>dmesg</code> 沒有 undervoltage。但溫度偏高：開機就 68–70°C（Pi 3B 約 80°C 開始降頻）。</td></tr>
+<tr><td class="mono">2026-12-07</td><td><strong>加裝散熱器</strong></td><td>裝之前 75.2°C（近 24 小時最高 76.3°C），<code>get_throttled</code> 為 <code>0x20000</code>（開機後曾被降頻）。裝之後開機 25 分鐘 55.8°C、<code>0x0</code>、ARM 1.2 GHz 全速。之後超過 70°C 才算異常。</td></tr>
+<tr><td class="mono">2026-12-15</td><td><strong>部署本專案後實測</strong></td><td>52.1°C、<code>throttled=0x0</code>、核心電壓 1.3250 V、ARM 1.2 GHz；連續運行 8 天、本次開機 undervoltage 0 次；可用記憶體 738 MB。感知層模擬器 CPU 約 0.1%、記憶體約 2.4 MB；<code>fr24feed</code> 仍正常連線。</td></tr>
+</tbody></table></div>
+
+<h3>為什麼供電與散熱會影響這個專案</h3>
+<p>Pi 3B 的 USB 與 CPU 共用同一條 5 V 供電。電壓掉到門檻以下時，核心會降頻，USB 裝置（這裡是雷達的電視棒接收器）也可能斷線，整台機器跟著不穩。這不是軟體問題，所以處理方式是<strong>先換電源，再處理溫度</strong>，每一步都用指令量過、而不是憑感覺。散熱同理：75°C 時雖然還沒到 80°C 的降頻門檻，但已經出現過降頻紀錄（<code>0x20000</code>），加散熱器後降到 50°C 多。</p>
+
+<h3><code>vcgencmd get_throttled</code> 位元意義</h3>
+<p>回傳一個位元遮罩；下表是 Raspberry Pi 官方的定義。</p>
+<div class="tw"><table>
+<thead><tr><th>位元</th><th>十六進位</th><th>意義</th></tr></thead>
+<tbody>
+<tr><td class="mono">0</td><td class="mono">0x1</td><td>目前供電不足（under-voltage）</td></tr>
+<tr><td class="mono">1</td><td class="mono">0x2</td><td>目前 ARM 頻率被限制</td></tr>
+<tr><td class="mono">2</td><td class="mono">0x4</td><td>目前被降頻（throttled）</td></tr>
+<tr><td class="mono">3</td><td class="mono">0x8</td><td>目前達到溫度上限</td></tr>
+<tr><td class="mono">16</td><td class="mono">0x10000</td><td>開機以來曾經供電不足</td></tr>
+<tr><td class="mono">17</td><td class="mono">0x20000</td><td>開機以來曾經頻率被限制</td></tr>
+<tr><td class="mono">18</td><td class="mono">0x40000</td><td>開機以來曾經被降頻</td></tr>
+<tr><td class="mono">19</td><td class="mono">0x80000</td><td>開機以來曾經達到溫度上限</td></tr>
+</tbody></table></div>
+<p>例：<code>0x50005</code> = <code>0x40000 + 0x10000 + 0x4 + 0x1</code>，代表「目前供電不足、目前降頻」，而且開機以來發生過。<code>0x0</code> 是乾淨狀態。<code>0x20000</code> 則是「現在沒事，但開機後曾被限制頻率」，加散熱器前的狀態就是這個。</p>
+
+<h3>檢查指令</h3>
+<pre><code>vcgencmd measure_temp          # 溫度
+vcgencmd get_throttled         # 供電與降頻位元遮罩
+vcgencmd measure_volts         # 核心電壓
+vcgencmd measure_clock arm     # ARM 目前頻率
+dmesg | grep -i undervolt      # 核心有沒有記到供電不足</code></pre>
+
+<h3>其他維運注意</h3>
+<ul>
+<li><strong>watchdog</strong>：Pi24 映像自帶 watchdog daemon（負載或溫度過高會重開），所以<strong>不</strong>另外開 systemd 的 <code>RuntimeWatchdogSec</code>，避免兩個看門狗互相干擾。</li>
+<li><strong>journal 預設不持久化</strong>：重開機後 <code>journalctl</code> 看不到上一輪的 log；要追查重開原因得趁還沒重開時看，或另外處理。</li>
+<li><strong>沒有 RTC</strong>：開機後靠 NTP 校時；剛開機的幾十秒內，Pi 的時鐘可能不準。所以延遲量測用「往返取中點」估時鐘差，而不是假設兩邊同步。</li>
+</ul>
+</section>
+
+<!-- ============ 08 ============ -->
+<section id="experiment">
+<h2><span class="num">08</span>對照實驗與資料分析</h2>
+
+<div class="warn"><p><strong>交通模型改版中，完成後更新。</strong>本節只寫通用的實驗流程與工具，不列任何具體的實驗結果數字。</p></div>
+<!-- TODO: 交流道模型與實驗結果（改版完成後補） -->
+
+<h3>實驗流程</h3>
+<ol class="l">
+<li><strong>同種子、兩個模式</strong>：同一顆亂數種子分別跑「固定配時」與「智慧配時」；兩邊吃到完全相同的車流與事件，差異只來自配時邏輯。</li>
+<li><strong>批次引擎</strong>：與即時模式用同一份路口模型與狀態機，用虛擬時鐘全速跑、不 sleep；預設 600 秒、可設 60–3600 秒。救護車用固定時刻表（預設每 120 秒一台、四個方向輪流），不放隨機事件。</li>
+<li><strong>指標</strong>：平均等待、等待分布（百分位數）、總通過、未駛離、最大排隊、救護車通過時間。</li>
+<li><strong>照實呈現</strong>：實驗結束時仍在排隊的車列為「未駛離」，不算進平均等待；這會讓排隊持續成長的一方（通常是固定模式）平均等待被<strong>低估</strong>，是不利於智慧模式的方向，不是美化。智慧模式在某個情境沒有優勢，就如實寫沒有優勢。</li>
+<li><strong>不挑種子</strong>：數字以實際執行為準；若只跑了一個種子就明講只有一個種子。</li>
+</ol>
+
+<h3>可重現性</h3>
+<ul>
+<li>種子 ＋ 參數相同，結果就相同：同參數重跑，指標相同、CSV 逐位元組相同（階段 3 驗證）。</li>
+<li>位元流用 ChaCha8，Poisson 取樣與指數函式都是純 Rust，所以在 Pi 與桌機結果一致；到達與隨機事件各用獨立的亂數串流，不受號誌決策影響。</li>
+<li><strong>即時展示的調整不影響實驗</strong>：批次實驗用設定檔的車道與轉向、流量固定 1.0、隨機事件關閉，所以展示時調流量、轉向、車道或配時都不會改變實驗結果。</li>
+</ul>
+
+<h3>資料儲存與分析</h3>
+<div class="tw"><table>
+<thead><tr><th>元件</th><th>角色</th></tr></thead>
+<tbody>
+<tr><td>SQLite（sqlx，WAL）</td><td>每秒時序與逐台車輛紀錄，檔案 <code>data/signalforge.db</code>，controller 重開後實驗仍在；schema 由 <code>migrations/</code> 管理，舊紀錄的新欄位為 NULL，不改舊資料</td></tr>
+<tr><td>DuckDB</td><td>分析（百分位數用 <code>quantile_cont</code>）並匯出 Parquet 與 CSV；<code>bundled</code> 編進執行檔，連線關閉 extension 自動安裝與載入，展示現場不依賴外網。限制 <strong>2 執行緒、256 MB</strong>，避免實驗分析搶光桌機資源。</td></tr>
+<tr><td>交叉比對</td><td>Rust 端用同樣的線性內插算百分位數，與 DuckDB 兩邊比對</td></tr>
+<tr><td>匯出</td><td><code>data/experiments/&lt;編號&gt;/</code>；<code>GET /api/experiments/{id}/export?format=csv|parquet&amp;table=vehicles|ticks</code></td></tr>
+</tbody></table></div>
+<p>已驗證：Parquet 與 SQLite 筆數對得上，用 DuckDB CLI 讀 Parquet 算出的平均等待與 API 回傳相同。</p>
+
+<h3>API</h3>
+<div class="tw"><table>
+<thead><tr><th>端點</th><th>說明</th></tr></thead>
+<tbody>
+<tr><td class="mono">POST /api/experiments/run</td><td>執行實驗；需管理 token；同時只跑一個（409）</td></tr>
+<tr><td class="mono">GET /api/experiments</td><td>列出最新 200 筆，含 <code>run_enabled</code>（端點是否開啟）</td></tr>
+<tr><td class="mono">GET /api/experiments/{id}/export</td><td>下載 Parquet 或 CSV；公開唯讀，走每 IP 限流</td></tr>
+</tbody></table></div>
+<p>儀表板「對照實驗」區塊顯示差異卡（標明越小或越大越好、改善或變差，變差照實顯示）、對照長條圖、等待分布直方圖、未駛離車數、實測運算耗時與下載連結。</p>
+<p><span class="tag todo">未做</span> 多個種子的穩健性分析（若做會全部照實列出）；實驗執行中即時號誌與 SSE 延遲是否受影響沒量過。</p>
+</section>
+
+<!-- ============ 09 ============ -->
+<section id="security">
+<h2><span class="num">09</span>安全與隱私</h2>
+
+<div class="cols">
+<div class="card">
+<h4>機密不進 repo</h4>
+<ul>
+<li>DTLS 金鑰、管理 token、Tunnel token 只存在環境變數或 <code>secrets/</code>（已 gitignore）。</li>
+<li><code>sf-keygen</code> 產生金鑰與 token 時<strong>不印出內容</strong>，已存在不覆寫。</li>
+<li>Pi 上的 env 檔 root 擁有、權限 600。</li>
+<li>排程腳本與 log 不含 token；token 不放在命令列。</li>
+</ul>
+</div>
+<div class="card">
+<h4>公開頁面不外洩內部資訊</h4>
+<ul>
+<li>外部訪客看不到感知層的區網位址（顯示「區網裝置」）。</li>
+<li>文件與設定範例一律用佔位符，不寫實際位址。</li>
+<li>封包擷取檔含區網位址，不進版控。</li>
+<li>本頁不列任何位址、金鑰指紋或帳號資訊。</li>
+</ul>
+</div>
+<div class="card">
+<h4>控制端點</h4>
+<ul>
+<li>每 IP 限流（每分鐘 60、瞬間 10；IPv6 取 /64）。</li>
+<li>全站 20 秒冷卻（各操作獨立）；斷線模擬 60 秒。</li>
+<li>參數嚴格驗證，不合法回 400。</li>
+<li>只在來自本機的連線採信 <code>CF-Connecting-IP</code>。</li>
+</ul>
+</div>
+<div class="card">
+<h4>實驗端點</h4>
+<ul>
+<li>必須帶 <code>Authorization: Bearer</code> 管理 token；token 少於 32 字元或未設定時，端點<strong>關閉</strong>（403）。</li>
+<li>錯誤 token 一律 401，常數時間比對。</li>
+<li>走每 IP 限流；同時只跑一個。</li>
+<li>未帶 token 經外部網址實測回 401。</li>
+</ul>
+</div>
+</div>
+
+<h3>傳輸安全</h3>
+<ul>
+<li>裝置段：DTLS 1.3 ＋ 雙向憑證 ＋ 雙向指紋釘選；沒有明文或 JSON 後備路徑；缺金鑰就拒絕啟動。</li>
+<li>對外：Tunnel 的 QUIC 傳輸、瀏覽器端 HTTP/3；金鑰交換優先後量子混合 X25519MLKEM768。</li>
+<li>程式碼：自己寫的部分禁用 unsafe。</li>
+<li>CoAP 只開給區網（防火牆限同一區網的 UDP 5684）；HTTP 只綁本機。</li>
+</ul>
+<div class="note"><p><strong>已知限制</strong>：擁有很多真實 IP 的攻擊者仍可能讓 DTLS 握手失敗（不能解密或注入）；重置端點刻意維持公開，靠限流與冷卻保護。</p></div>
+</section>
+
+<!-- ============ 10 ============ -->
+<section id="timeline">
+<h2><span class="num">10</span>版本與開發時程</h2>
+<p>報告日 <strong>2026-12-22</strong>；demo 影片與投影片 12-21 前寄老師。下表只列已完成的與目前狀態，狀態以專案進度紀錄為準（2026-12-15）。</p>
+<div class="tw"><table>
+<thead><tr><th>階段</th><th>內容</th><th>狀態</th></tr></thead>
+<tbody>
+<tr><td>1</td><td>狀態機、HTTP API、SSE、Leptos WASM 儀表板</td><td><span class="tag ok">完成並驗證</span></td></tr>
+<tr><td>2</td><td>CoAP over DTLS 1.3 ＋ CBOR；Pi 模擬器；Pi 實機部署、封包擷取、斷線重連、握手 DoS 防護</td><td><span class="tag ok">完成並驗證</span></td></tr>
+<tr><td>3</td><td>批次實驗引擎、SQLite ＋ DuckDB、Parquet／CSV 匯出、管理 token、儀表板對照實驗區塊</td><td><span class="tag ok">完成並驗證</span></td></tr>
+<tr><td>6（提前）</td><td>Cloudflare Tunnel 上線、開機常駐排程、HTTP/3、外部限流驗證</td><td><span class="tag ok">上線並驗證</span>（手機行動網路實測未做）</td></tr>
+<tr><td>車道模型</td><td>每來向 1–3 條車道、左／直／右轉、許可式左轉、關鍵車道配時；後端與 CoAP 新欄位</td><td><span class="tag ok">後端完成並驗證（本機）</span></td></tr>
+<tr><td>交通模型改版</td><td>高雄中正路交流道模型</td><td><span class="tag todo">進行中</span></td></tr>
+<tr><td>4</td><td>OpenTelemetry 全鏈路追蹤</td><td><span class="tag todo">尚未開始</span></td></tr>
+<tr><td>5</td><td>GitHub Actions 交叉編譯</td><td><span class="tag todo">尚未開始</span></td></tr>
+<tr><td>7</td><td>demo 影片、講稿、投影片</td><td><span class="tag todo">尚未開始</span></td></tr>
+</tbody></table></div>
+
+<h3>里程碑</h3>
+<ul>
+<li><strong>2026-12-15</strong>：Pi 實機部署並連上桌機；Tunnel 上線（<a href="/">traffic.kbs0830.com</a>）；階段 1–3 完成；後端改為車道模型。</li>
+<li>工具鏈：Rust 1.100.1、Trunk 0.22.2；Windows 桌機用 Visual Studio Build Tools（C++ 桌面開發）編 DuckDB 與 SQLite。controller release 冷編譯約 5 分 50 秒，執行檔 51.4 MB（加入 DuckDB 前約 6.6 MB）。</li>
+<li>完整技術版本表與 DTLS 1.3 查證紀錄見專案內的 <code>docs/TECH-VERSIONS.md</code>；施工定案見 <code>docs/PLAN.md</code>。</li>
+</ul>
+<footer>SignalForge 技術文件｜內容來自專案文件與實測紀錄，沒有實測的項目已標示「尚未」。 <a href="/">← 回儀表板</a></footer>
+</section>
+</main>
+</div>
+
+<script>
+(function () {
+  var toc = document.getElementById('toc');
+  if (window.innerWidth < 980) toc.removeAttribute('open');
+  var links = Array.prototype.slice.call(document.querySelectorAll('.toc a'));
+  links.forEach(function (a) {
+    a.addEventListener('click', function () {
+      if (window.innerWidth < 980) toc.removeAttribute('open');
+    });
+  });
+  if (!('IntersectionObserver' in window)) return;
+  var map = {};
+  links.forEach(function (a) { map[a.getAttribute('href').slice(1)] = a; });
+  var io = new IntersectionObserver(function (es) {
+    es.forEach(function (e) {
+      if (e.isIntersecting) {
+        links.forEach(function (l) { l.classList.remove('on'); });
+        var a = map[e.target.id]; if (a) a.classList.add('on');
+      }
+    });
+  }, { rootMargin: '-10% 0px -80% 0px' });
+  Object.keys(map).forEach(function (id) { var s = document.getElementById(id); if (s) io.observe(s); });
+})();
+</script>
+</body>
+</html>
