@@ -11,7 +11,9 @@
 //!   呼叫 [`Machine::align_fixed_offset`] 對齊（跳轉）。
 //! - **智慧配時**：依 [`Obs`]（每個時相的有效需求、連接段優先時相）決定綠燈秒數與切換；
 //!   需求為 0 的時相跳過（不給綠燈也不給黃燈），全部為 0 時留在目前綠燈；
-//!   回堵感知已經反映在有效需求上（見 `coord`）。連接段優先：下一個綠燈優先給該時相，綠燈給到上限且不被提前切換。
+//!   回堵感知已經反映在有效需求上（見 `coord`）。連接段優先：下一個綠燈優先給該時相、不被提前切換；
+//!   綠燈秒數照需求算（不強制給滿），清空了照樣提早結束。
+//!   提前切換只在「別的時相擠（> 門檻）而本時相已經不擠（≤ 門檻）」時發生，兩邊都擠就各自把綠燈走完。
 //! - **行人**：現況（Before）＝行人時相（全紅 `pedestrian_s`）；改善後（After）＝立刻讓右轉動線停 `ped_hold_s` 秒。
 //! - **救護車**：固定配時不優先；被中斷的時相補償綠燈；結束後若正常週期本來就輪到同一時相就直接接綠燈。
 
@@ -27,7 +29,7 @@ pub struct TimingConfig {
     pub all_red_s: u8,
     /// 最小綠燈。提前切換與提早結束都要先滿足它（救護車除外）。
     pub min_green_s: u8,
-    /// 智慧配時的最長綠燈（連接段優先時給滿這個秒數）。
+    /// 智慧配時的最長綠燈。
     pub smart_max_green_s: u8,
     /// 智慧配時：`green = clamp(base + 時相需求 × per_vehicle, min, smart_max)`。
     /// 時相需求 = 該時相各來向的關鍵車道（排最長的車道）台數，回堵時通往連接段的車道不算。
@@ -37,7 +39,7 @@ pub struct TimingConfig {
     pub fixed_green_s: u8,
     /// 固定配時時 E 路口比 W 路口晚幾秒（連動）；預設 10 ≈ 連接段行駛時間。
     pub fixed_offset_s: u8,
-    /// 別的時相的需求超過這個台數就提前切換。
+    /// 別的時相的需求超過這個台數、而本時相的需求已不超過它，就提前切換（滿最短綠燈後）。
     pub early_switch_queue: u32,
     /// 本時相清空時，是否要別的時相有車（或有行人在等）才提早結束。
     /// 全部都沒車時留在綠燈，避免空轉切換。
@@ -540,23 +542,25 @@ impl Machine {
         if self.elapsed_s < self.cfg.min_green_s {
             return;
         }
-        // 連接段優先的時相：綠燈給到上限，不被提前切換、也不提早結束
-        if obs.priority_phase == Some(p) {
-            return;
-        }
+        let own = obs.demand_of(p);
+        // 連接段優先的時相：不被提前切換（但本時相清空時照樣提早結束，不佔著綠燈）
+        let protected = obs.priority_phase == Some(p);
         let (cross_phase, cross) = (0..self.n_phases)
             .filter(|&q| q != p)
             .map(|q| (q, obs.demand_of(q)))
             .max_by_key(|&(_, d)| d)
             .unwrap_or((p, 0));
-        if cross > self.cfg.early_switch_queue {
+        // 提前切換只在「別的時相擠、本時相已經不擠」時發生。
+        // 兩邊都擠（都超過門檻）時提前切換只會讓每個時相都只拿到最短綠燈，
+        // 每個時相 14 秒裡有 4 秒是黃燈與全紅，放行量約等於到達量，積壓的佇列永遠退不掉。
+        if cross > self.cfg.early_switch_queue && own <= self.cfg.early_switch_queue && !protected {
             fx.push(Effect::EarlySwitch {
                 from: p,
                 cross_queue: cross,
             });
             let next = self.choose_next(p, &obs, fx).unwrap_or(cross_phase);
             self.end_green(p, next, fx);
-        } else if obs.demand_of(p) == 0
+        } else if own == 0
             && (!self.cfg.early_end_requires_demand
                 || cross > 0
                 || (self.pedestrian_pending && !self.pedestrian_served))
@@ -692,14 +696,11 @@ impl Machine {
         let c = &self.cfg;
         let base = match (self.mode, &self.obs) {
             (Mode::Smart, Some(obs)) => {
-                if obs.priority_phase == Some(phase) {
-                    // 連接段優先：給到上限
-                    c.smart_max_green_s
-                } else {
-                    let wanted = u32::from(c.base_green_s)
-                        + obs.demand_of(phase) * u32::from(c.per_vehicle_s);
-                    wanted.clamp(u32::from(c.min_green_s), u32::from(c.smart_max_green_s)) as u8
-                }
+                let wanted = u32::from(c.base_green_s)
+                    + obs
+                        .demand_of(phase)
+                        .saturating_mul(u32::from(c.per_vehicle_s));
+                wanted.clamp(u32::from(c.min_green_s), u32::from(c.smart_max_green_s)) as u8
             }
             _ => c.fixed_green_s,
         };
@@ -970,7 +971,7 @@ mod tests {
     }
 
     #[test]
-    fn 連接段優先_下一個綠燈優先給該時相_給到上限且不被提前切換() {
+    fn 連接段優先_下一個綠燈優先給該時相_綠燈照需求算_不被提前切換() {
         let mut m = smart();
         // 時相 0 綠燈中，時相 1、2 都有需求；連接段優先指定時相 2（跳過輪轉順序裡的時相 1）
         let o = Some(Obs::new(vec![3, 4, 4]).with_priority(2));
@@ -988,12 +989,16 @@ mod tests {
                 _ => None,
             })
             .next();
-        // 優先時相的綠燈給到上限（60），不是依需求算出的 18
-        assert_eq!(first_green, Some((2, 60)));
+        // 優先只決定順序，綠燈秒數照需求算（10 + 4×2 = 18），不再一律給滿上限
+        assert_eq!(first_green, Some((2, 18)));
 
-        // 優先時相綠燈中，別的時相排隊再長也不提前切換、本時相沒需求也不提早結束
-        let strong = Some(Obs::new(vec![30, 30, 0]).with_priority(2));
-        let states = run(&mut m, 40, strong.as_ref());
+        // 優先時相綠燈中，別的時相排隊再長也不提前切換（本時相的需求還在）
+        let mut m = smart();
+        while m.state().green_phase() != Some(2) {
+            m.tick(o.as_ref());
+        }
+        let strong = Some(Obs::new(vec![30, 30, 6]).with_priority(2));
+        let states = run(&mut m, 12, strong.as_ref());
         assert!(
             states
                 .iter()
@@ -1001,6 +1006,29 @@ mod tests {
             "{:?}",
             runs(&states)
         );
+    }
+
+    #[test]
+    fn 連接段優先的時相清空了照樣提早結束_不佔著綠燈() {
+        // 優先時相沒有需求（佇列已清空）、別的時相有車：滿最小綠燈就結束
+        let mut m = smart();
+        let o = Some(Obs::new(vec![0, 6, 0]).with_priority(0));
+        let states = run(&mut m, 12, o.as_ref());
+        assert_eq!(runs(&states), r(&[("綠0", 9), ("黃0", 3)]));
+    }
+
+    #[test]
+    fn 兩邊都擠時不提前切換_各自把算好的綠燈走完() {
+        // 本時相 20 輛、別的時相 40 輛：兩邊都超過門檻，提前切換只會讓每個時相都只拿到最短綠燈，
+        // 每個時相 14 秒裡有 4 秒是黃燈與全紅，放行量約等於到達量、佇列退不掉
+        let mut m = smart();
+        let o = obs(&[20, 40, 0]);
+        let states = run(&mut m, 29, o.as_ref());
+        assert_eq!(runs(&states), r(&[("綠0", 29)]));
+        // 本時相只剩門檻以下（15 輛）、別的時相仍超過門檻，才提前切換
+        let mut m = smart();
+        let states = run(&mut m, 12, obs(&[15, 40, 0]).as_ref());
+        assert_eq!(runs(&states), r(&[("綠0", 9), ("黃0", 3)]));
     }
 
     #[test]
