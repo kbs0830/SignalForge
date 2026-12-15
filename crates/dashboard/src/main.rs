@@ -9,6 +9,7 @@ mod draw;
 mod exp_fmt;
 mod experiment;
 mod gfx;
+mod lanegeo;
 mod link_fmt;
 mod net;
 mod perf;

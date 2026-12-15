@@ -16,23 +16,21 @@
 use std::f64::consts::FRAC_PI_2;
 
 use signalforge_shared::{
-    Direction, Lamp, SignalState,
+    Approach, Direction, Lamp, SignalState, Turn,
     api::{AmbulanceView, LiveState},
+    wire::DepartedVehicle,
 };
+
+use crate::lanegeo::{self, Path};
+pub use crate::lanegeo::{HALF_MEDIAN, HALF_ROAD};
 
 pub const WORLD: f64 = 1000.0;
 pub const CENTER: f64 = 500.0;
-/// 路寬的一半（雙向各兩車道＋中央分隔帶）。
-pub const HALF_ROAD: f64 = 80.0;
-/// 中央分隔帶的一半寬。救護車走這條帶子插到隊首。
-pub const HALF_MEDIAN: f64 = 12.0;
-/// 兩條進口車道中心的橫向偏移（內側、外側）。
-pub const LANE_LAT: [f64; 2] = [29.0, 63.0];
 /// 斑馬線的內緣、外緣（離中心的距離）。
-pub const CROSS_NEAR: f64 = 82.0;
-pub const CROSS_FAR: f64 = 108.0;
+pub const CROSS_NEAR: f64 = HALF_ROAD + 2.0;
+pub const CROSS_FAR: f64 = HALF_ROAD + 28.0;
 pub const CROSS_MID: f64 = (CROSS_NEAR + CROSS_FAR) / 2.0;
-pub const STOP_LINE: f64 = 116.0;
+pub const STOP_LINE: f64 = HALF_ROAD + 36.0;
 pub const CAR_LEN: f64 = 34.0;
 pub const CAR_W: f64 = 20.0;
 pub const AMB_LEN: f64 = 42.0;
@@ -48,16 +46,26 @@ pub const SPAWN: f64 = 535.0;
 /// 駛離的車開到這裡就移除（對向畫面外）。
 const EXIT: f64 = -545.0;
 /// 目標位置超過這裡的車在畫面外，改用「+N」表示。
-pub const VISIBLE_EDGE: f64 = 515.0;
+pub const VISIBLE_EDGE: f64 = 500.0;
 /// 行人過街時的橫向範圍（斑馬線兩端的人行道）。
-pub const PED_END: f64 = 94.0;
+pub const PED_END: f64 = HALF_ROAD + 14.0;
 const PED_FADE: f64 = 24.0;
+/// 車道模式下每條車道最多實體化幾台車（看得到的只有前 8 台左右，其餘只算數字）。
+const LANE_CAP: usize = 12;
+/// 車道模式下，單次對帳最多補演幾台漏掉的駛離（再多就直接拿掉）。
+const MAX_MISSED_DEPART: usize = 3;
 
 const V_IN: f64 = 230.0;
 const K_IN: f64 = 3.2;
 const V_MIN: f64 = 22.0;
 const V_OUT: f64 = 340.0;
-const ACC_OUT: f64 = 280.0;
+const ACC_OUT: f64 = 330.0;
+const DEC_TURN: f64 = 560.0;
+/// 轉彎弧線上的速度上限。
+const V_LEFT: f64 = 170.0;
+const V_RIGHT: f64 = 120.0;
+/// 進彎前提早幾單位開始減速。
+const TURN_BRAKE_DIST: f64 = 24.0;
 const AMB_V_IN: f64 = 430.0;
 const AMB_V_OUT: f64 = 520.0;
 const AMB_ACC: f64 = 460.0;
@@ -68,6 +76,16 @@ const PED_SPEED: f64 = 46.0;
 const MAX_ANIMATED_DELTA: u64 = 14;
 
 pub const CAR_STYLES: usize = 8;
+
+/// 後端的來向 → 場景的進口索引（0＝南、1＝西、2＝北、3＝東）。
+pub const fn scene_ap(a: Approach) -> usize {
+    match a {
+        Approach::South => 0,
+        Approach::West => 1,
+        Approach::North => 2,
+        Approach::East => 3,
+    }
+}
 
 /// 進口索引 → 該進口所屬方向（南、北＝南北向；西、東＝東西向）。
 pub const fn approach_dir(ap: usize) -> Direction {
@@ -133,29 +151,59 @@ impl Lcg {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CarMode {
-    /// 在隊列裡（含正在開進來接隊尾）。
-    Queued,
-    /// 已放行，正在通過路口。
-    Leaving,
-}
-
 #[derive(Debug, Clone)]
 pub struct Car {
     /// 遞增編號，同時代表到達順序（小的在前面）。
     pub id: u64,
     pub ap: usize,
     pub lane: usize,
-    /// 離路口中心的距離；通過路口後變負數。
+    /// 離路口中心的距離；通過路口後變負數（轉彎時是軌跡上的 `s`）。
     pub pos: f64,
+    /// 橫向位置（進口座標）。排隊時是車道中心線，駛離轉彎時隨軌跡變化。
+    pub lat: f64,
+    /// 車頭旋轉角（0＝朝路口中心），畫車用。
+    pub heading: f64,
     /// 排隊時的目標位置。
     pub target: f64,
     pub v: f64,
     pub mode: CarMode,
-    /// 放行前的等待秒數（同一秒放行多台時錯開起步）。
+    /// 放行前的等待秒數（舊模型同一秒放行多台時錯開起步）。
     pub delay: f64,
     pub style: usize,
+    /// 這台車要往哪裡去；要轉彎的會打方向燈。
+    pub turn: Turn,
+    /// 駛離軌跡與已走的距離。
+    pub path: Option<Path>,
+    pub dist: f64,
+}
+
+impl Car {
+    /// 現在要不要打方向燈：排隊時一直打；駛離時打到轉完彎為止。
+    pub fn signaling(&self) -> Option<Turn> {
+        if self.turn == Turn::Straight {
+            return None;
+        }
+        match (&self.mode, &self.path) {
+            (CarMode::Queued, _) | (CarMode::Leaving, None) => Some(self.turn),
+            (CarMode::Leaving, Some(p)) => (self.dist < p.arc_end).then_some(self.turn),
+        }
+    }
+
+    /// 還沿著進口車道的直線前進（沒開始轉彎）。
+    fn on_lane_line(&self) -> bool {
+        match (&self.mode, &self.path) {
+            (CarMode::Queued, _) | (CarMode::Leaving, None) => true,
+            (CarMode::Leaving, Some(p)) => self.dist <= p.arc_start,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CarMode {
+    /// 在隊列裡（含正在開進來接隊尾）。
+    Queued,
+    /// 已放行，正在通過路口。
+    Leaving,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -237,6 +285,13 @@ pub struct Scene {
     pub time: f64,
     /// 使用者要求減少動態：救護車不閃爍、燈號不漸變。
     pub reduced_motion: bool,
+    /// 每來向實際畫幾條車道（1–3）。舊感知層沒有車道資訊時用 2。
+    pub lanes_n: usize,
+    /// 這一筆狀態有沒有真實的車道資料（沒有就退回舊畫法）。
+    pub lane_mode: bool,
+    /// 每來向每車道的排隊總數（車道模式；超出實體化上限的也算在內）。
+    lane_total: [[u32; 3]; 4],
+    last_seq: Option<u32>,
     prev: Option<Counters>,
     next_id: u64,
     rng: Lcg,
@@ -266,6 +321,10 @@ impl Scene {
             phase_left_s: 0.0,
             time: 0.0,
             reduced_motion: false,
+            lanes_n: 2,
+            lane_mode: false,
+            lane_total: [[0; 3]; 4],
+            last_seq: None,
             prev: None,
             next_id: 1,
             rng: Lcg::new(0x5167_4e41),
@@ -278,6 +337,9 @@ impl Scene {
     // ---------------------------------------------------------------- 對帳
 
     /// 收到一筆新的 `LiveState`。可以重複呼叫同一個 tick（操作後會多推一筆）。
+    ///
+    /// 有車道資料（`lanes` 非空）就照每條車道的台數、轉向與駛離事件演；
+    /// 沒有（舊感知層）就退回「每軸一條隊伍、車子只會直行」的舊畫法。
     pub fn on_state(&mut self, st: &LiveState) {
         let counters = Counters {
             tick: st.tick,
@@ -300,14 +362,43 @@ impl Scene {
         self.ped_phase = ped_now;
         self.sync_ambulance(st.ambulance, first);
 
-        match self.prev {
-            None => self.rebuild(queues),
+        let lane_mode = !st.lanes.is_empty() && st.lanes_per_approach > 0;
+        let n = usize::from(st.lanes_per_approach).clamp(lanegeo::MIN_LANES, lanegeo::MAX_LANES);
+        let rebuild = match self.prev {
+            None => true,
             Some(p) => {
-                if self.needs_rebuild(&p, &counters) {
-                    self.rebuild(queues);
-                } else {
-                    self.apply_deltas(&p, &counters, queues);
+                self.lane_mode != lane_mode
+                    || (lane_mode && n != self.lanes_n)
+                    || self.needs_rebuild(&p, &counters)
+            }
+        };
+        self.lane_mode = lane_mode;
+        if lane_mode {
+            self.lanes_n = n;
+            self.lane_total = [[0; 3]; 4];
+            for lv in &st.lanes {
+                if usize::from(lv.lane) < 3 {
+                    self.lane_total[scene_ap(lv.approach)][usize::from(lv.lane)] = lv.queue;
                 }
+            }
+            if rebuild {
+                self.rebuild_lanes(st);
+            } else {
+                if self.last_seq != Some(st.report_seq) {
+                    for dv in &st.departed {
+                        self.depart(dv);
+                    }
+                }
+                self.reconcile_lanes(st);
+            }
+            self.last_seq = Some(st.report_seq);
+        } else {
+            self.lanes_n = 2;
+            self.lane_total = [[0; 3]; 4];
+            self.last_seq = None;
+            match self.prev {
+                Some(p) if !rebuild => self.apply_deltas(&p, &counters, queues),
+                _ => self.rebuild(queues),
             }
         }
         self.prev = Some(counters);
@@ -316,15 +407,17 @@ impl Scene {
 
     fn needs_rebuild(&self, p: &Counters, c: &Counters) -> bool {
         // 累計值倒退＝重置或 controller 重啟；差太多＝很久沒收到，不演動畫
-        (0..2).any(|d| {
-            c.arrived[d] < p.arrived[d]
-                || c.passed[d] < p.passed[d]
-                || c.arrived[d] - p.arrived[d] > MAX_ANIMATED_DELTA
-                || c.passed[d] - p.passed[d] > MAX_ANIMATED_DELTA
-        })
+        c.tick < p.tick
+            || c.tick - p.tick > MAX_ANIMATED_DELTA
+            || (0..2).any(|d| {
+                c.arrived[d] < p.arrived[d]
+                    || c.passed[d] < p.passed[d]
+                    || c.arrived[d] - p.arrived[d] > MAX_ANIMATED_DELTA
+                    || c.passed[d] - p.passed[d] > MAX_ANIMATED_DELTA
+            })
     }
 
-    /// 清掉所有車，依真實排隊數直接擺好（沒有動畫）。
+    /// 清掉所有車，依真實排隊數直接擺好（沒有動畫）。舊畫法。
     fn rebuild(&mut self, queues: [usize; 2]) {
         self.cars.clear();
         self.peds.clear();
@@ -332,13 +425,131 @@ impl Scene {
             for _ in 0..q {
                 let ap = self.pick_arrival_approach(d);
                 let lane = self.pick_lane(ap);
-                self.spawn(ap, lane, CarMode::Queued, f64::INFINITY, 0.0);
+                self.spawn(ap, lane, f64::INFINITY, 0.0);
             }
         }
         self.retarget();
         for c in &mut self.cars {
             c.pos = c.target;
             c.v = 0.0;
+        }
+    }
+
+    /// 車道模式的重建：每條車道依 `queue` 與 `head` 直接擺好。
+    fn rebuild_lanes(&mut self, st: &LiveState) {
+        self.cars.clear();
+        self.peds.clear();
+        for lv in &st.lanes {
+            let lane = usize::from(lv.lane);
+            if lane >= self.lanes_n {
+                continue;
+            }
+            let ap = scene_ap(lv.approach);
+            for r in 0..(lv.queue as usize).min(LANE_CAP) {
+                let i = self.spawn(ap, lane, f64::INFINITY, 0.0);
+                self.cars[i].turn = lv.head.get(r).copied().unwrap_or(Turn::Straight);
+            }
+        }
+        self.retarget();
+        for c in &mut self.cars {
+            c.pos = c.target;
+            c.v = 0.0;
+        }
+    }
+
+    /// 這一筆上報裡駛離的一台：該來向該車道的隊首車起步；隊裡沒車就演成直接開過去的車。
+    fn depart(&mut self, dv: &DepartedVehicle) {
+        let ap = scene_ap(dv.approach);
+        let lane = usize::from(dv.lane);
+        if lane >= self.lanes_n {
+            return;
+        }
+        match self.lane_head(ap, lane) {
+            Some(i) => self.start_leaving(i, dv.turn),
+            None => {
+                let i = self.spawn(ap, lane, SPAWN, V_IN);
+                self.start_leaving(i, dv.turn);
+            }
+        }
+    }
+
+    fn lane_head(&self, ap: usize, lane: usize) -> Option<usize> {
+        self.cars
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| c.ap == ap && c.lane == lane && c.mode == CarMode::Queued)
+            .min_by_key(|(_, c)| c.id)
+            .map(|(i, _)| i)
+    }
+
+    /// 讓一台車依轉向開始駛離（軌跡從它現在的位置出發）。
+    fn start_leaving(&mut self, i: usize, turn: Turn) {
+        let n = self.lanes_n;
+        let c = &mut self.cars[i];
+        c.turn = turn;
+        c.mode = CarMode::Leaving;
+        c.path = Some(Path::build(n, c.lane, turn, c.pos));
+        c.dist = 0.0;
+    }
+
+    /// 用每條車道的台數與前 8 台轉向校正：缺的從畫面外補進來接隊尾，多的當作漏掉的駛離補演。
+    fn reconcile_lanes(&mut self, st: &LiveState) {
+        for lv in &st.lanes {
+            let lane = usize::from(lv.lane);
+            if lane >= self.lanes_n {
+                continue;
+            }
+            let ap = scene_ap(lv.approach);
+            let want = (lv.queue as usize).min(LANE_CAP);
+            let mut have = self.queued_in_lane(ap, lane);
+            if have > want {
+                let excess = have - want;
+                if excess <= MAX_MISSED_DEPART {
+                    for _ in 0..excess {
+                        if let Some(i) = self.lane_head(ap, lane) {
+                            let turn = self.cars[i].turn;
+                            self.start_leaving(i, turn);
+                        }
+                    }
+                } else {
+                    // 差太多不演：從隊尾拿掉
+                    while have > want {
+                        let tail = self
+                            .cars
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, c)| {
+                                c.ap == ap && c.lane == lane && c.mode == CarMode::Queued
+                            })
+                            .max_by_key(|(_, c)| c.id)
+                            .map(|(i, _)| i);
+                        match tail {
+                            Some(i) => {
+                                self.cars.swap_remove(i);
+                            }
+                            None => break,
+                        }
+                        have -= 1;
+                    }
+                }
+            }
+            while self.queued_in_lane(ap, lane) < want {
+                self.spawn(ap, lane, SPAWN, V_IN);
+            }
+            // 前幾台的轉向以感知層回報為準
+            let mut idx: Vec<usize> = self
+                .cars
+                .iter()
+                .enumerate()
+                .filter(|(_, c)| c.ap == ap && c.lane == lane && c.mode == CarMode::Queued)
+                .map(|(i, _)| i)
+                .collect();
+            idx.sort_by_key(|&i| self.cars[i].id);
+            for (r, &i) in idx.iter().enumerate() {
+                if let Some(&t) = lv.head.get(r) {
+                    self.cars[i].turn = t;
+                }
+            }
         }
     }
 
@@ -352,21 +563,21 @@ impl Scene {
             for k in 0..dp {
                 let delay = k as f64 * 0.8;
                 if let Some(i) = self.pick_departure(d) {
-                    let car = &mut self.cars[i];
-                    car.mode = CarMode::Leaving;
-                    car.delay = delay;
+                    self.start_leaving(i, Turn::Straight);
+                    self.cars[i].delay = delay;
                 } else if arrivals > 0 {
                     arrivals -= 1;
                     let ap = self.pick_arrival_approach(d);
                     let lane = self.pick_lane(ap);
-                    let i = self.spawn(ap, lane, CarMode::Leaving, SPAWN, V_IN);
+                    let i = self.spawn(ap, lane, SPAWN, V_IN);
+                    self.start_leaving(i, Turn::Straight);
                     self.cars[i].delay = delay;
                 }
             }
             for _ in 0..arrivals {
                 let ap = self.pick_arrival_approach(d);
                 let lane = self.pick_lane(ap);
-                self.spawn(ap, lane, CarMode::Queued, SPAWN, V_IN);
+                self.spawn(ap, lane, SPAWN, V_IN);
             }
 
             // 校正：可見排隊車數必須等於真實排隊數
@@ -374,7 +585,7 @@ impl Scene {
             while have < queues[d] {
                 let ap = self.pick_arrival_approach(d);
                 let lane = self.pick_lane(ap);
-                self.spawn(ap, lane, CarMode::Queued, SPAWN, V_IN);
+                self.spawn(ap, lane, SPAWN, V_IN);
                 have += 1;
             }
             while have > queues[d] {
@@ -399,7 +610,8 @@ impl Scene {
         }
     }
 
-    fn spawn(&mut self, ap: usize, lane: usize, mode: CarMode, pos: f64, v: f64) -> usize {
+    /// 在車道上生一台排隊中的車（位置 `pos`、速度 `v`）。
+    fn spawn(&mut self, ap: usize, lane: usize, pos: f64, v: f64) -> usize {
         let id = self.next_id;
         self.next_id += 1;
         let style = self.rng.below(CAR_STYLES);
@@ -408,11 +620,16 @@ impl Scene {
             ap,
             lane,
             pos,
+            lat: lanegeo::lane_lat(self.lanes_n, lane),
+            heading: 0.0,
             target: pos,
             v,
-            mode,
+            mode: CarMode::Queued,
             delay: 0.0,
             style,
+            turn: Turn::Straight,
+            path: None,
+            dist: 0.0,
         });
         self.cars.len() - 1
     }
@@ -435,12 +652,23 @@ impl Scene {
         approaches_of(d).iter().map(|&ap| self.queued_in(ap)).sum()
     }
 
+    /// 該進口的排隊總數（標籤顯示用）。車道模式取感知層回報的數字，不受實體化上限影響。
+    pub fn total_in(&self, ap: usize) -> usize {
+        if self.lane_mode {
+            self.lane_total[ap].iter().sum::<u32>() as usize
+        } else {
+            self.queued_in(ap)
+        }
+    }
+
     /// 該進口超出畫面、改用「+N」表示的台數。
     pub fn overflow(&self, ap: usize) -> usize {
-        self.cars
+        let visible = self
+            .cars
             .iter()
-            .filter(|c| c.ap == ap && c.mode == CarMode::Queued && c.target > VISIBLE_EDGE)
-            .count()
+            .filter(|c| c.ap == ap && c.mode == CarMode::Queued && c.target <= VISIBLE_EDGE)
+            .count();
+        self.total_in(ap).saturating_sub(visible)
     }
 
     /// 新到的車去哪個進口：較短的那邊；一樣長就輪流。
@@ -463,7 +691,7 @@ impl Scene {
         usize::from(self.flip_lane[ap])
     }
 
-    /// 放行哪一台：排隊較長的進口，隊首（編號最小）那台。
+    /// 放行哪一台：排隊較長的進口，隊首（編號最小）那台。舊畫法。
     fn pick_departure(&self, d: usize) -> Option<usize> {
         let [a, b] = approaches_of(d);
         let head = |ap: usize| {
@@ -491,7 +719,7 @@ impl Scene {
     /// 重新計算每台排隊車在車道上的目標位置（依到達順序）。
     fn retarget(&mut self) {
         for ap in 0..4 {
-            for lane in 0..2 {
+            for lane in 0..lanegeo::MAX_LANES {
                 let mut idx: Vec<usize> = self
                     .cars
                     .iter()
@@ -600,23 +828,44 @@ impl Scene {
                     if c.delay > 0.0 {
                         c.delay -= dt;
                         c.v = 0.0;
-                    } else {
-                        c.v = (c.v + ACC_OUT * dt).min(V_OUT);
-                        c.pos -= c.v * dt;
+                    } else if let Some(p) = &c.path {
+                        // 進彎前先減速、出彎後再加速；直行一路加速
+                        let in_turn = c.turn != Turn::Straight
+                            && c.dist >= p.arc_start - TURN_BRAKE_DIST
+                            && c.dist <= p.arc_end;
+                        let cap = match (in_turn, c.turn) {
+                            (true, Turn::Left) => V_LEFT,
+                            (true, Turn::Right) => V_RIGHT,
+                            _ => V_OUT,
+                        };
+                        c.v = if c.v < cap {
+                            (c.v + ACC_OUT * dt).min(cap)
+                        } else {
+                            (c.v - DEC_TURN * dt).max(cap)
+                        };
+                        c.dist += c.v * dt;
+                        let (lat, s, h) = p.at(c.dist);
+                        c.lat = lat;
+                        c.pos = s;
+                        c.heading = h;
                     }
                 }
             }
         }
-        self.cars.retain(|c| c.pos > EXIT);
+        self.cars.retain(|c| match (&c.mode, &c.path) {
+            (CarMode::Leaving, Some(p)) => c.dist < p.total(),
+            (CarMode::Leaving, None) => c.pos > EXIT,
+            _ => true,
+        });
 
-        // 同車道前後車保持最小車距
+        // 同車道前後車保持最小車距（還在車道直線上的車才算，已經轉出去的不擋後車）
         for ap in 0..4 {
-            for lane in 0..2 {
+            for lane in 0..lanegeo::MAX_LANES {
                 let mut idx: Vec<usize> = self
                     .cars
                     .iter()
                     .enumerate()
-                    .filter(|(_, c)| c.ap == ap && c.lane == lane)
+                    .filter(|(_, c)| c.ap == ap && c.lane == lane && c.on_lane_line())
                     .map(|(i, _)| i)
                     .collect();
                 idx.sort_by(|&a, &b| self.cars[a].pos.total_cmp(&self.cars[b].pos));
@@ -754,7 +1003,7 @@ mod tests {
     use super::*;
     use signalforge_shared::{
         Mode, PerDir, Scenario,
-        api::{Cooldowns, SensorView},
+        api::{Cooldowns, LaneView, SensorView},
     };
 
     fn state(tick: u64, q: (u32, u32), arrived: (u64, u64), passed: (u64, u64)) -> LiveState {
@@ -1061,5 +1310,257 @@ mod tests {
         }
         assert!(s.lamps[0][2] > 0.99);
         assert!(s.lamps[1][0] > 0.99);
+    }
+
+    // ---- 車道模式
+
+    fn lane_view(ap: Approach, lane: u8, queue: u32, head: &[Turn]) -> LaneView {
+        LaneView {
+            approach: ap,
+            lane,
+            queue,
+            head: head.to_vec(),
+        }
+    }
+
+    /// 兩車道的狀態：`spec` 依序是 (來向, 車道, 台數, 前幾台轉向)。
+    fn lane_state(
+        tick: u64,
+        seq: u32,
+        spec: &[(Approach, u8, u32, &[Turn])],
+        departed: &[(Approach, u8, Turn)],
+    ) -> LiveState {
+        let mut st = state(tick, (0, 0), (tick, tick), (0, 0));
+        st.lanes_per_approach = 2;
+        st.report_seq = seq;
+        st.lanes = spec
+            .iter()
+            .map(|&(a, l, q, h)| lane_view(a, l, q, h))
+            .collect();
+        st.departed = departed
+            .iter()
+            .map(|&(approach, lane, turn)| DepartedVehicle {
+                approach,
+                lane,
+                turn,
+            })
+            .collect();
+        st
+    }
+
+    fn cars_in(s: &Scene, ap: usize, lane: usize) -> Vec<&Car> {
+        let mut v: Vec<&Car> = s
+            .cars
+            .iter()
+            .filter(|c| c.ap == ap && c.lane == lane && c.mode == CarMode::Queued)
+            .collect();
+        v.sort_by_key(|c| c.id);
+        v
+    }
+
+    #[test]
+    fn 車道模式依每車道台數與轉向擺車() {
+        let mut s = Scene::new();
+        let st = lane_state(
+            1,
+            1,
+            &[
+                (
+                    Approach::South,
+                    0,
+                    3,
+                    &[Turn::Left, Turn::Straight, Turn::Left],
+                ),
+                (Approach::South, 1, 2, &[Turn::Right, Turn::Straight]),
+                (Approach::East, 1, 1, &[Turn::Right]),
+            ],
+            &[],
+        );
+        s.on_state(&st);
+        assert!(s.lane_mode);
+        assert_eq!(s.lanes_n, 2);
+        let south0: Vec<Turn> = cars_in(&s, scene_ap(Approach::South), 0)
+            .iter()
+            .map(|c| c.turn)
+            .collect();
+        assert_eq!(south0, [Turn::Left, Turn::Straight, Turn::Left]);
+        assert_eq!(cars_in(&s, scene_ap(Approach::South), 1).len(), 2);
+        assert_eq!(
+            cars_in(&s, scene_ap(Approach::East), 1)[0].turn,
+            Turn::Right
+        );
+        // 標籤的總數取自感知層回報
+        assert_eq!(s.total_in(scene_ap(Approach::South)), 5);
+        assert_eq!(s.total_in(scene_ap(Approach::North)), 0);
+        // 第一筆直接擺好，沒有動畫
+        assert!(s.cars.iter().all(|c| c.pos == c.target));
+    }
+
+    #[test]
+    fn 駛離事件讓該車道隊首起步且各車道同時() {
+        let mut s = Scene::new();
+        let spec0: [(Approach, u8, u32, &[Turn]); 2] = [
+            (
+                Approach::South,
+                0,
+                3,
+                &[Turn::Left, Turn::Straight, Turn::Straight],
+            ),
+            (
+                Approach::South,
+                1,
+                3,
+                &[Turn::Right, Turn::Straight, Turn::Straight],
+            ),
+        ];
+        s.on_state(&lane_state(1, 1, &spec0, &[]));
+        let ap = scene_ap(Approach::South);
+        let head0 = cars_in(&s, ap, 0)[0].id;
+        let head1 = cars_in(&s, ap, 1)[0].id;
+
+        let spec1: [(Approach, u8, u32, &[Turn]); 2] = [
+            (Approach::South, 0, 2, &[Turn::Straight, Turn::Straight]),
+            (Approach::South, 1, 2, &[Turn::Straight, Turn::Straight]),
+        ];
+        let st = lane_state(
+            2,
+            2,
+            &spec1,
+            &[
+                (Approach::South, 0, Turn::Left),
+                (Approach::South, 1, Turn::Right),
+            ],
+        );
+        s.on_state(&st);
+        let leaving: Vec<&Car> = s
+            .cars
+            .iter()
+            .filter(|c| c.mode == CarMode::Leaving)
+            .collect();
+        assert_eq!(leaving.len(), 2);
+        assert!(leaving.iter().all(|c| c.delay == 0.0), "同時起步，不錯開");
+        let l0 = leaving.iter().find(|c| c.id == head0).unwrap();
+        let l1 = leaving.iter().find(|c| c.id == head1).unwrap();
+        assert_eq!((l0.turn, l1.turn), (Turn::Left, Turn::Right));
+
+        // 同一筆（report_seq 相同）重複推送不會再放行
+        s.on_state(&st);
+        assert_eq!(
+            s.cars.iter().filter(|c| c.mode == CarMode::Leaving).count(),
+            2
+        );
+        assert_eq!(cars_in(&s, ap, 0).len(), 2);
+
+        // 左轉車開進左手邊的出口、右轉車開進右手邊的出口，最後離開畫面
+        let (mut left_max, mut right_max) = (0.0_f64, 0.0_f64);
+        for _ in 0..(60 * 6) {
+            s.update(1.0 / 60.0);
+            for c in &s.cars {
+                if c.id == head0 {
+                    left_max = left_max.max(-c.lat);
+                }
+                if c.id == head1 {
+                    right_max = right_max.max(c.lat);
+                }
+            }
+        }
+        assert!(
+            left_max > 300.0 && right_max > 300.0,
+            "{left_max} {right_max}"
+        );
+        assert!(s.cars.iter().all(|c| c.mode == CarMode::Queued));
+        // 後車補位到隊首
+        assert_eq!(cars_in(&s, ap, 0)[0].target, SLOT0);
+        assert_eq!(cars_in(&s, ap, 0)[0].pos, SLOT0);
+    }
+
+    #[test]
+    fn 方向燈只在要轉彎且還沒轉完時打() {
+        let mut s = Scene::new();
+        s.on_state(&lane_state(
+            1,
+            1,
+            &[(Approach::North, 0, 2, &[Turn::Left, Turn::Straight])],
+            &[],
+        ));
+        let ap = scene_ap(Approach::North);
+        let cars = cars_in(&s, ap, 0);
+        assert_eq!(cars[0].signaling(), Some(Turn::Left));
+        assert_eq!(cars[1].signaling(), None);
+        s.on_state(&lane_state(
+            2,
+            2,
+            &[(Approach::North, 0, 1, &[Turn::Straight])],
+            &[(Approach::North, 0, Turn::Left)],
+        ));
+        let id = s
+            .cars
+            .iter()
+            .find(|c| c.mode == CarMode::Leaving)
+            .unwrap()
+            .id;
+        assert_eq!(
+            s.cars.iter().find(|c| c.id == id).unwrap().signaling(),
+            Some(Turn::Left)
+        );
+        for _ in 0..(60 * 4) {
+            s.update(1.0 / 60.0);
+            if let Some(c) = s.cars.iter().find(|c| c.id == id)
+                && c.dist > c.path.as_ref().unwrap().arc_end
+            {
+                assert_eq!(c.signaling(), None, "轉完彎就關方向燈");
+            }
+        }
+    }
+
+    #[test]
+    fn 隊裡沒車的駛離演成直接開過去() {
+        let mut s = Scene::new();
+        s.on_state(&lane_state(1, 1, &[(Approach::West, 1, 0, &[])], &[]));
+        s.on_state(&lane_state(
+            2,
+            2,
+            &[(Approach::West, 1, 0, &[])],
+            &[(Approach::West, 1, Turn::Right)],
+        ));
+        assert_eq!(s.cars.len(), 1);
+        assert_eq!(s.cars[0].mode, CarMode::Leaving);
+        assert_eq!(s.cars[0].turn, Turn::Right);
+    }
+
+    #[test]
+    fn 車道數改變或回到舊感知層會重建() {
+        let mut s = Scene::new();
+        s.on_state(&lane_state(
+            1,
+            1,
+            &[(Approach::South, 0, 2, &[]), (Approach::South, 1, 2, &[])],
+            &[],
+        ));
+        assert!(s.lane_mode);
+        // 退回舊格式：lanes 是空的
+        s.on_state(&state(2, (5, 0), (5, 0), (0, 0)));
+        assert!(!s.lane_mode);
+        assert_eq!(s.lanes_n, 2);
+        assert_eq!(queued(&s, 0), 5);
+        assert!(s.cars.iter().all(|c| c.turn == Turn::Straight));
+        // 三車道
+        let mut st = lane_state(3, 2, &[(Approach::South, 2, 1, &[Turn::Right])], &[]);
+        st.lanes_per_approach = 3;
+        s.on_state(&st);
+        assert_eq!((s.lane_mode, s.lanes_n), (true, 3));
+        assert_eq!(s.cars.len(), 1);
+        assert_eq!(s.cars[0].lane, 2);
+    }
+
+    #[test]
+    fn 深隊列只實體化部分車但標籤與加號用真實數字() {
+        let mut s = Scene::new();
+        s.on_state(&lane_state(1, 1, &[(Approach::East, 0, 60, &[])], &[]));
+        let ap = scene_ap(Approach::East);
+        assert_eq!(s.cars.len(), LANE_CAP);
+        assert_eq!(s.total_in(ap), 60);
+        let visible = s.cars.iter().filter(|c| c.target <= VISIBLE_EDGE).count();
+        assert_eq!(s.overflow(ap), 60 - visible);
     }
 }

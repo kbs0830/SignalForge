@@ -292,6 +292,74 @@ pub fn detail_rows(e: &ExperimentSummary) -> Vec<(String, String, String)> {
     ]
 }
 
+// ---------------------------------------------------------------- 車道設定與依轉向的等待
+
+/// 這次實驗的車道與轉向設定，一行文字。舊紀錄（單一隊伍模型）沒有這些欄位。
+pub fn lane_setup_label(e: &ExperimentSummary) -> String {
+    let Some(n) = e.lanes_per_approach else {
+        return "舊模型（單一隊伍）".to_string();
+    };
+    let mut s = format!("{n} 車道／來向");
+    if let (Some(l), Some(r)) = (e.turn_left, e.turn_right) {
+        let straight = (1.0 - l - r).max(0.0);
+        s.push_str(&format!(
+            "，左 {:.0}%／直 {:.0}%／右 {:.0}%",
+            l * 100.0,
+            straight * 100.0,
+            r * 100.0
+        ));
+    }
+    if let Some(h) = e.left_turn_headway_s {
+        s.push_str(&format!("，對向有車時左轉間隔 {h} 秒"));
+    }
+    s
+}
+
+/// 依轉向的平均等待：左／直／右各一列，固定與智慧各一個值。
+#[derive(Debug, Clone, PartialEq)]
+pub struct TurnWaitRow {
+    pub label: &'static str,
+    pub fixed: Option<f64>,
+    pub smart: Option<f64>,
+}
+
+impl TurnWaitRow {
+    pub fn change(&self) -> Option<f64> {
+        pct_change(self.fixed, self.smart)
+    }
+
+    pub fn trend(&self) -> Option<Trend> {
+        self.change().map(|p| trend(p, Better::Lower))
+    }
+}
+
+/// 三個轉向的平均等待。兩邊都沒有任何轉向的值（舊紀錄）時回傳空，畫面就不顯示這一塊。
+pub fn turn_wait_rows(e: &ExperimentSummary) -> Vec<TurnWaitRow> {
+    let (f, s) = (&e.fixed.avg_wait_by_turn, &e.smart.avg_wait_by_turn);
+    let rows = vec![
+        TurnWaitRow {
+            label: "左轉",
+            fixed: f.left,
+            smart: s.left,
+        },
+        TurnWaitRow {
+            label: "直行",
+            fixed: f.straight,
+            smart: s.straight,
+        },
+        TurnWaitRow {
+            label: "右轉",
+            fixed: f.right,
+            smart: s.right,
+        },
+    ];
+    if rows.iter().all(|r| r.fixed.is_none() && r.smart.is_none()) {
+        Vec::new()
+    } else {
+        rows
+    }
+}
+
 // ---------------------------------------------------------------- 長條比例尺
 
 /// 長條長度（CSS 像素）：`value ÷ max × avail`。沒有值、為 0 或 `max` 無效時為 0；
@@ -502,7 +570,7 @@ mod tests {
         assert_eq!(fmt_value(Some(-1234.0), 0), "-1,234");
         assert_eq!(fmt_value(None, 1), "—");
         assert_eq!(fmt_value(Some(f64::NAN), 1), "—");
-        assert_eq!(fmt_ms(3.14), "3.1 ms");
+        assert_eq!(fmt_ms(2.72), "2.7 ms");
         assert_eq!(fmt_ms(12.4), "12 ms");
         assert_eq!(fmt_ms(12_345.0), "12,345 ms");
         assert_eq!(fmt_ms(f64::NAN), "—");
@@ -514,6 +582,43 @@ mod tests {
         assert_eq!(fmt_duration(90), "1 分 30 秒");
         assert_eq!(fmt_interval(0), "無救護車");
         assert_eq!(fmt_interval(120), "每 120 秒一台");
+    }
+
+    #[test]
+    fn 舊紀錄沒有車道設定也沒有轉向等待() {
+        let e = sample();
+        assert_eq!(lane_setup_label(&e), "舊模型（單一隊伍）");
+        assert!(turn_wait_rows(&e).is_empty());
+    }
+
+    #[test]
+    fn 車道設定與依轉向的等待() {
+        use signalforge_shared::api::TurnWaits;
+        let mut e = sample();
+        e.lanes_per_approach = Some(2);
+        e.turn_left = Some(0.2);
+        e.turn_right = Some(0.15);
+        e.left_turn_headway_s = Some(4);
+        assert_eq!(
+            lane_setup_label(&e),
+            "2 車道／來向，左 20%／直 65%／右 15%，對向有車時左轉間隔 4 秒"
+        );
+        e.fixed.avg_wait_by_turn = TurnWaits {
+            left: Some(50.0),
+            straight: Some(40.0),
+            right: None,
+        };
+        e.smart.avg_wait_by_turn = TurnWaits {
+            left: Some(30.0),
+            straight: Some(44.0),
+            right: Some(10.0),
+        };
+        let rows = turn_wait_rows(&e);
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0].trend(), Some(Trend::Improved));
+        assert_eq!(rows[1].trend(), Some(Trend::Worse));
+        // 一邊沒有值就不算變化，也不猜
+        assert_eq!(rows[2].change(), None);
     }
 
     #[test]

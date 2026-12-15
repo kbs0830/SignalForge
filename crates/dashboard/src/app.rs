@@ -40,7 +40,7 @@ pub fn App() -> impl IntoView {
             <Header />
             <main class="mx-auto flex max-w-[1520px] flex-col gap-3 px-3 pb-12 pt-3 sm:px-5 lg:gap-4">
                 <Banners />
-                <div class="flex flex-col gap-3 lg:grid lg:grid-cols-[minmax(0,1fr)_minmax(360px,420px)] lg:items-start lg:gap-4">
+                <div class="flex flex-col gap-3 lg:grid lg:grid-cols-[minmax(0,1fr)_minmax(360px,420px)] lg:items-stretch lg:gap-4">
                     <div class="contents min-w-0 lg:flex lg:flex-col lg:gap-4">
                         <ScenePanel />
                         <ChartPanel />

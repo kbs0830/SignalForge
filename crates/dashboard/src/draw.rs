@@ -5,16 +5,17 @@
 
 use std::f64::consts::{PI, TAU};
 
-use signalforge_shared::{Direction, Lamp};
+use signalforge_shared::{Direction, Lamp, Turn};
 use web_sys::{CanvasRenderingContext2d, HtmlCanvasElement};
 
 use crate::gfx::{
     AMB_BLUE, AMB_RED, Ctx2dExt, EW_COLOR, Fit, GREEN, NS_COLOR, RED, Rgb, YELLOW, context_2d,
     fit_canvas, make_canvas, rgba,
 };
+use crate::lanegeo::{lane_edge, lane_use};
 use crate::scene::{
     AMB_LEN, AMB_W, CAR_LEN, CAR_STYLES, CAR_W, CENTER, CROSS_FAR, CROSS_MID, CROSS_NEAR, CarMode,
-    HALF_MEDIAN, HALF_ROAD, LANE_LAT, Lcg, STOP_LINE, Scene, WORLD, approach_angle, approach_dir,
+    HALF_MEDIAN, HALF_ROAD, Lcg, STOP_LINE, Scene, WORLD, approach_angle, approach_dir,
     approach_name, to_world, waiting_spots,
 };
 
@@ -30,11 +31,14 @@ const CAR_COLORS: [(&str, &str); CAR_STYLES] = [
     ("#6b7f94", "#7c90a5"),
 ];
 
+/// 方向燈的琥珀色。
+const TURN_SIGNAL: Rgb = (255, 176, 32);
+
 const PED_TONES: [&str; 4] = ["#e8eef5", "#ffd9a0", "#bcd7f2", "#f5b8a6"];
 
 /// 號誌燈頭離路口中心的位置（進口座標）。
-const HEAD_LAT: f64 = 102.0;
-const HEAD_S: f64 = 142.0;
+const HEAD_LAT: f64 = HALF_ROAD + 18.0;
+const HEAD_S: f64 = STOP_LINE + 26.0;
 
 pub struct SceneRenderer {
     ctx: Option<CanvasRenderingContext2d>,
@@ -45,6 +49,8 @@ struct Background {
     canvas: HtmlCanvasElement,
     px_w: u32,
     px_h: u32,
+    /// 畫背景時的每來向車道數；改變就要重畫。
+    lanes: usize,
 }
 
 impl Default for SceneRenderer {
@@ -76,9 +82,9 @@ impl SceneRenderer {
         if self
             .bg
             .as_ref()
-            .is_none_or(|b| b.px_w != fit.px_w || b.px_h != fit.px_h)
+            .is_none_or(|b| b.px_w != fit.px_w || b.px_h != fit.px_h || b.lanes != scene.lanes_n)
         {
-            self.bg = build_background(fit);
+            self.bg = build_background(fit, scene.lanes_n);
         }
 
         // 世界座標 → 畫布像素：等比縮放並置中
@@ -122,7 +128,7 @@ impl SceneRenderer {
     }
 }
 
-fn build_background(fit: Fit) -> Option<Background> {
+fn build_background(fit: Fit, lanes: usize) -> Option<Background> {
     let canvas = make_canvas(fit.px_w, fit.px_h)?;
     let ctx = context_2d(&canvas)?;
     let s = (f64::from(fit.px_w) / WORLD).min(f64::from(fit.px_h) / WORLD);
@@ -136,17 +142,18 @@ fn build_background(fit: Fit) -> Option<Background> {
         f64::from(fit.px_h),
     );
     ctx.xform(s, 0.0, 0.0, s, ox, oy);
-    paint_background(&ctx);
+    paint_background(&ctx, lanes);
     Some(Background {
         canvas,
         px_w: fit.px_w,
         px_h: fit.px_h,
+        lanes,
     })
 }
 
 // ---------------------------------------------------------------- 靜態背景
 
-fn paint_background(ctx: &CanvasRenderingContext2d) {
+fn paint_background(ctx: &CanvasRenderingContext2d, lanes: usize) {
     ctx.fill_rect_c("#0b1016", 0.0, 0.0, WORLD, WORLD);
 
     // 柏油路面（先畫路，街區再蓋上去，街區的圓角才會露出路面）
@@ -173,7 +180,7 @@ fn paint_background(ctx: &CanvasRenderingContext2d) {
         ctx.save();
         let _ = ctx.translate(CENTER, CENTER);
         let _ = ctx.rotate(approach_angle(ap));
-        paint_arm(ctx);
+        paint_arm(ctx, lanes);
         ctx.restore();
     }
 
@@ -186,8 +193,8 @@ fn paint_background(ctx: &CanvasRenderingContext2d) {
     }
 }
 
-/// 一個進口方向（進口座標，往 +s 延伸）的標線與斑馬線。
-fn paint_arm(ctx: &CanvasRenderingContext2d) {
+/// 一個進口方向（進口座標，往 +s 延伸）的標線與斑馬線。`n` 是每來向車道數。
+fn paint_arm(ctx: &CanvasRenderingContext2d, n: usize) {
     let far = 520.0;
     // 中央分隔帶（救護車插隊用）與雙黃線
     ctx.fill_rect_c(
@@ -200,17 +207,34 @@ fn paint_arm(ctx: &CanvasRenderingContext2d) {
     let yellow = "rgba(234,179,8,0.82)";
     ctx.fill_rect_c(yellow, -HALF_MEDIAN - 1.6, CROSS_FAR, 2.2, far - CROSS_FAR);
     ctx.fill_rect_c(yellow, HALF_MEDIAN - 0.6, CROSS_FAR, 2.2, far - CROSS_FAR);
-    // 同向車道分隔虛線（進口與出口各一條）
-    let white = "rgba(226,232,240,0.5)";
-    let mut y = 150.0;
-    while y < far {
-        for x in [-46.0, 46.0] {
-            ctx.fill_rect_c(white, x - 1.0, y, 2.0, 22.0);
+
+    let used = lane_edge(n, n);
+    // 沒用到的外側路面（車道少時）當路肩，顏色略深
+    if used < HALF_ROAD - 0.5 {
+        for sign in [-1.0, 1.0] {
+            let x0 = if sign > 0.0 { used } else { -HALF_ROAD };
+            ctx.fill_rect_c("#1a2027", x0, CROSS_FAR, HALF_ROAD - used, far - CROSS_FAR);
         }
-        y += 42.0;
     }
-    // 路緣實線
+    // 同向車道分隔虛線（進口與出口各一組）
+    let white = "rgba(226,232,240,0.5)";
+    for i in 1..n {
+        let edge = lane_edge(n, i);
+        let mut y = CROSS_FAR + 24.0;
+        while y < far {
+            for x in [-edge, edge] {
+                ctx.fill_rect_c(white, x - 1.0, y, 2.0, 22.0);
+            }
+            y += 42.0;
+        }
+    }
+    // 車道最外緣（有路肩時）與路緣實線
     let edge = "rgba(226,232,240,0.34)";
+    if used < HALF_ROAD - 0.5 {
+        for x in [-used, used] {
+            ctx.fill_rect_c(white, x - 1.0, CROSS_FAR, 2.0, far - CROSS_FAR);
+        }
+    }
     for x in [-HALF_ROAD + 2.0, HALF_ROAD - 4.2] {
         ctx.fill_rect_c(edge, x, CROSS_FAR, 2.2, far - CROSS_FAR);
     }
@@ -219,7 +243,7 @@ fn paint_arm(ctx: &CanvasRenderingContext2d) {
         "rgba(241,245,249,0.92)",
         HALF_MEDIAN + 2.0,
         STOP_LINE,
-        HALF_ROAD - HALF_MEDIAN - 4.0,
+        used - HALF_MEDIAN - 3.0,
         5.0,
     );
     // 斑馬線：條紋沿著車流方向，行人橫向通過
@@ -234,25 +258,66 @@ fn paint_arm(ctx: &CanvasRenderingContext2d) {
         );
         x += 14.0;
     }
-    // 車道直行箭頭（淡淡的，隊伍會蓋掉大部分）
-    for lat in LANE_LAT {
-        paint_arrow(ctx, lat, 262.0);
+    // 車道指向箭頭（左、直、右依車道用途）
+    for lane in 0..n {
+        let lat = crate::lanegeo::lane_lat(n, lane);
+        for s in [214.0, 392.0] {
+            paint_lane_arrow(ctx, lat, s, lane_use(n, lane));
+        }
     }
 }
 
-fn paint_arrow(ctx: &CanvasRenderingContext2d, lat: f64, s: f64) {
-    // 箭頭朝路口中心（-s 方向）
-    ctx.fill_c("rgba(226,232,240,0.22)");
+/// 一個箭頭頭：尖端在 `(x, y)`，朝 `(dx, dy)`（單位向量）。
+fn arrow_head(
+    ctx: &CanvasRenderingContext2d,
+    (x, y): (f64, f64),
+    (dx, dy): (f64, f64),
+    len: f64,
+    half_w: f64,
+) {
+    let (bx, by) = (x - dx * len, y - dy * len);
+    let (px, py) = (-dy, dx);
     ctx.begin_path();
-    ctx.move_to(lat, s - 22.0);
-    ctx.line_to(lat + 8.0, s - 6.0);
-    ctx.line_to(lat + 3.0, s - 6.0);
-    ctx.line_to(lat + 3.0, s + 14.0);
-    ctx.line_to(lat - 3.0, s + 14.0);
-    ctx.line_to(lat - 3.0, s - 6.0);
-    ctx.line_to(lat - 8.0, s - 6.0);
+    ctx.move_to(x, y);
+    ctx.line_to(bx + px * half_w, by + py * half_w);
+    ctx.line_to(bx - px * half_w, by - py * half_w);
     ctx.close_path();
     ctx.fill();
+}
+
+/// 車道上的指向箭頭。畫在進口座標：車頭朝 `-s`（畫面上方），`(左, 直, 右)` 決定要畫哪幾個方向。
+fn paint_lane_arrow(
+    ctx: &CanvasRenderingContext2d,
+    lat: f64,
+    s: f64,
+    (left, straight, right): (bool, bool, bool),
+) {
+    let col = "rgba(226,232,240,0.46)";
+    ctx.fill_c(col);
+    ctx.stroke_c(col, 3.4);
+    ctx.set_line_cap("butt");
+    // 主幹：只有轉彎時縮短，讓分支從幹的上端岔出去
+    let top = if straight { s - 6.0 } else { s + 2.0 };
+    ctx.begin_path();
+    ctx.move_to(lat, s + 22.0);
+    ctx.line_to(lat, top);
+    ctx.stroke();
+    if straight {
+        arrow_head(ctx, (lat, s - 24.0), (0.0, -1.0), 15.0, 7.5);
+    }
+    for (on, sign) in [(left, -1.0), (right, 1.0)] {
+        if !on {
+            continue;
+        }
+        let (bx, by) = (lat + sign * 11.0, s - 9.0);
+        ctx.begin_path();
+        ctx.move_to(lat, top + 3.0);
+        ctx.line_to(bx, by);
+        ctx.stroke();
+        let len = 11.0_f64.hypot(12.0);
+        let dir = (sign * 11.0 / len, -12.0 / len);
+        arrow_head(ctx, (bx + dir.0 * 7.0, by + dir.1 * 7.0), dir, 11.0, 6.0);
+    }
 }
 
 /// 一個街區象限。`(sx, sy)` 是這個象限相對路口中心的方向。
@@ -450,19 +515,23 @@ impl Painter<'_> {
 
     fn cars(&self) {
         let ctx = self.ctx;
+        let scene = self.scene;
         for ap in 0..4 {
             ctx.save();
             let _ = ctx.translate(CENTER, CENTER);
             let _ = ctx.rotate(approach_angle(ap));
-            for c in self.scene.cars.iter().filter(|c| c.ap == ap) {
+            for c in scene.cars.iter().filter(|c| c.ap == ap) {
                 // 畫面外的車不畫
-                if c.pos > 560.0 || c.pos < -560.0 {
+                if c.pos.abs() > 560.0 || c.lat.abs() > 560.0 {
                     continue;
                 }
-                let (x, y) = (LANE_LAT[c.lane], c.pos);
                 let (body, light) = CAR_COLORS[c.style % CAR_STYLES];
                 let stopped = c.mode == CarMode::Queued && c.v < 6.0;
                 let (hw, hl) = (CAR_W / 2.0, CAR_LEN / 2.0);
+                ctx.save();
+                let _ = ctx.translate(c.lat, c.pos);
+                let _ = ctx.rotate(c.heading);
+                let (x, y) = (0.0, 0.0);
                 ctx.fill_rrect(
                     "rgba(0,0,0,0.38)",
                     x - hw + 1.5,
@@ -509,6 +578,22 @@ impl Painter<'_> {
                 if stopped {
                     ctx.glow(x, y + hl + 3.0, 12.0, RED, 0.22);
                 }
+                // 方向燈：要轉彎的車前後角閃爍（車頭朝 -y，左轉在 -x 側）
+                if let Some(turn) = c.signaling() {
+                    let on = scene.reduced_motion
+                        || (scene.time * 2.6 + c.id as f64 * 0.37).fract() < 0.55;
+                    let side = if turn == Turn::Left { -1.0 } else { 1.0 };
+                    let sx = side * (hw - 1.4);
+                    for sy in [-hl + 2.6, hl - 2.8] {
+                        if on {
+                            ctx.glow(x + sx, y + sy, 15.0, TURN_SIGNAL, 0.55);
+                            ctx.fill_circle("rgba(255,184,40,1)", x + sx, y + sy, 2.6);
+                        } else {
+                            ctx.fill_circle("rgba(120,76,12,0.65)", x + sx, y + sy, 2.2);
+                        }
+                    }
+                }
+                ctx.restore();
             }
             ctx.restore();
         }
@@ -725,7 +810,7 @@ impl Painter<'_> {
             } else {
                 EW_COLOR
             };
-            let n = scene.queued_in(ap);
+            let n = scene.total_in(ap);
             let (x, y) = to_world(ap, -46.0, 474.0);
             let text = format!("{} {}", approach_name(ap), n);
             let w = ctx.text_width(&text, px, "600") + px * 1.0;

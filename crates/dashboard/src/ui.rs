@@ -998,12 +998,16 @@ pub fn EventsPanel() -> impl IntoView {
     let sig = expect_context::<Sig>();
     let events = sig.events;
     view! {
-        <Panel title="事件紀錄" hint="最近 20 筆" class="order-6 lg:order-none">
+        <Panel
+            title="事件紀錄"
+            hint="最近 20 筆"
+            class="order-6 lg:order-none lg:flex lg:min-h-[160px] lg:grow lg:basis-0 lg:flex-col"
+        >
             <Show
                 when=move || !events.with(Vec::is_empty)
                 fallback=|| view! { <p class="py-4 text-center text-xs text-slate-500">"等待事件…"</p> }
             >
-                <ul class="max-h-[340px] divide-y divide-white/[0.05] overflow-y-auto pr-1">
+                <ul class="max-h-[340px] divide-y divide-white/[0.05] overflow-y-auto pr-1 lg:max-h-none lg:min-h-0 lg:flex-1">
                     <For each=move || events.get() key=|e| e.id let:ev>
                         {
                             let (label, tone) = kind_style(ev.kind);

@@ -15,9 +15,9 @@ use wasm_bindgen::JsValue;
 use web_sys::{CanvasRenderingContext2d, HtmlCanvasElement};
 
 use crate::exp_fmt::{
-    HistRow, MetricRow, Trend, align_histograms, bar_len, detail_rows, export_url, fmt_duration,
-    fmt_int, fmt_interval, fmt_ms, fmt_pct, fmt_speedup, fmt_value, label_every, metric_rows,
-    nice_ceil,
+    HistRow, MetricRow, Trend, TurnWaitRow, align_histograms, bar_len, detail_rows, export_url,
+    fmt_duration, fmt_int, fmt_interval, fmt_ms, fmt_pct, fmt_speedup, fmt_value, label_every,
+    lane_setup_label, metric_rows, nice_ceil, turn_wait_rows,
 };
 use crate::gfx::{Ctx2dExt, Fit, NS_COLOR, Rgb, context_2d, fit_canvas, rgba};
 use crate::net::fetch_experiments;
@@ -309,6 +309,27 @@ fn DeltaCard(row: MetricRow) -> impl IntoView {
     }
 }
 
+/// 依轉向的平均等待：左／直／右各一格，固定與智慧並排，下面是變化百分比。
+#[component]
+fn TurnWaitCard(row: TurnWaitRow) -> impl IntoView {
+    let trend = row.trend();
+    let color = trend_class(trend);
+    let pct = fmt_pct(row.change());
+    let word = trend.map_or("", Trend::label);
+    view! {
+        <li class="min-w-0 rounded-lg border border-white/[0.06] bg-ink-900/60 p-3">
+            <p class="stat-label">{row.label}</p>
+            <p class="mt-1 flex flex-wrap items-baseline gap-x-2">
+                <span class=format!("text-lg font-bold leading-none tabular-nums {color}")>{pct}</span>
+                <span class=format!("text-[11px] font-medium {color}")>{word}</span>
+            </p>
+            <p class="mt-1.5 text-[11px] leading-snug text-slate-500">
+                "固定 " {fmt_value(row.fixed, 1)} " → 智慧 " {fmt_value(row.smart, 1)} " 秒"
+            </p>
+        </li>
+    }
+}
+
 #[component]
 fn TimingItem(label: &'static str, #[prop(into)] value: String) -> impl IntoView {
     view! {
@@ -367,7 +388,9 @@ fn ExperimentBody(exp: ExperimentSummary) -> impl IntoView {
         ("模擬時長", fmt_duration(exp.duration_s)),
         ("救護車", fmt_interval(exp.ambulance_every_s)),
         ("建立時間", fmt_local(exp.created_ms)),
+        ("車道與轉向", lane_setup_label(&exp)),
     ];
+    let turn_rows = turn_wait_rows(&exp);
     let unfinished_f = fmt_int(exp.fixed.unfinished);
     let unfinished_s = fmt_int(exp.smart.unfinished);
     let id = exp.id;
@@ -392,9 +415,9 @@ fn ExperimentBody(exp: ExperimentSummary) -> impl IntoView {
                 .into_iter()
                 .map(|(k, v)| {
                     view! {
-                        <div class="flex items-baseline gap-1.5">
+                        <div class="flex min-w-0 items-baseline gap-1.5">
                             <dt class="text-slate-500">{k}</dt>
-                            <dd class="font-mono tabular-nums text-slate-200">{v}</dd>
+                            <dd class="min-w-0 break-words font-mono tabular-nums text-slate-200">{v}</dd>
                         </div>
                     }
                 })
@@ -408,6 +431,23 @@ fn ExperimentBody(exp: ExperimentSummary) -> impl IntoView {
         <p class="mt-2 text-[11px] leading-relaxed text-slate-500">
             "百分比 = (智慧 − 固定) ÷ 固定，照實驗數字計算；變差也照實顯示。「—」表示沒有值或固定值為 0。"
         </p>
+
+        {(!turn_rows.is_empty())
+            .then(|| {
+                view! {
+                    <h3 class="mb-2 mt-4 text-xs font-semibold text-slate-300">"依轉向的平均等待（一般車輛）"</h3>
+                    <ul class="grid grid-cols-3 gap-2">
+                        {turn_rows
+                            .iter()
+                            .cloned()
+                            .map(|r| view! { <TurnWaitCard row=r /> })
+                            .collect_view()}
+                    </ul>
+                    <p class="mt-2 text-[11px] leading-relaxed text-slate-500">
+                        "只算已駛離的車；該轉向沒有車駛離就顯示「—」。左轉在對向有直行或右轉車時要等間隔，等待通常較長。"
+                    </p>
+                }
+            })}
 
         <div class="mt-4 flex flex-wrap items-baseline justify-between gap-2">
             <h3 class="text-xs font-semibold text-slate-300">"指標對照"</h3>
