@@ -15,6 +15,9 @@ pub struct Conclusions {
     /// 「燈號控制的影響」
     pub signal_lead: Option<String>,
     pub signal: Vec<String>,
+    /// 「機車與自行車設施」（A 組的 moto_facility、bike_facility 與 C 組的 light_vehicle）
+    pub light_lead: Option<String>,
+    pub light: Vec<String>,
 }
 
 fn find<'a>(rs: &'a [ScenarioResult], name: &str) -> Option<&'a ScenarioResult> {
@@ -70,6 +73,7 @@ pub fn build(rs: &[ScenarioResult]) -> Conclusions {
     let mut c = Conclusions::default();
     marking(rs, &mut c);
     signal(rs, &mut c);
+    light(rs, &mut c);
     c
 }
 
@@ -351,6 +355,136 @@ fn signal(rs: &[ScenarioResult], c: &mut Conclusions) {
     };
 }
 
+// ---------------------------------------------------------------- 機車與自行車設施
+
+/// 「差距有多大」：用兩個情境各自 5 個種子的標準差判斷，差距不到較大的標準差就說在雜訊內。
+fn within_noise(a: &ScenarioResult, b: &ScenarioResult) -> bool {
+    (delay(a) - delay(b)).abs() < a.mean_delay_sd_s.max(b.mean_delay_sd_s)
+}
+
+fn light(rs: &[ScenarioResult], c: &mut Conclusions) {
+    let none = find(rs, "a_moto_none");
+    let boxz = find(rs, "a_moto_box");
+    let two = find(rs, "a_moto_two_stage");
+    let conv = find(rs, "a_bike_conventional");
+    let prot = find(rs, "a_bike_protected");
+    let jp_none = find(rs, "c_jp_genpatsu_none");
+    let jp_two = find(rs, "c_jp_genpatsu_two_stage");
+    let tw_two = find(rs, "c_tw_moto_two_stage");
+    let nl = find(rs, "c_nl_protected");
+
+    // 兩段式左轉（台灣）
+    if let (Some(n), Some(t)) = (none, two) {
+        let mut x = format!(
+            "機車兩段式左轉待轉區（機車占 40%，同一組號誌與車流）：總衝突{}，其中涉及機車的衝突{}；左轉機車要繞到待轉區等橫向綠燈，機車平均延滯{}，汽車平均延滯{}。",
+            mv(n.mean.conflicts, t.mean.conflicts, 0.25, " 次"),
+            mv(n.mean.conflicts_moto, t.mean.conflicts_moto, 0.25, " 次"),
+            mv(n.mean.delay_moto_s, t.mean.delay_moto_s, 0.5, " 秒"),
+            mv(n.mean.delay_car_s, t.mean.delay_car_s, 0.5, " 秒"),
+        );
+        if dir(n.mean.conflicts, t.mean.conflicts, 0.25) != Dir::Down {
+            x.push_str("總衝突沒有看出改善（次數很小，5 個種子沒做顯著性檢定）。");
+        }
+        x.push_str(&format!(
+            "「危險空檔」{}，但這是機制的必然結果：二段式後左轉機車不再參與許可式左轉的找空檔，次數自然少掉機車那一份，不是安全證據。",
+            mv(n.mean.risky_gaps, t.mean.risky_gaps, 0.5, " 次"),
+        ));
+        c.light.push(x);
+    }
+
+    // 停等區（台灣）
+    if let (Some(n), Some(b)) = (none, boxz) {
+        let car = dir(n.mean.delay_car_s, b.mean.delay_car_s, 0.5);
+        let moto = dir(n.mean.delay_moto_s, b.mean.delay_moto_s, 0.5);
+        let mut x = format!(
+            "機車停等區（停止線後 3 m）：汽車平均延滯{}，機車平均延滯{}，總衝突{}。",
+            mv(n.mean.delay_car_s, b.mean.delay_car_s, 0.5, " 秒"),
+            mv(n.mean.delay_moto_s, b.mean.delay_moto_s, 0.5, " 秒"),
+            mv(n.mean.conflicts, b.mean.conflicts, 0.25, " 次"),
+        );
+        if moto != Dir::Down && dir(n.mean.conflicts, b.mean.conflicts, 0.25) != Dir::Down {
+            x.push_str("在本模型下看不出停等區有效益");
+            if car == Dir::Up {
+                x.push_str("，汽車延滯反而略增（汽車停止線後退了 3 m）");
+            }
+            x.push('。');
+        }
+        x.push_str(
+            "這個結果取決於「機車在次車道並行、不被汽車擋住」的假設：停等區在模型裡只是把機車停止線前移、汽車停止線後退，真實的機車鑽車縫與停等區的互動沒有被模擬。",
+        );
+        c.light.push(x);
+    }
+
+    // 荷蘭保護型路口
+    if let (Some(a), Some(p)) = (conv, prot) {
+        let mut x = format!(
+            "荷蘭保護型路口（自行車專用道＋護島＋汽車停止線後退 5 m）和一般路口比：涉及自行車的衝突{}，總衝突{}；汽車平均延滯{}，自行車平均延滯{}。",
+            mv(a.mean.conflicts_bike, p.mean.conflicts_bike, 0.25, " 次"),
+            mv(a.mean.conflicts, p.mean.conflicts, 0.25, " 次"),
+            mv(a.mean.delay_car_s, p.mean.delay_car_s, 0.5, " 秒"),
+            mv(a.mean.delay_bike_s, p.mean.delay_bike_s, 0.5, " 秒"),
+        );
+        x.push_str(
+            "要注意自行車衝突的差距完全來自 P_BIKE_BLIND 這個模型假設（一般路口的右轉車有 20% 的機率沒看到直行自行車，護島路口設為 0，數值未查證）：這不是模型證明了護島有效，只是「假設成立的話」。",
+        );
+        if dir(a.mean.delay_car_s, p.mean.delay_car_s, 0.5) == Dir::Up {
+            x.push_str(
+                "汽車延滯變長來自汽車要讓所有直行自行車與停止線後退；模型沒有實作退縮空間（讓右轉車先轉彎再等候而不堵住後方），所以延滯可能被高估。",
+            );
+        }
+        if within_noise(a, p) {
+            x.push_str("整體平均延滯的差距沒有超過種子間的標準差，不能說有差。");
+        }
+        c.light.push(x);
+    }
+
+    // 各國並列
+    if let (Some(jn), Some(jt)) = (jp_none, jp_two) {
+        let mut x = format!(
+            "日本原付二段階右折（原付占 30%、時速上限 30 公里）和直接右轉比：原付平均延滯{}，涉及機車的衝突{}，危險空檔{}。",
+            mv(jn.mean.delay_moto_s, jt.mean.delay_moto_s, 0.5, " 秒"),
+            mv(jn.mean.conflicts_moto, jt.mean.conflicts_moto, 0.25, " 次"),
+            mv(jn.mean.risky_gaps, jt.mean.risky_gaps, 0.5, " 次"),
+        );
+        x.push_str(
+            "衝突次數很小、5 個種子沒做檢定；危險空檔下降同樣是左轉原付不再找空檔的機制結果。",
+        );
+        x.push_str(
+            "日本靠左行駛在模型裡只是左右鏡像，所以和台灣兩段式左轉的差別只剩原付的 30 km/h 上限與 30% 的比例，不是日本設計本身的差異。",
+        );
+        c.light.push(x);
+    }
+    let parts: Vec<String> = [
+        ("台灣兩段式左轉", tw_two),
+        ("日本原付二段階右折", jp_two),
+        ("荷蘭保護型路口", nl),
+    ]
+    .into_iter()
+    .filter_map(|(n, r)| r.map(|r| format!("{n} {} 秒", f1(delay(r)))))
+    .collect();
+    if parts.len() >= 2 {
+        c.light.push(format!(
+            "各國並列的平均延滯：{}。這幾列的流量、車道數與車種組成都不同（台灣與日本每進口 500 veh/h、荷蘭每進口 400 veh/h 且是單車道），這是並列，不是設計優劣的排名。",
+            parts.join("；")
+        ));
+    }
+
+    c.light_lead = match (none, two, boxz, conv, prot) {
+        (Some(n), Some(t), b, Some(a), Some(p)) => Some(format!(
+            "機車與自行車的設施：兩段式左轉的總衝突{}、機車延滯{}；{}荷蘭護島的涉自行車衝突{}，但那個差距來自假設，不是設計的效果。",
+            mv(n.mean.conflicts, t.mean.conflicts, 0.25, " 次"),
+            mv(n.mean.delay_moto_s, t.mean.delay_moto_s, 0.5, " 秒"),
+            b.map(|b| format!(
+                "停等區的汽車延滯{}；",
+                mv(n.mean.delay_car_s, b.mean.delay_car_s, 0.5, " 秒")
+            ))
+            .unwrap_or_default(),
+            mv(a.mean.conflicts_bike, p.mean.conflicts_bike, 0.25, " 次"),
+        )),
+        _ => None,
+    };
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -423,5 +557,149 @@ mod tests {
         let c = build(&rs);
         let t = c.signal.iter().find(|t| t.contains("智慧配時")).unwrap();
         assert!(t.contains("升到") && t.contains("沒有優勢"), "{t}");
+    }
+
+    /// docs/LAB-MODEL.md §10.5 的表（5 個種子 1–5、600 秒、平均）。比較頁用同一組情境與種子，數字必須逐格一致。
+    /// 欄位：名稱、汽車／機車／自行車輛數、延滯、sd、汽車延滯、機車延滯、自行車延滯、停等次數、通過量、
+    /// 衝突、汽車間、涉機車、涉自行車、闖紅燈、危險空檔。
+    #[allow(clippy::type_complexity)]
+    const TABLE_10_5: &[(&str, [&str; 3], [&str; 14])] = &[
+        (
+            "a_moto_none",
+            ["199", "139", "0"],
+            [
+                "11.7", "0.6", "12.3", "10.8", "–", "0.50", "1877", "1.4", "1.2", "0.2", "0.0",
+                "0.0", "25.0", "",
+            ],
+        ),
+        (
+            "a_moto_box",
+            ["199", "139", "0"],
+            [
+                "12.5", "0.8", "13.4", "11.2", "–", "0.52", "1874", "1.4", "0.6", "0.8", "0.0",
+                "0.0", "24.2", "",
+            ],
+        ),
+        (
+            "a_moto_two_stage",
+            ["199", "139", "0"],
+            [
+                "12.5", "0.2", "12.5", "12.5", "–", "0.57", "1877", "1.6", "1.2", "0.4", "0.0",
+                "0.0", "14.8", "",
+            ],
+        ),
+        (
+            "a_bike_conventional",
+            ["181", "0", "87"],
+            [
+                "18.3", "1.4", "21.4", "–", "11.7", "0.69", "1451", "1.0", "0.0", "0.0", "1.0",
+                "0.0", "15.2", "",
+            ],
+        ),
+        (
+            "a_bike_protected",
+            ["181", "0", "87"],
+            [
+                "20.4", "3.9", "24.5", "–", "11.7", "0.74", "1438", "0.2", "0.2", "0.0", "0.0",
+                "0.0", "13.0", "",
+            ],
+        ),
+        (
+            "c_tw_moto_two_stage",
+            ["199", "139", "0"],
+            [
+                "12.5", "0.2", "12.5", "12.5", "–", "0.57", "1877", "1.6", "1.2", "0.4", "0.0",
+                "0.0", "14.8", "",
+            ],
+        ),
+        (
+            "c_jp_genpatsu_none",
+            ["230", "108", "0"],
+            [
+                "11.9", "0.9", "12.9", "9.7", "–", "0.51", "1859", "2.0", "1.4", "0.6", "0.0",
+                "0.0", "22.0", "",
+            ],
+        ),
+        (
+            "c_jp_genpatsu_two_stage",
+            ["230", "108", "0"],
+            [
+                "12.9", "1.1", "13.5", "11.5", "–", "0.57", "1855", "2.0", "0.8", "1.2", "0.0",
+                "0.0", "13.2", "",
+            ],
+        ),
+        (
+            "c_nl_protected",
+            ["181", "0", "87"],
+            [
+                "20.4", "3.9", "24.5", "–", "11.7", "0.74", "1438", "0.2", "0.2", "0.0", "0.0",
+                "0.0", "13.0", "",
+            ],
+        ),
+    ];
+
+    fn dash(n: f64, v: f64) -> String {
+        if n > 0.0 {
+            format!("{v:.1}")
+        } else {
+            "–".into()
+        }
+    }
+
+    #[test]
+    fn 機車與自行車的數字與_lab_model_10_5_逐格一致() {
+        use signalforge_shared::lab::compare::preset_group_c;
+        let want: Vec<&str> = TABLE_10_5.iter().map(|t| t.0).collect();
+        let sc: Vec<_> = preset_group_a()
+            .into_iter()
+            .chain(preset_group_c())
+            .filter(|s| want.contains(&s.name.as_str()))
+            .collect();
+        assert_eq!(sc.len(), want.len());
+        let mut job = Job::new(sc, &[1, 2, 3, 4, 5], 600.0);
+        let mut rs = Vec::new();
+        while !job.is_done() {
+            rs.extend(job.advance(20_000));
+        }
+        for (name, n, v) in TABLE_10_5 {
+            let r = find(&rs, name).unwrap_or_else(|| panic!("{name}"));
+            let m = &r.mean;
+            let got = [
+                format!("{:.1}", m.mean_delay_s),
+                format!("{:.1}", r.mean_delay_sd_s),
+                dash(m.n_car, m.delay_car_s),
+                dash(m.n_moto, m.delay_moto_s),
+                dash(m.n_bike, m.delay_bike_s),
+                format!("{:.2}", m.mean_stops),
+                format!("{:.0}", m.throughput_vph),
+                format!("{:.1}", m.conflicts),
+                format!("{:.1}", m.conflicts_car),
+                format!("{:.1}", m.conflicts_moto),
+                format!("{:.1}", m.conflicts_bike),
+                format!("{:.1}", m.red_entries),
+                format!("{:.1}", m.risky_gaps),
+            ];
+            assert_eq!(&got[..], &v[..13], "{name}");
+            let kinds = [
+                format!("{:.0}", m.n_car),
+                format!("{:.0}", m.n_moto),
+                format!("{:.0}", m.n_bike),
+            ];
+            assert_eq!(&kinds[..], &n[..], "{name} 車種輛數");
+        }
+        // 結論句子也用同一份數字，並且帶出限制
+        let c = build(&rs);
+        let all = c.light.join("\n") + &c.light_lead.clone().unwrap_or_default();
+        for must in [
+            "P_BIKE_BLIND",
+            "必然結果",
+            "不是安全證據",
+            "排名",
+            "不被汽車擋住",
+        ] {
+            assert!(all.contains(must), "結論缺少「{must}」：{all}");
+        }
+        assert!(c.light.len() >= 5, "{c:?}");
+        assert!(all.contains("12.5") && all.contains("10.8"));
     }
 }

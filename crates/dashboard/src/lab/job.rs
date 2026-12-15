@@ -192,10 +192,10 @@ mod tests {
 
     #[test]
     fn 預設情境的數量() {
-        // 比較頁的總數：A 8、B 13、C 11
-        assert_eq!(preset_group_a().len(), 8);
+        // 比較頁的總數：A 13（8＋機車設施 3＋自行車設施 2）、B 13、C 15（11＋light_vehicle 4）
+        assert_eq!(preset_group_a().len(), 13);
         assert_eq!(preset_group_b().len(), 13);
-        assert_eq!(preset_group_c().len(), 11);
+        assert_eq!(preset_group_c().len(), 15);
     }
 
     #[test]

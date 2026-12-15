@@ -192,6 +192,10 @@ str_field!(g_left_pct, s_left_pct, left_pct);
 str_field!(g_right_pct, s_right_pct, right_pct);
 str_field!(g_approach, s_approach, approach_len);
 str_field!(g_speed, s_speed, speed_kmh);
+str_field!(g_advance, s_advance, advance_stop);
+str_field!(g_moto_pct, s_moto_pct, moto_pct);
+str_field!(g_bike_pct, s_bike_pct, bike_pct);
+str_field!(g_moto_vmax, s_moto_vmax, moto_vmax);
 u8_field!(g_major_lanes, s_major_lanes, major_lanes);
 u8_field!(g_minor_lanes, s_minor_lanes, minor_lanes);
 u8_field!(g_left_lanes, s_left_lanes, left_lanes);
@@ -274,6 +278,24 @@ fn g_turbo(f: &SpecForm) -> bool {
 }
 fn s_turbo(f: &mut SpecForm, v: bool) {
     f.turbo = v;
+}
+fn g_two_stage(f: &SpecForm) -> bool {
+    f.two_stage
+}
+fn s_two_stage(f: &mut SpecForm, v: bool) {
+    f.two_stage = v;
+}
+fn g_bike_lane(f: &SpecForm) -> bool {
+    f.bike_lane
+}
+fn s_bike_lane(f: &mut SpecForm, v: bool) {
+    f.bike_lane = v;
+}
+fn g_corner(f: &SpecForm) -> bool {
+    f.protected_corner
+}
+fn s_corner(f: &mut SpecForm, v: bool) {
+    f.protected_corner = v;
 }
 fn g_drive_left(f: &SpecForm) -> bool {
     f.drive_left
@@ -392,7 +414,17 @@ const TPL_GROUPS: &[(&str, &[&str])] = &[
             "jp_two_way_stop",
             "jp_all_way_stop",
             "jp_scramble",
+            "jp_genpatsu_none",
+            "jp_genpatsu_two_stage",
         ],
+    ),
+    (
+        "台灣機車設施（機車占 40%）",
+        &["tw_moto_none", "tw_moto_box", "tw_moto_two_stage"],
+    ),
+    (
+        "荷蘭自行車設施（自行車占 30%）",
+        &["nl_conventional", "nl_protected_intersection"],
     ),
 ];
 
@@ -526,6 +558,33 @@ fn CustomPick(ctl: SimCtl) -> impl IntoView {
                     <NumField label="右轉比例" unit="%" form=form get=g_right_pct set=s_right_pct />
                 </div>
             </fieldset>
+            <fieldset class="rounded-lg border border-white/[0.07] p-2">
+                <legend class="px-1 text-[11px] font-semibold tracking-wider text-slate-500">"機車與自行車（占車流的比例）"</legend>
+                <div class="grid grid-cols-2 gap-2">
+                    <NumField label="機車比例" unit="%" form=form get=g_moto_pct set=s_moto_pct cite_key="p:moto_share" />
+                    <NumField label="自行車比例" unit="%" form=form get=g_bike_pct set=s_bike_pct cite_key="p:bike_share" />
+                    <NumField label="機車速度上限" unit="km/h" placeholder="空白＝不限" form=form get=g_moto_vmax set=s_moto_vmax cite_key="p:moto_vmax" />
+                </div>
+                <p class="mt-1 text-[11px] leading-relaxed text-slate-500">
+                    "總流量不變，只是把一部分汽車換成機車或自行車；它們在車道旁的次車道並行，不會被汽車擋住。"
+                </p>
+            </fieldset>
+            {move || {
+                is_signal()
+                    .then(|| {
+                        view! {
+                            <fieldset class="rounded-lg border border-white/[0.07] p-2">
+                                <legend class="px-1 text-[11px] font-semibold tracking-wider text-slate-500">"設施（號誌路口）"</legend>
+                                <div class="grid grid-cols-2 gap-2">
+                                    <CheckField label="機車兩段式左轉待轉區" form=form get=g_two_stage set=s_two_stage cite_key="p:two_stage" />
+                                    <NumField label="停等區縱深（汽車停止線後退）" unit="公尺" form=form get=g_advance set=s_advance cite_key="p:advance_stop" />
+                                    <CheckField label="自行車專用道" form=form get=g_bike_lane set=s_bike_lane cite_key="p:bike_lane" />
+                                    <CheckField label="轉角護島（需自行車專用道）" form=form get=g_corner set=s_corner cite_key="p:protected_corner" />
+                                </div>
+                            </fieldset>
+                        }
+                    })
+            }}
             <div class="grid grid-cols-2 gap-2">
                 <NumField label="進口長度" unit="公尺" form=form get=g_approach set=s_approach />
                 <NumField label="速限" unit="km/h" form=form get=g_speed set=s_speed cite_key="p:speed" />
@@ -645,7 +704,7 @@ fn ScenePanel(ctl: SimCtl) -> impl IntoView {
                     node_ref=ctl.canvas
                     class="block h-full w-full cursor-grab touch-pan-y rounded-lg bg-ink-900"
                     role="img"
-                    aria-label="路口俯視動畫：車道、標線、號誌與行駛中的車輛"
+                    aria-label="路口俯視動畫：車道、標線、號誌、機車待轉區與自行車道，以及行駛中的汽車、機車與自行車"
                 ></canvas>
             </div>
             <Legend />
@@ -656,6 +715,8 @@ fn ScenePanel(ctl: SimCtl) -> impl IntoView {
 
 #[component]
 fn Legend() -> impl IntoView {
+    use super::render::{Pace, kind_color};
+    use signalforge_shared::lab::map::VehicleKind as K;
     let chip = |color: &'static str, text: &'static str| {
         view! {
             <span class="inline-flex items-center gap-1.5">
@@ -664,16 +725,45 @@ fn Legend() -> impl IntoView {
             </span>
         }
     };
+    // 車種：形狀＋顏色（色相分車種，深淺分狀態）
+    let kind_chip = |kind: K, shape: &'static str, text: &'static str| {
+        view! {
+            <span class="inline-flex items-center gap-1.5">
+                <i
+                    class=shape
+                    style=format!("background:{}", kind_color(kind, Pace::Moving))
+                ></i>
+                {text}
+            </span>
+        }
+    };
+    let frame = |text: &'static str, style: &'static str| {
+        view! {
+            <span class="inline-flex items-center gap-1.5">
+                <i class="inline-block h-2.5 w-4 rounded-sm" style=style></i>
+                {text}
+            </span>
+        }
+    };
     view! {
         <div class="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-[11px] text-slate-400">
-            {chip("#7dd3fc", "行駛")}
+            {kind_chip(K::Car, "inline-block h-2.5 w-4 rounded-sm", "汽車（長方形）")}
+            {kind_chip(K::Motorcycle, "inline-block h-2.5 w-3 rounded-full", "機車（較小的膠囊＋騎士）")}
+            {kind_chip(K::Bicycle, "inline-block h-1.5 w-4 rounded-full", "自行車（細長、綠色）")}
+            {chip("#7dd3fc", "汽車行駛")}
             {chip("#fbbf24", "慢行（< 3 m/s）")}
-            {chip("#fb7185", "停等")}
+            {chip("#fb7185", "停等（機車、自行車的停等色較淺）")}
             {chip("#2fd68b", "綠燈")}
             {chip("#a3e635", "綠燈但要讓行（許可式）")}
             {chip("#ffc93d", "黃燈")}
             {chip("#ff4d4f", "紅燈")}
             {chip("#e5e7eb", "停止線／讓路線（虛線）")}
+        </div>
+        <div class="mt-1 flex flex-wrap gap-x-4 gap-y-1 text-[11px] text-slate-400">
+            {frame("待轉區（白框，機車兩段式左轉）", "background:rgba(196,181,253,0.25);border:1px solid #f8fafc")}
+            {frame("停等區（汽車停止線退後，機車停在白色前置線）", "background:rgba(251,191,36,0.3)")}
+            {frame("自行車道", "background:rgba(52,211,153,0.4)")}
+            {frame("轉角護島（荷蘭）", "background:#1f3b2d;border:1px solid #4ade80")}
         </div>
     }
 }
@@ -717,6 +807,60 @@ fn Tile(
     }
 }
 
+/// 分車種的即時數據（路口有機車或自行車時才出現）。
+#[component]
+fn KindTable(live: RwSignal<Option<super::runtime::Live>>) -> impl IntoView {
+    view! {
+        {move || {
+            live.with(|l| {
+                let l = l.as_ref()?;
+                if l.kinds.is_empty() {
+                    return None;
+                }
+                let rows = l
+                    .kinds
+                    .iter()
+                    .map(|k| {
+                        view! {
+                            <tr>
+                                <th scope="row" class="whitespace-nowrap pr-3 text-left font-normal text-slate-200">
+                                    {k.kind.label()}
+                                </th>
+                                <td>{format!("{}（{}）", k.on_field, k.stopped)}</td>
+                                <td>{format!("{:.0}", k.entered)}</td>
+                                <td>{if k.entered > 0.0 { format!("{:.1}", k.delay) } else { "—".to_string() }}</td>
+                                <td>{k.conflicts}</td>
+                            </tr>
+                        }
+                    })
+                    .collect_view();
+                Some(
+                    view! {
+                        <div class="mt-3 overflow-x-auto">
+                            <table class="num-table">
+                                <caption class="mb-1 text-left text-[11px] text-slate-500">"分車種（累計）"</caption>
+                                <thead>
+                                    <tr>
+                                        <th scope="col" class="text-left">"車種"</th>
+                                        <th scope="col">"場內（停等）"</th>
+                                        <th scope="col">"已進入"</th>
+                                        <th scope="col">"平均延滯 s"</th>
+                                        <th scope="col">"衝突"</th>
+                                    </tr>
+                                </thead>
+                                <tbody>{rows}</tbody>
+                            </table>
+                            <p class="mt-1 text-[11px] leading-relaxed text-slate-500">
+                                "衝突依車種拆開，一對衝突只算一類：涉及自行車優先，其次涉及機車，其餘是汽車之間；三列加起來等於上面的總衝突。"
+                            </p>
+                        </div>
+                    },
+                )
+            })
+        }}
+    }
+}
+
 #[component]
 fn LivePanel(ctl: SimCtl) -> impl IntoView {
     let live = ctl.live;
@@ -736,6 +880,7 @@ fn LivePanel(ctl: SimCtl) -> impl IntoView {
                 <Tile label="闖紅燈" value=pick(|l| l.red.to_string()) unit="次" />
                 <Tile label="危險空檔" value=pick(|l| l.risky.to_string()) unit="次" />
             </div>
+            <KindTable live=live />
             <div class="mt-3 space-y-1 text-xs text-slate-400">
                 {move || {
                     live.with(|l| {
