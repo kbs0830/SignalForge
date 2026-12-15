@@ -1,13 +1,13 @@
 # 技術版本＋特色對照表
 
 > 規格第 0 節與驗收清單要求的交付物。
-> 目前狀態：**階段 2 完成（2026-12-15）。裝置段的 dimpl、coap-lite、minicbor 已實際使用並跑過。** 後端與前端版本是 `Cargo.lock` 與實際建置的值；尚未加入依賴的（sqlx、duckdb、OpenTelemetry 系列、cloudflared）仍是 2026-12-15 查 crates.io 與各專案 GitHub release 的查詢值。完成時回來補上「這一版新在哪」。
+> 目前狀態：**階段 3 完成（2026-12-15）。dimpl、coap-lite、minicbor（階段 2）與 sqlx、duckdb（階段 3）已實際使用並跑過。** 後端與前端版本是 `Cargo.lock` 與實際建置的值；尚未加入依賴的（OpenTelemetry 系列、cloudflared）仍是 2026-12-15 查 crates.io 與各專案 GitHub release 的查詢值。完成時回來補上「這一版新在哪」。
 
 ## 1. 版本表
 
 「特色」欄只寫已確認的事實；標「待補」的是還沒讀該版 release notes，不先亂寫。
 
-**已對照 Cargo.lock，版本與下表一致（實際值）：** Tokio 1.54.2、Axum 0.8.9、tower-http 0.7.1、governor 0.10.4、toml 1.2.3、tracing 0.1.45、serde 1.0.230、serde_json 1.0.157、Leptos 0.8.23、wasm-bindgen 0.2.130、web-sys 0.3.107。Rust 1.100.1、Trunk 0.22.2 為已安裝的實際版本。前端已建置確認：Tailwind 4.3.5（Trunk 建置輸出）、gloo-net 0.8.0。dimpl 0.9.0、coap-lite 0.13.3、minicbor 2.3.1 已加入並實際使用（階段 2）。sqlx、duckdb、OpenTelemetry 系列、cloudflared 尚未加入依賴，仍為查詢值。
+**已對照 Cargo.lock，版本與下表一致（實際值）：** Tokio 1.54.2、Axum 0.8.9、tower-http 0.7.1、governor 0.10.4、toml 1.2.3、tracing 0.1.45、serde 1.0.230、serde_json 1.0.157、Leptos 0.8.23、wasm-bindgen 0.2.130、web-sys 0.3.107。Rust 1.100.1、Trunk 0.22.2 為已安裝的實際版本。前端已建置確認：Tailwind 4.3.5（Trunk 建置輸出）、gloo-net 0.8.0。dimpl 0.9.0、coap-lite 0.13.3、minicbor 2.3.1 已加入並實際使用（階段 2）。sqlx 0.9.1、duckdb 1.20001.0 已加入並實際使用（階段 3）；dev-dependency tower 0.5.3。OpenTelemetry 系列、cloudflared 尚未加入依賴，仍為查詢值。
 
 ### 語言與執行環境
 
@@ -23,8 +23,9 @@
 | Axum | 0.8.9 | 2026-04-14 | HTTP API、SSE、靜態檔 | 與 Tokio 同一團隊；內建 SSE 與 keep-alive；0.8 起路徑參數寫成 `/{id}` |
 | tower-http | 0.7.1 | 2026-08-31 | 壓縮、靜態檔服務 | WASM 產物壓縮傳輸 |
 | governor | 0.10.4 | 2025-12-16 | 每 IP 限流 | 防濫用做在 controller 本身，不依賴 Cloudflare 方案 |
-| sqlx | 0.9.1 | 2026-11-18 | SQLite（WAL）即時紀錄 | async、搭配 `migrations/` 管 schema |
-| duckdb（crate） | 1.20001.0 | 2026-11-20 | 實驗分析、Parquet／CSV 匯出 | 欄式分析引擎，直接輸出 Parquet。對應 DuckDB 2.0.1（由版號規則與同日發布推定，開工時用 `select version()` 確認） |
+| sqlx | 0.9.1（已使用） | 2026-11-18 | SQLite（WAL）實驗紀錄 | features：`runtime-tokio`、`sqlite-bundled`、`migrate`、`macros`；只用執行期 `sqlx::query`，`macros` 只為 `migrate!`；schema 在 `crates/controller/migrations/` |
+| duckdb（crate） | 1.20001.0（已使用） | 2026-11-20 | 實驗分析、Parquet／CSV 匯出 | features：`bundled`、`parquet`。實際 DuckDB 版本 `SELECT version()` = v2.0.1；Parquet 靜態連結（`duckdb_extensions()` 顯示 `STATICALLY_LINKED`），連線關閉 extension 自動安裝與載入。controller release 執行檔 51.4 MB（加入前約 6.6 MB），release 冷編譯約 5 分 50 秒 |
+| tower（dev） | 0.5.3 | — | controller 測試 | 只在 dev-dependencies，features：`util` |
 | toml | 1.2.3 | 2026-11-25 | 設定檔 | TOML ＋ 環境變數覆寫 |
 
 ### 通訊（裝置段）

@@ -7,7 +7,7 @@
 | 線上展示 | https://traffic.kbs0830.com （階段 6 上線後開放） |
 | 課程 | 115 學年第一學期「智聯網系統設計與應用實務」期末專題（高科大智慧商務系） |
 | 報告日 | 2026-12-22（demo 影片與投影片都要在 12-21 前寄給老師） |
-| 目前狀態 | **階段 1、2 完成並驗證**（2026-12-15）：狀態機、HTTP API、SSE、WASM 儀表板；Raspberry Pi 上的 simulator 以 CoAP over DTLS 1.3 ＋ CBOR 連上桌機的 controller，實機測過離線判定與自動重連，封包擷取確認線上只有 DTLS 1.3，雷達不受影響。**尚未**：實驗引擎（階段 3）以後。進度看 [docs/PLAN.md](docs/PLAN.md) |
+| 目前狀態 | **階段 1–3 完成並驗證**（2026-12-15）：狀態機、HTTP API、SSE、WASM 儀表板；Raspberry Pi 上的 simulator 以 CoAP over DTLS 1.3 ＋ CBOR 連上桌機的 controller，實機測過離線判定與自動重連，封包擷取確認線上只有 DTLS 1.3，雷達不受影響；對照實驗（批次引擎、SQLite＋DuckDB、Parquet／CSV 匯出、儀表板對照圖），單一種子下兩個情境智慧模式都優於固定模式。**尚未**：OpenTelemetry（階段 4）以後。進度看 [docs/PLAN.md](docs/PLAN.md) |
 
 ## 這是什麼
 
@@ -90,9 +90,11 @@ signalforge/
 │  ├─ link/                裝置段傳輸：DTLS 1.3 ＋ CoAP ＋ sf-keygen（產生金鑰）
 │  ├─ simulator/           Pi 感知層模擬器（獨立執行檔 signalforge-simulator）
 │  ├─ controller/          本機運算層＋儀表板靜態檔
+│  │  ├─ src/experiment/   對照實驗：批次引擎、SQLite、DuckDB 分析與匯出、管理 token 驗證
+│  │  └─ migrations/       SQLite schema
 │  └─ dashboard/           Leptos WASM 前端
 ├─ config/                 controller 設定檔
-├─ migrations/             SQLite schema（階段 3，尚未）
+├─ data/                   執行期資料（SQLite、實驗匯出檔；已 gitignore）
 ├─ deploy/
 │  ├─ pi/                  Pi 用 systemd unit 與部署步驟（README.md）
 │  ├─ controller-windows-task.xml     桌機用工作排程器（階段 6，尚未）
@@ -134,6 +136,20 @@ target\release\signalforge-simulator.exe --env-file secrets\simulator.env
 
 - controller：HTTP `127.0.0.1:8787`、CoAP `127.0.0.1:5684`（UDP）。沒有 DTLS 金鑰會直接結束，不留明文後備。
 - 連線狀態：`curl -s http://127.0.0.1:8787/api/health`（看 `sensor.transport`）。
+
+執行對照實驗（需要管理 token；未設定或少於 32 字元時端點關閉）：
+
+```powershell
+# 產生管理 token（寫入 secrets/controller.env，不印值；已存在不動）
+cargo run -p signalforge-link --bin sf-keygen -- --admin-token
+
+# 從 env 檔讀進變數（不印出），再執行實驗
+$t = (Select-String -Path secrets\controller.env -Pattern '^SF_ADMIN_TOKEN=').Line.Split('=',2)[1]
+Invoke-RestMethod -Method Post http://127.0.0.1:8787/api/experiments/run -Headers @{Authorization="Bearer $t"} -ContentType application/json -Body '{"scenario":"peak_asymmetric","seed":20261222}'
+```
+
+- 結果存在 `data/signalforge.db`，匯出檔在 `data/experiments/<id>/`；`GET /api/experiments` 列出，`GET /api/experiments/{id}/export?format=csv|parquet&table=vehicles|ticks` 下載。
+- controller release 冷編譯約 6 分鐘（含 DuckDB），執行檔約 51 MB。
 - 交叉編譯給 Pi：`cargo build --release -p signalforge-simulator --target aarch64-unknown-linux-musl`，部署步驟見 [deploy/pi/README.md](deploy/pi/README.md)。
 
 - 根目錄 `Cargo.toml` 的 `default-members` 不含 `dashboard`（它只編 WASM）。儀表板建置：在 `crates/dashboard` 執行 `trunk build --release`，產物在 `crates/dashboard/dist`，由 controller 同源提供。

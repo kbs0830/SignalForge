@@ -47,6 +47,29 @@ target\release\signalforge-simulator.exe --env-file secrets\simulator.env
 - 停掉 simulator 約 5 秒後儀表板顯示「感知離線」，重開自動恢復；先開哪個都行。
 - 要讓區網的 Pi 連進來：controller 設 `SF__COAP__BIND=0.0.0.0:5684`，並放行防火牆 UDP 5684（要管理員）。
 
+## 對照實驗（階段 3）
+
+```powershell
+# 產生管理 token（寫入 secrets/controller.env，不印值；已存在不動）
+cargo run -p signalforge-link --bin sf-keygen -- --admin-token
+
+# token 從 env 檔讀進變數，不印出
+$t = (Select-String -Path secrets\controller.env -Pattern '^SF_ADMIN_TOKEN=').Line.Split('=',2)[1]
+Invoke-RestMethod -Method Post http://127.0.0.1:8787/api/experiments/run -Headers @{Authorization="Bearer $t"} -ContentType application/json -Body '{"scenario":"peak_asymmetric","seed":20261222}'
+
+# 列表（最新 200 筆，含 run_enabled）與匯出
+curl -s http://127.0.0.1:8787/api/experiments
+curl -s -o v.csv "http://127.0.0.1:8787/api/experiments/1/export?format=csv&table=vehicles"
+curl -s -o t.parquet "http://127.0.0.1:8787/api/experiments/1/export?format=parquet&table=ticks"
+
+# DuckDB CLI 讀 Parquet
+duckdb -c "select count(*) from 'x.parquet'"
+```
+
+- 實驗端點：token 未設定或少於 32 字元回 403、錯 token 401、同時只跑一個回 409；情境只接受 `peak_asymmetric`、`off_peak_balanced`（突發壅塞回 400）；時長 60–3600 秒。
+- 資料在 `data/signalforge.db`（已 gitignore），匯出檔在 `data/experiments/<id>/`。
+- controller release 冷編譯約 6 分鐘（含 DuckDB，執行檔約 51 MB）；執行中時 Windows 不能覆寫 exe，重建前先停掉自己啟動的 controller。
+
 ## 交叉編譯給 Pi（aarch64，已驗證可編）
 
 ```
