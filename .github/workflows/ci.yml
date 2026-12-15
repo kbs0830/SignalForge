@@ -33,6 +33,13 @@ jobs:
           shared-key: backend
           # 測試失敗時也存快取，重跑才不必重編 DuckDB
           cache-on-failure: true
+      # link 的「偽造來源 ClientHello 洪水」測試會在本機迴圈快速灌 300 個封包。
+      # Linux 預設的 UDP 接收緩衝區（約 208 KB）依 skb 實際佔用計算，只裝得下約 90 個封包，
+      # 洪水封包被內核丟掉而湊不滿 128 個；Windows 的緩衝區算法寬鬆所以本機沒事。放大預設值讓測試在 runner 上可重現。
+      - name: 放大 UDP 接收緩衝區
+        run: |
+          sudo sysctl -w net.core.rmem_max=33554432 net.core.rmem_default=8388608
+          nstat -nz >/dev/null 2>&1 || true
       - run: cargo fmt --all -- --check
       - run: >
           cargo clippy
@@ -42,6 +49,9 @@ jobs:
           cargo test
           -p signalforge-shared -p signalforge-controller -p signalforge-link -p signalforge-simulator
           --no-fail-fast
+      - name: UDP 統計（診斷用）
+        if: always()
+        run: nstat -az UdpInErrors UdpRcvbufErrors || true
 
   # 儀表板（WASM）：clippy 與主機端純邏輯測試
   dashboard-check:
