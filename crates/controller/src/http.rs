@@ -4,7 +4,7 @@
 //! 每 IP 限流在本檔，救護車與情境的 20 秒全站冷卻在引擎裡。
 
 use std::convert::Infallible;
-use std::net::{IpAddr, SocketAddr};
+use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::time::Duration;
@@ -225,7 +225,7 @@ async fn rate_limit(
     next: Next,
 ) -> Response {
     let ip = client_ip(peer, request.headers());
-    match limiter.inner.check_key(&ip) {
+    match limiter.inner.check_key(&rate_limit_key(ip)) {
         Ok(()) => next.run(request).await,
         Err(not_until) => {
             let wait = not_until.wait_time_from(limiter.clock.now());
@@ -255,9 +255,52 @@ fn client_ip(peer: SocketAddr, headers: &HeaderMap) -> IpAddr {
     peer.ip()
 }
 
+/// 限流用的 key：IPv4 不變；IPv4-mapped IPv6 轉回 IPv4；其餘 IPv6 只取 /64 前綴。
+/// IPv6 使用者通常握有整段 /64，若以完整位址當 key，換位址就等於換一份額度。
+fn rate_limit_key(ip: IpAddr) -> IpAddr {
+    match ip {
+        IpAddr::V4(_) => ip,
+        IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
+            Some(v4) => IpAddr::V4(v4),
+            None => IpAddr::V6(Ipv6Addr::from(u128::from(v6) & (!0u128 << 64))),
+        },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn ip(s: &str) -> IpAddr {
+        s.parse().unwrap()
+    }
+
+    #[test]
+    fn 同一個_64_的_ipv6_位址共用同一個限流_key() {
+        assert_eq!(
+            rate_limit_key(ip("2001:db8:1:2::1")),
+            rate_limit_key(ip("2001:db8:1:2:ffff:eeee:dddd:cccc"))
+        );
+        assert_eq!(rate_limit_key(ip("2001:db8:1:2::1")), ip("2001:db8:1:2::"));
+    }
+
+    #[test]
+    fn 不同_64_的_ipv6_位址限流_key_不同() {
+        assert_ne!(
+            rate_limit_key(ip("2001:db8:1:2::1")),
+            rate_limit_key(ip("2001:db8:1:3::1"))
+        );
+    }
+
+    #[test]
+    fn ipv4_限流_key_不變() {
+        assert_eq!(rate_limit_key(ip("203.0.113.9")), ip("203.0.113.9"));
+    }
+
+    #[test]
+    fn ipv4_mapped_ipv6_轉成_ipv4() {
+        assert_eq!(rate_limit_key(ip("::ffff:203.0.113.9")), ip("203.0.113.9"));
+    }
 
     fn headers(cf: Option<&str>) -> HeaderMap {
         let mut h = HeaderMap::new();

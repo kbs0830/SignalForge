@@ -45,7 +45,7 @@ random_ambulance_per_s = 0.0
 # 控制端點每個 IP：每分鐘 60 次、瞬間最多 10 次
 per_ip_per_minute = 60
 per_ip_burst = 10
-# 救護車與情境切換的全站冷卻秒數
+# 救護車、情境切換、重置的全站冷卻秒數
 cooldown_s = 20
 # 保留多少秒的排隊歷史給折線圖
 history_len = 300

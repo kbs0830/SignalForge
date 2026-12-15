@@ -48,7 +48,7 @@ curl -s -X POST -H 'content-type: application/json' -d '{"direction":"east_west"
 ```
 
 - JSON 列舉值是 snake_case。
-- 救護車與情境切換有 20 秒全站冷卻（429 ＋ `Retry-After`）；`reset` 會清掉冷卻。
+- 救護車與情境切換有 20 秒全站冷卻（429 ＋ `Retry-After`）；`reset` 不會清掉冷卻，自己也有 20 秒冷卻。本機彩排想關掉冷卻可設環境變數 `SF__LIMITS__COOLDOWN_S=0`。
 - 其他端點：`/api/health`、`/api/control/*`（共五支）。同一 IP 連打超過 burst 10 次會 429。
 
 ## 儀表板建置（已驗證）

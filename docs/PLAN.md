@@ -77,7 +77,7 @@
 - [x] 這階段還沒有 Pi：controller 內用行程內的模擬 task 餵資料當開發鷹架（`scaffold.rs`），**階段 2 接上 CoAP 後移除**，不留第二條資料路徑
 
 驗證（2026-12-15 後端實測結果）：
-- [x] 狀態機單元測試：`shared` 20 個、`controller` 34 個通過。含「隨機亂按 20 萬秒不出現衝突綠燈」的安全不變量測試、同種子逐位元相同、號誌切法不改變到達序列、下行指令編號在任一邊重啟後不漏套用也不重複套用
+- [x] 狀態機單元測試：`shared` 20 個、`controller` 40 個通過。含「隨機亂按 20 萬秒不出現衝突綠燈」的安全不變量測試、同種子逐位元相同、號誌切法不改變到達序列、下行指令編號在任一邊重啟後不漏套用也不重複套用
 - [x] `cargo clippy ... -D warnings` 無警告，`cargo fmt` 已跑
 - [x] API 實際用 curl 打過：`/api/state`、`/api/stream`（SSE 具名事件 state／event／health，標頭 `Cache-Control: no-cache, no-transform` 與 `X-Accel-Buffering: no`）、`/api/health`、五支 `/api/control/*`。冷卻回 429＋`Retry-After: 20`；同一 IP 連打第 11 次起 429；帶 `CF-Connecting-IP` 的請求另計；`Accept-Encoding: br` 有壓縮
 - [x] SSE 斷線重連實測：停掉 controller 後頁首變「重連中」、出現斷線橫幅、畫面停在最後一筆；重新啟動後自動回到「已連線」，不用重新整理
@@ -177,6 +177,8 @@
 | 21 | 行人時相前後 | 行人時相結束後有 1 秒全紅才放行車輛；同一次車輛綠燈之間不連續給兩次行人時相 | 安全間隔；避免行人時相霸佔路口 |
 | 22 | 下行指令防漏防重 | 下行指令用遞增編號＋雙方的 boot id；任一邊重啟後編號重新算，不會漏套用或重複套用（有測試） | Pi 或 controller 單邊重啟是常態，不能因此誤套 reset 或情境 |
 | 23 | 實作現況對 ★ 的影響 | ★1、★2 已照預設實作；★1 可用 `timing.fixed_mode_ambulance_priority` 切換 | 使用者尚未確認，見第 7 節 |
+| 24 | reset 與冷卻的關係 | reset 不清掉救護車與情境的冷卻，自己也受同一個全站冷卻（`limits.cooldown_s`） | 公開展示時防止先 reset 再繞過冷卻，以及連續 reset 一直清空模擬 |
+| 25 | 限流 key 怎麼取 | 對 IPv6 取 /64 前綴，IPv4-mapped IPv6 轉回 IPv4，IPv4 不變 | IPv6 使用者通常握有整段 /64，用完整位址當 key，換位址就是新額度 |
 
 ## 6. 風險
 

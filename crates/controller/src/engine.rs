@@ -167,6 +167,7 @@ pub struct Engine {
     last_ambulance_transit_s: Option<u32>,
     last_ambulance_at: Option<Instant>,
     last_scenario_at: Option<Instant>,
+    last_reset_at: Option<Instant>,
 
     history: VecDeque<HistoryPoint>,
     next_event_id: u64,
@@ -208,6 +209,7 @@ impl Engine {
             last_ambulance_transit_s: None,
             last_ambulance_at: None,
             last_scenario_at: None,
+            last_reset_at: None,
             history: VecDeque::new(),
             next_event_id: 1,
         };
@@ -352,13 +354,15 @@ impl Engine {
                 Ok(text.to_owned())
             }
             Control::Reset => {
+                // 重置本身也受全站冷卻，且不清掉救護車與情境的冷卻時間戳，
+                // 否則公開展示時可以先 reset 再繞過冷卻，或連續 reset 一直清空模擬
+                self.check_cooldown(self.last_reset_at)?;
+                self.last_reset_at = Some(Instant::now());
                 self.machine.reset();
                 self.pending.clear();
                 self.push_command(CommandKind::Reset);
                 self.ambulance = None;
                 self.last_ambulance_transit_s = None;
-                self.last_ambulance_at = None;
-                self.last_scenario_at = None;
                 self.history.clear();
                 let text = "已重置：號誌回到初始狀態，模擬從種子重新開始";
                 self.emit(EventKind::System, text);
@@ -915,6 +919,45 @@ mod tests {
         let after = h.snapshot().await.unwrap().state;
         assert!(after.arrived.ns < before.state.arrived.ns, "累計值歸零重算");
         assert!(matches!(after.signal, SignalState::NorthSouthGreen { .. }));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn reset_不清救護車冷卻_不能用來繞過() {
+        let h = start();
+        let mut n = node();
+        drive(&h, &mut n, 2).await;
+
+        h.control(Control::Ambulance(Direction::EastWest))
+            .await
+            .unwrap()
+            .unwrap();
+        h.control(Control::Reset).await.unwrap().unwrap();
+        let err = h
+            .control(Control::Ambulance(Direction::NorthSouth))
+            .await
+            .unwrap()
+            .unwrap_err();
+        assert!(
+            matches!(err, ControlError::Cooldown { .. }),
+            "reset 後救護車仍在冷卻，實際 {err:?}"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn reset_自己也有全站冷卻() {
+        let h = start();
+        let mut n = node();
+        drive(&h, &mut n, 2).await;
+
+        h.control(Control::Reset).await.unwrap().unwrap();
+        let err = h.control(Control::Reset).await.unwrap().unwrap_err();
+        assert!(
+            matches!(err, ControlError::Cooldown { .. }),
+            "連續 reset 第二次應在冷卻，實際 {err:?}"
+        );
+
+        drive(&h, &mut n, 21).await;
+        h.control(Control::Reset).await.unwrap().unwrap();
     }
 
     #[tokio::test(start_paused = true)]
