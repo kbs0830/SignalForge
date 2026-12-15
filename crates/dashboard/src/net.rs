@@ -5,7 +5,9 @@ use std::rc::Rc;
 
 use gloo_net::http::Request;
 use serde::{Serialize, de::DeserializeOwned};
-use signalforge_shared::api::{ApiError, ControlOk, Health, LiveEvent, LiveState, StateSnapshot};
+use signalforge_shared::api::{
+    ApiError, ControlOk, ExperimentList, Health, LiveEvent, LiveState, StateSnapshot,
+};
 use wasm_bindgen::{JsCast, JsValue, closure::Closure};
 use web_sys::{EventSource, MessageEvent};
 
@@ -15,6 +17,7 @@ use crate::perf::ClockSample;
 pub const API_STATE: &str = "/api/state";
 pub const API_STREAM: &str = "/api/stream";
 pub const API_HEALTH: &str = "/api/health";
+pub const API_EXPERIMENTS: &str = "/api/experiments";
 
 async fn get_json<T: DeserializeOwned>(url: &str) -> Result<T, String> {
     let resp = Request::get(url)
@@ -33,6 +36,10 @@ async fn get_json<T: DeserializeOwned>(url: &str) -> Result<T, String> {
 
 pub async fn fetch_snapshot() -> Result<StateSnapshot, String> {
     get_json(API_STATE).await
+}
+
+pub async fn fetch_experiments() -> Result<ExperimentList, String> {
+    get_json(API_EXPERIMENTS).await
 }
 
 /// 打一次 `/api/health`，同時量時鐘差：記錄請求前後的 `Date.now()`。

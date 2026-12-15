@@ -9,6 +9,7 @@ use leptos::task::spawn_local;
 use signalforge_shared::api::{LiveState, StateSnapshot};
 
 use crate::anim::{frame_loop, perf_now, wall_now};
+use crate::experiment::{ExperimentPanel, refresh_experiments};
 use crate::gfx::{context_2d, fit_canvas};
 use crate::net::{
     ConnStatus, StreamHandlers, fetch_health_timed, fetch_snapshot, open_stream,
@@ -51,6 +52,7 @@ pub fn App() -> impl IntoView {
                         <PerfPanel />
                     </div>
                 </div>
+                <ExperimentPanel />
                 <FeaturesPanel />
             </main>
             <Toasts />
@@ -61,6 +63,7 @@ pub fn App() -> impl IntoView {
 fn boot(rt: &RtRef, sig: Sig, refs: Refs) {
     start_frame_loop(rt.clone(), sig, refs);
     connect(rt.clone(), sig);
+    refresh_experiments(sig);
 
     // 開頁先抓一次快照：把折線圖填滿、場景擺好
     {

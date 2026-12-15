@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use leptos::html;
 use leptos::prelude::*;
-use signalforge_shared::api::{Health, LiveEvent, LiveState};
+use signalforge_shared::api::{ExperimentList, Health, LiveEvent, LiveState};
 use web_sys::CanvasRenderingContext2d;
 
 use crate::chart::ChartData;
@@ -50,6 +50,12 @@ pub struct Sig {
     pub busy: RwSignal<bool>,
     /// 曾經連上過（用來區分「連線中」與「重連中」）。
     pub ever_connected: RwSignal<bool>,
+    /// 對照實驗列表（`GET /api/experiments`）；`None` 表示還沒讀到。
+    pub experiments: RwSignal<Option<ExperimentList>>,
+    /// 最近一次讀取實驗列表失敗的訊息。
+    pub exp_error: RwSignal<Option<String>>,
+    /// 正在讀取實驗列表。
+    pub exp_busy: RwSignal<bool>,
 }
 
 impl Sig {
@@ -69,6 +75,9 @@ impl Sig {
             transport: RwSignal::new(TransportInfo::default()),
             busy: RwSignal::new(false),
             ever_connected: RwSignal::new(false),
+            experiments: RwSignal::new(None),
+            exp_error: RwSignal::new(None),
+            exp_busy: RwSignal::new(false),
         }
     }
 }

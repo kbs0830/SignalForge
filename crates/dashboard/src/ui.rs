@@ -14,6 +14,7 @@ use signalforge_shared::{
 use wasm_bindgen::JsValue;
 
 use crate::anim::{perf_now, prefers_reduced_motion};
+use crate::exp_fmt::{fmt_int, fmt_ms, fmt_speedup};
 use crate::link_fmt::{fmt_rtt, fmt_size_compare, short_fingerprint};
 use crate::net::{ConnStatus, post_empty, post_json};
 use crate::state::{Refs, Sig, ToastKind, toast};
@@ -116,7 +117,7 @@ fn live_map<T: Send + Sync + 'static>(
 // ---------------------------------------------------------------- 通用元件
 
 #[component]
-fn Panel(
+pub(crate) fn Panel(
     #[prop(into)] title: String,
     #[prop(optional)] hint: &'static str,
     #[prop(optional, into)] class: String,
@@ -1185,6 +1186,31 @@ pub fn FeaturesPanel() -> impl IntoView {
         v
     });
 
+    // 8 實驗可重現：最新一筆實驗的後端實測值；沒有實驗就如實說沒有
+    let repro = Signal::derive(move || {
+        let mut v: Facts = Vec::new();
+        sig.experiments
+            .with(|l| match l.as_ref().and_then(|l| l.experiments.first()) {
+                Some(e) => {
+                    v.push(("最新實驗", format!("#{}", e.id)));
+                    v.push(("批次模擬", fmt_ms(e.timings.simulate_ms)));
+                    v.push(("加速", fmt_speedup(e.timings.speedup)));
+                    v.push((
+                        "寫入",
+                        format!(
+                            "{} 秒＋{} 台",
+                            fmt_int(e.tick_rows),
+                            fmt_int(e.vehicle_rows)
+                        ),
+                    ));
+                    v.push(("DuckDB", e.duckdb_version.clone()));
+                }
+                None if l.is_some() => v.push(("狀態", "尚無實驗".to_string())),
+                None => {}
+            });
+        v
+    });
+
     view! {
         <Panel title="系統特色" hint="每項旁邊的數值都是此刻實測">
             <ul class="grid gap-2.5 sm:grid-cols-2 xl:grid-cols-4">
@@ -1195,7 +1221,7 @@ pub fn FeaturesPanel() -> impl IntoView {
                 <Feature no="05" title="SSE 即時推播" desc="伺服器單向推播號誌與排隊狀態，斷線自動重連，不需要 WebSocket。" facts=sse />
                 <Feature no="06" title="動態配時演算法" desc="綠燈秒數依排隊長度計算，對向塞車提前切換、本向清空提早結束。" facts=timing />
                 <Feature no="07" title="救護車優先" desc="黃燈 3 秒、全紅 1 秒的安全過渡後給救護車方向綠燈，結束後補償被中斷的方向。" facts=amb />
-                <Feature no="08" title="實驗可重現" desc="固定種子、逐台車輛時間戳，匯出 Parquet 與 CSV。" />
+                <Feature no="08" title="實驗可重現" desc="同種子固定／智慧對照，寫入 SQLite（WAL）、DuckDB 分析，匯出 Parquet 與 CSV。" facts=repro />
             </ul>
         </Panel>
     }

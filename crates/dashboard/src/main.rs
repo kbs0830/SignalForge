@@ -6,6 +6,8 @@ mod anim;
 mod app;
 mod chart;
 mod draw;
+mod exp_fmt;
+mod experiment;
 mod gfx;
 mod link_fmt;
 mod net;
