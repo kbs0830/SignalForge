@@ -1,0 +1,5 @@
+# SignalForge 專用的 cloudflared 設定（不含機密）。
+# 用意：指定這個檔，cloudflared 就不會去讀 ~/.cloudflared/config.yml（那是 kbs0830 正式站的設定）。
+# 公開網址與轉送目標在 Cloudflare 後台設定（traffic.kbs0830.com → http://localhost:8787）；
+# token 由環境變數 TUNNEL_TOKEN 提供，放在 secrets/tunnel.env（不進版控）。
+no-autoupdate: true

@@ -75,6 +75,11 @@ pub fn router(
     let run = Router::new()
         .route("/api/experiments/run", post(run_experiment))
         .route_layer(middleware::from_fn_with_state(admin.clone(), require_admin))
+        .route_layer(middleware::from_fn_with_state(limiter.clone(), rate_limit));
+
+    // 匯出要讀檔並傳出整個檔案：公開唯讀，但同樣走每 IP 限流，避免被連續下載拖慢本機
+    let export = Router::new()
+        .route("/api/experiments/{id}/export", get(export_experiment))
         .route_layer(middleware::from_fn_with_state(limiter, rate_limit));
 
     if !cfg.server.static_dir.join("index.html").exists() {
@@ -89,7 +94,7 @@ pub fn router(
         .route("/api/stream", get(stream_sse))
         .route("/api/health", get(get_health))
         .route("/api/experiments", get(list_experiments))
-        .route("/api/experiments/{id}/export", get(export_experiment))
+        .merge(export)
         .merge(run)
         .nest("/api/control", control)
         .fallback_service(ServeDir::new(&cfg.server.static_dir))
@@ -847,6 +852,24 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn 匯出也走每_ip_限流() {
+        let app = test_app(None).await;
+        let mut statuses = Vec::new();
+        // 不存在的編號也算次數：連續猜編號同樣會被擋
+        for _ in 0..12 {
+            let (status, _, _) = send(
+                &app,
+                req("GET", "/api/experiments/999/export?format=csv", None, None),
+            )
+            .await;
+            statuses.push(status);
+        }
+        assert_eq!(statuses[..10], [StatusCode::NOT_FOUND; 10]);
+        assert_eq!(statuses[10], StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(statuses[11], StatusCode::TOO_MANY_REQUESTS);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn 匯出_標頭與內容() {
         let app = test_app(Some(TEST_TOKEN)).await;
         let (_, _, bytes) = send(
@@ -945,6 +968,8 @@ mod tests {
             assert_eq!(status, StatusCode::NOT_FOUND, "{uri}");
             assert_eq!(api_error_of(&bytes).error, "not_found", "{uri}");
         }
+        // 匯出有每 IP 限流（瞬間 10 次）：換一個新的 app，避免下面這組撞到限流而不是參數檢查
+        let app = test_app(Some(TEST_TOKEN)).await;
         for uri in [
             "/api/experiments/1/export",
             "/api/experiments/1/export?format=xlsx",
