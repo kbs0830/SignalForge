@@ -9,9 +9,9 @@ use std::collections::VecDeque;
 use serde::{Deserialize, Serialize};
 
 use super::control::{Aspect, PhaseInfo, Presence, SigCtl, Stage, move_flows, out_probs};
-use super::map::{Control, Demand, LabError, LabMap, LeftMode, Turn, classify_turn};
+use super::map::{Control, Demand, LabError, LabMap, LeftMode, Turn, VehicleKind, classify_turn};
 use super::metrics::{RunMetrics, VehRecord};
-use super::net::{NONE, Net, Rel, SegKind};
+use super::net::{NONE, Net, Rel, SegKind, Special};
 use super::params::*;
 use crate::rng::SimRng;
 
@@ -51,6 +51,7 @@ struct Pending {
     v0f: f64,
     tcf: f64,
     lane_rand: f64,
+    kind: VehicleKind,
 }
 
 #[derive(Debug, Clone)]
@@ -60,6 +61,8 @@ struct Entry {
     rate: f64,
     next_t: f64,
     rng: SimRng,
+    /// 抽車種專用的亂數串流（只有設了機車／自行車比例才會用到，不影響汽車的串流）。
+    kind_rng: SimRng,
     pending: VecDeque<Pending>,
 }
 
@@ -87,6 +90,35 @@ pub(crate) struct Veh {
     pub(crate) wait_s: f64,
     pub(crate) last_closed: bool,
     pub(crate) last_gap: f64,
+    pub(crate) kind: VehicleKind,
+    /// 汽車停止線後退的路口：已經檢查過越過（自己的）停止線時的燈號。
+    pub(crate) line_checked: bool,
+    /// 車長、最大加速度、靜止間距、期望速度上限（汽車為 VEH_LEN／IDM_A／IDM_S0／無限）。
+    pub(crate) len: f64,
+    pub(crate) a_max: f64,
+    pub(crate) s0: f64,
+    pub(crate) v_cap: f64,
+}
+
+impl Veh {
+    /// 輕型車在車道旁的次車道並行：跟車與排隊只看同一類。
+    pub(crate) fn lateral(&self) -> bool {
+        self.kind != VehicleKind::Car
+    }
+}
+
+/// 各車種的車輛參數：(車長, 最大加速度, 靜止間距, 速度上限 m/s)。
+fn kind_params(kind: VehicleKind, moto_vmax_kmh: Option<f64>) -> (f64, f64, f64, f64) {
+    match kind {
+        VehicleKind::Car => (VEH_LEN, IDM_A, IDM_S0, INF),
+        VehicleKind::Motorcycle => (
+            MOTO_LEN,
+            MOTO_A,
+            MOTO_S0,
+            moto_vmax_kmh.map_or(INF, |v| v / 3.6),
+        ),
+        VehicleKind::Bicycle => (BIKE_LEN, BIKE_A, BIKE_S0, BIKE_VMAX),
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -133,6 +165,9 @@ pub struct VehFrame {
     pub accel: f64,
     pub len: f64,
     pub turn: Turn,
+    /// 車種（汽車、機車、自行車）。
+    #[serde(default)]
+    pub kind: VehicleKind,
 }
 
 /// 單一車道的燈號。
@@ -165,6 +200,9 @@ pub struct LabFrame {
     pub red_entries: u32,
     pub risky_gaps: u32,
     pub finished: u32,
+    /// 衝突依車種拆開：[汽車之間, 涉及機車（不含自行車）, 涉及自行車]。
+    #[serde(default)]
+    pub conflicts_by_kind: [u32; 3],
 }
 
 /// 路網的繪圖幾何（只需取一次）。
@@ -225,9 +263,12 @@ pub struct LabSim {
     done: Vec<VehRecord>,
     max_queue: u32,
     conflicts: u32,
+    conflicts_by_kind: [u32; 3],
     red_entries: u32,
     risky_gaps: u32,
     overlap_active: Vec<(u32, u32)>,
+    /// 同車種的前一台（同一路段、同一類車；沒有為 NONE）。
+    ahead: Vec<usize>,
     arm_offset: Vec<usize>,
     /// 除錯／測試用：記錄每次通過停止線的 (時間, 路口, 來向, 速度)。
     /// 停車標誌路口：沒完全停下就通過停止線的次數（應為 0）。
@@ -262,6 +303,7 @@ impl LabSim {
                 rate,
                 next_t: first,
                 rng,
+                kind_rng: SimRng::new(seed, 5000 + ei as u64),
                 pending: VecDeque::new(),
             });
         }
@@ -291,6 +333,8 @@ impl LabSim {
             done: Vec::new(),
             max_queue: 0,
             conflicts: 0,
+            conflicts_by_kind: [0; 3],
+            ahead: Vec::new(),
             red_entries: 0,
             risky_gaps: 0,
             overlap_active: Vec::new(),
@@ -339,18 +383,45 @@ impl LabSim {
         mut arm: usize,
         mut lane: usize,
         hops: &[usize],
+        kind: VehicleKind,
     ) -> Option<Vec<(usize, f64)>> {
         let mut route = vec![(self.net.nodes[node].in_seg[arm][lane], 0.0)];
         for (hi, &o) in hops.iter().enumerate() {
             let nn = &self.net.nodes[node];
-            if !self.map.nodes[node].arms[arm].in_lanes[lane]
-                .to
-                .contains(&o)
+            let turn = classify_turn(
+                self.map.nodes[node].arms[arm].angle_deg,
+                self.map.nodes[node].arms[o].angle_deg,
+            );
+            // 輕型車的特殊動線：機車二段式左轉、自行車專用道直行
+            let special = match (kind, turn) {
+                (VehicleKind::Motorcycle, Turn::Left) => nn.two_stage[arm],
+                (VehicleKind::Bicycle, Turn::Through) => nn.bike_mv[arm],
+                _ => None,
+            };
+            if special.is_none()
+                && !self.map.nodes[node].arms[arm].in_lanes[lane]
+                    .to
+                    .contains(&o)
             {
                 return None;
             }
             let (out_seg, out_lane);
-            if let Some(ring) = &nn.ring {
+            if let Some(sm) = special {
+                let m = &self.net.moves[sm];
+                if m.in_lane != lane {
+                    return None;
+                }
+                route.push((m.seg_cross, 0.0));
+                if let Special::TwoStage { b_move, box_s, .. } = m.special {
+                    let b = &self.net.moves[b_move];
+                    route.push((b.seg_cross, box_s));
+                    out_seg = b.seg_out;
+                    out_lane = b.out_lane;
+                } else {
+                    out_seg = m.seg_out;
+                    out_lane = m.out_lane;
+                }
+            } else if let Some(ring) = &nn.ring {
                 let n = ring.order.len();
                 let pi = ring.pos_in_order[arm];
                 let po = ring.pos_in_order[o];
@@ -442,12 +513,35 @@ impl LabSim {
                 let v0f = (1.0 + V0_SD * normal(&mut e.rng)).clamp(0.8, 1.2);
                 let tcf = (1.0 + TC_SD * normal(&mut e.rng)).clamp(0.7, 1.4);
                 let lane_rand = e.rng.next_f64();
+                let mut hops = hops;
+                let kind = if self.demand.moto_share + self.demand.bike_share > 0.0 {
+                    let u = e.kind_rng.next_f64();
+                    if u < self.demand.moto_share {
+                        VehicleKind::Motorcycle
+                    } else if u < self.demand.moto_share + self.demand.bike_share {
+                        VehicleKind::Bicycle
+                    } else {
+                        VehicleKind::Car
+                    }
+                } else {
+                    VehicleKind::Car
+                };
+                // 自行車專用道只有直行：有對向來向就改走直行（沒有額外亂數）
+                if kind == VehicleKind::Bicycle
+                    && self.net.nodes[e.node].bike_mv[e.arm].is_some()
+                    && self.map.link_of(e.node, e.arm).is_none()
+                    && let Some(t) = self.net.nodes[e.node].opposite[e.arm]
+                    && self.map.link_of(e.node, t).is_none()
+                {
+                    hops = vec![t];
+                }
                 e.pending.push_back(Pending {
                     t0: e.next_t,
                     hops,
                     v0f,
                     tcf,
                     lane_rand,
+                    kind,
                 });
                 e.next_t += -libm::log(1.0 - e.rng.next_f64()) / e.rate;
             }
@@ -456,7 +550,7 @@ impl LabSim {
             let n_lanes = self.map.nodes[e.node].arms[e.arm].in_lanes.len();
             let mut cands: Vec<(usize, usize, Vec<(usize, f64)>)> = Vec::new();
             for l in 0..n_lanes {
-                if let Some(r) = self.build_route(e.node, e.arm, l, &p.hops) {
+                if let Some(r) = self.build_route(e.node, e.arm, l, &p.hops, p.kind) {
                     let seg = r[0].0;
                     cands.push((self.by_seg[seg].len(), l, r));
                 }
@@ -471,12 +565,15 @@ impl LabSim {
             let route = cands.swap_remove(pick).2;
             let seg0 = route[0].0;
             let limit = self.net.segs[seg0].limit;
-            let v_des = limit * p.v0f;
-            // 與入口前最後一台車的間距
-            let (gap, lv) = self.by_seg[seg0].last().map_or((INF, 0.0), |&u| {
-                let u = &self.veh[u];
-                (u.pos - VEH_LEN, u.v)
-            });
+            let (k_len, k_a, k_s0, k_cap) = kind_params(p.kind, self.demand.moto_vmax_kmh);
+            let v_des = (limit * p.v0f).min(k_cap);
+            // 與入口前最後一台車的間距（同一類車）
+            let (gap, lv) =
+                self.last_of(seg0, p.kind != VehicleKind::Car)
+                    .map_or((INF, 0.0), |u| {
+                        let u = &self.veh[u];
+                        (u.pos - u.len, u.v)
+                    });
             if gap < IDM_S0 + 2.0 {
                 continue;
             }
@@ -493,7 +590,7 @@ impl LabSim {
             let mut ff = 0.0;
             for &(s, start) in &route {
                 let sg = &self.net.segs[s];
-                ff += (sg.len - start) / (sg.vref * p.v0f);
+                ff += (sg.len - start) / (sg.vref * p.v0f).min(k_cap);
             }
             let id = self.next_id;
             self.next_id += 1;
@@ -520,6 +617,12 @@ impl LabSim {
                 wait_s: 0.0,
                 last_closed: false,
                 last_gap: INF,
+                kind: p.kind,
+                line_checked: false,
+                len: k_len,
+                a_max: k_a,
+                s0: k_s0,
+                v_cap: k_cap,
             });
             spawned = true;
         }
@@ -530,6 +633,15 @@ impl LabSim {
     // ------------------------------------------------------------------
     // 每步的資料整理
     // ------------------------------------------------------------------
+
+    /// 某路段上最後面（最靠上游）的同類車。
+    fn last_of(&self, seg: usize, lateral: bool) -> Option<usize> {
+        self.by_seg[seg]
+            .iter()
+            .rev()
+            .copied()
+            .find(|&u| self.veh[u].lateral() == lateral)
+    }
 
     pub(crate) fn bucket(&mut self) {
         for l in &mut self.by_seg {
@@ -568,9 +680,17 @@ impl LabSim {
                     .then(veh[a].id.cmp(&veh[b].id))
             });
         }
+        self.ahead.clear();
+        self.ahead.resize(n, NONE);
         for l in &self.by_seg {
-            for (r, &i) in l.iter().enumerate() {
-                self.rank[i] = r;
+            let mut cnt = [0usize; 2];
+            let mut last = [NONE; 2];
+            for &i in l {
+                let c = usize::from(self.veh[i].lateral());
+                self.rank[i] = cnt[c];
+                self.ahead[i] = last[c];
+                cnt[c] += 1;
+                last[c] = i;
             }
         }
     }
@@ -664,11 +784,12 @@ impl LabSim {
     fn leader(&self, vi: usize) -> (f64, f64) {
         let v = &self.veh[vi];
         let (seg, _) = v.route[v.ri];
-        let r = self.rank[vi];
-        if r > 0 {
-            let u = &self.veh[self.by_seg[seg][r - 1]];
-            return (u.pos - VEH_LEN - v.pos, u.v);
+        let a = self.ahead[vi];
+        if a != NONE {
+            let u = &self.veh[a];
+            return (u.pos - u.len - v.pos, u.v);
         }
+        let lat = v.lateral();
         let mut dist = self.net.segs[seg].len - v.pos;
         let mut prev = seg;
         let mut k = v.ri + 1;
@@ -684,10 +805,10 @@ impl LabSim {
                 std::slice::from_ref(&s2)
             };
             for &c in cands {
-                if let Some(&ui) = self.by_seg[c].last() {
+                if let Some(ui) = self.last_of(c, lat) {
                     let u = &self.veh[ui];
                     let st = if c == s2 { start2 } else { 0.0 };
-                    let g = dist + (u.pos - VEH_LEN - st);
+                    let g = dist + (u.pos - u.len - st);
                     if g < best.0 {
                         best = (g, u.v);
                     }
@@ -703,19 +824,32 @@ impl LabSim {
         (INF, 0.0)
     }
 
-    fn desired(&self, seg: usize, v0f: f64) -> f64 {
+    fn desired(&self, seg: usize, v0f: f64, cap: f64) -> f64 {
         let s = &self.net.segs[seg];
         match s.kind {
             SegKind::Approach { .. } | SegKind::Exit => s.limit * v0f,
             _ => s.limit * v0f.min(1.0),
         }
+        .min(cap)
+    }
+
+    /// 這台車到「自己的停止線」還有多遠（汽車的停止線在輕型車之後 `stop_off` 公尺）。
+    fn d_line(&self, vi: usize) -> f64 {
+        let v = &self.veh[vi];
+        let (seg, _) = v.route[v.ri];
+        let off = if v.lateral() {
+            0.0
+        } else {
+            self.net.stop_off[seg]
+        };
+        self.net.segs[seg].len - v.pos - off
     }
 
     /// 前方各路段速限（含閘門限速）決定的目前容許速度。
     fn v_allowed(&self, vi: usize, cap: f64) -> f64 {
         let v = &self.veh[vi];
         let (seg, _) = v.route[v.ri];
-        let mut va = self.desired(seg, v.v0f);
+        let mut va = self.desired(seg, v.v0f, v.v_cap);
         let mut dist = self.net.segs[seg].len - v.pos;
         if cap < INF {
             va = va.min(libm::sqrt(cap * cap + 2.0 * IDM_B * dist.max(0.0)));
@@ -723,7 +857,7 @@ impl LabSim {
         let mut k = v.ri + 1;
         while k < v.route.len() && dist < 150.0 {
             let (s2, start2) = v.route[k];
-            let lim = self.desired(s2, v.v0f);
+            let lim = self.desired(s2, v.v0f, v.v_cap);
             va = va.min(libm::sqrt(lim * lim + 2.0 * IDM_B * dist.max(0.0)));
             dist += self.net.segs[s2].len - start2;
             k += 1;
@@ -735,7 +869,7 @@ impl LabSim {
         let u = &self.veh[ui];
         let (s, _) = u.route[u.ri];
         matches!(self.net.segs[s].kind, SegKind::Approach { .. })
-            && self.net.segs[s].len - u.pos < 3.5
+            && self.d_line(ui) < 3.5
             && u.v < 2.0
     }
 
@@ -745,7 +879,7 @@ impl LabSim {
             return false;
         };
         for &s in &self.net.nodes[node].in_seg[opp] {
-            if let Some(&ui) = self.by_seg[s].first() {
+            if let Some(&ui) = self.by_seg[s].iter().find(|&&u| !self.veh[u].lateral()) {
                 let u = &self.veh[ui];
                 let mv = self.vmove[ui];
                 if mv != NONE
@@ -789,7 +923,7 @@ impl LabSim {
                 continue;
             }
             // 自己從目前位置通過衝突點（含車長）需要的時間，再加安全餘裕
-            let t_clear = time_to_cover(c.s_self + VEH_LEN, v.v, v_cross, IDM_A) + CLEAR_MARGIN_S;
+            let t_clear = time_to_cover(c.s_self + v.len, v.v, v_cross, v.a_max) + CLEAR_MARGIN_S;
             for &ui in &self.on_move[c.other] {
                 if ui == vi {
                     continue;
@@ -799,13 +933,13 @@ impl LabSim {
                 let in_zone = matches!(self.net.segs[us].kind, SegKind::Cross { .. });
                 let t_u;
                 if in_zone {
-                    if u.pos - VEH_LEN > c.s_other + 1.0 {
+                    if u.pos - u.len > c.s_other + 1.0 {
                         continue;
                     }
                     t_u = if u.pos >= c.s_other {
                         0.0
                     } else {
-                        time_to_cover(c.s_other - u.pos, u.v, self.net.segs[us].limit, IDM_A)
+                        time_to_cover(c.s_other - u.pos, u.v, self.net.segs[us].limit, u.a_max)
                     };
                 } else {
                     let du = self.net.segs[us].len - u.pos;
@@ -822,16 +956,24 @@ impl LabSim {
                     if sneak && !u.committed {
                         continue;
                     }
-                    let vmax = self.net.segs[us].limit * u.v0f.min(1.0);
-                    t_u = time_to_cover(du + c.s_other, u.v, vmax, IDM_A);
+                    let vmax = (self.net.segs[us].limit * u.v0f.min(1.0)).min(u.v_cap);
+                    t_u = time_to_cover(du + c.s_other, u.v, vmax, u.a_max);
                 }
                 match c.rel {
                     Rel::Gap(tc) => {
                         let g = t_u - t_v;
                         min_gap = min_gap.min(g);
-                        let hidden = blind
+                        let hidden = (blind
                             && self.net.moves[c.other].turn == Turn::Through
-                            && hash01(self.seed, u64::from(v.id), u64::from(u.id)) < P_HIDDEN;
+                            && hash01(self.seed, u64::from(v.id), u64::from(u.id)) < P_HIDDEN)
+                            // 一般路口的右轉死角：沒看到直行自行車（護島路口看得到）
+                            || (self.net.moves[c.other].special == Special::Bike
+                                && !self.map.nodes[node].facility.protected_corner
+                                && hash01(
+                                    self.seed ^ 0xB1C7_0000,
+                                    u64::from(v.id),
+                                    u64::from(u.id),
+                                ) < P_BIKE_BLIND);
                         let tc_eff = ((tc * v.tcf - if offset { OFFSET_TC_REDUCE } else { 0.0 })
                             * impat)
                             .min(tc_cap)
@@ -890,7 +1032,7 @@ impl LabSim {
                     self.net.segs[s].len - u.pos + s_e
                 } else if u.pos < s_e {
                     s_e - u.pos
-                } else if u.pos - VEH_LEN < s_e + 3.0 {
+                } else if u.pos - u.len < s_e + 3.0 {
                     // 前車剛通過進入點、車尾還在進入區：實體上佔著，不能進
                     ok = false;
                     continue;
@@ -920,6 +1062,27 @@ impl LabSim {
     pub(crate) fn gate(&self, vi: usize) -> Gate {
         let v = &self.veh[vi];
         let (seg, _) = v.route[v.ri];
+        // 機車二段式左轉：在待轉區（第一段終點）等橫向直行綠燈
+        if let SegKind::Cross { mv } = self.net.segs[seg].kind
+            && let Special::TwoStage { b_move, .. } = self.net.moves[mv].special
+            && v.ri + 1 < v.route.len()
+        {
+            let node = self.net.moves[mv].node;
+            let green = self.ctl[node]
+                .as_ref()
+                .is_some_and(|c| c.aspect(b_move) == Aspect::Green);
+            return if green {
+                Gate::OPEN
+            } else {
+                Gate {
+                    open: false,
+                    commit: false,
+                    cap: INF,
+                    min_gap: INF,
+                    hard: true,
+                }
+            };
+        }
         let SegKind::Approach { node, arm, .. } = self.net.segs[seg].kind else {
             return Gate::OPEN;
         };
@@ -930,16 +1093,16 @@ impl LabSim {
         if !front && !matches!(self.net.nodes[node].control, Control::Signal(_)) {
             return Gate::OPEN;
         }
-        let d = self.net.segs[seg].len - v.pos;
+        let d = self.d_line(vi);
         let nn = &self.net.nodes[node];
         let (next, _) = v.route[v.ri + 1];
         let mv = self.net.seg_move[next];
         let can_stop = v.v < 0.5 || v.v * v.v / (2.0 * d.max(0.01)) <= B_STOP;
         // 不堵路口：出口段入口處沒有空間就不進去
         let box_full = v.route.get(v.ri + 2).is_some_and(|&(es, _)| {
-            self.by_seg[es]
-                .last()
-                .is_some_and(|&ui| self.veh[ui].pos - VEH_LEN < 3.0 && self.veh[ui].v < 2.0)
+            self.by_seg[es].last().is_some_and(|&ui| {
+                self.veh[ui].pos - self.veh[ui].len < 3.0 && self.veh[ui].v < 2.0
+            })
         });
         let closed = |min_gap: f64| Gate {
             open: false,
@@ -1056,29 +1219,29 @@ impl LabSim {
 
     pub(crate) fn decide(&self, vi: usize) -> Dec {
         let v = &self.veh[vi];
-        let (seg, _) = v.route[v.ri];
         let g = self.gate(vi);
         let (gap, lv) = self.leader(vi);
-        let d = self.net.segs[seg].len - v.pos;
+        let d = self.d_line(vi);
         let v0 = self.v_allowed(vi, g.cap).max(0.1);
         let idm = |gap: f64, lv: f64| -> f64 {
             let r = v.v / v0;
             let free = 1.0 - r * r * r * r;
             if gap < INF {
-                let s_star = IDM_S0
-                    + (v.v * IDM_T + v.v * (v.v - lv) / (2.0 * libm::sqrt(IDM_A * IDM_B))).max(0.0);
-                IDM_A * (free - (s_star / gap.max(0.1)).powi(2))
+                let s_star = v.s0
+                    + (v.v * IDM_T + v.v * (v.v - lv) / (2.0 * libm::sqrt(v.a_max * IDM_B)))
+                        .max(0.0);
+                v.a_max * (free - (s_star / gap.max(0.1)).powi(2))
             } else {
-                IDM_A * free
+                v.a_max * free
             }
         };
         let mut a = idm(gap, lv);
         // 閘門關著：停止線是一個靜止的障礙物，與前車各算一次，取較保守的
         if !g.open {
-            a = a.min(idm(d + IDM_S0 - 0.5, 0.0));
+            a = a.min(idm(d + v.s0 - 0.5, 0.0));
         }
-        let a = a.clamp(-A_BRAKE_MAX, IDM_A);
-        let blocked = !g.open || (gap < IDM_S0 + 1.0 && lv <= 0.5);
+        let a = a.clamp(-A_BRAKE_MAX, v.a_max);
+        let blocked = !g.open || (gap < v.s0 + 1.0 && lv <= 0.5);
         Dec {
             a,
             gate_closed: !g.open,
@@ -1097,7 +1260,7 @@ impl LabSim {
         for (i, dec) in decs.iter().enumerate() {
             let rank0 = self.rank[i];
             let (seg0, _) = self.veh[i].route[self.veh[i].ri];
-            let d0 = self.net.segs[seg0].len - self.veh[i].pos;
+            let d0 = self.d_line(i);
             let on_approach = matches!(self.net.segs[seg0].kind, SegKind::Approach { .. });
             let (node0, arm0) = match self.net.segs[seg0].kind {
                 SegKind::Approach { node, arm, .. } => (node, arm),
@@ -1163,6 +1326,20 @@ impl LabSim {
             } else if !v.moving && v.v > 1.5 {
                 v.moving = true;
             }
+            // 停止線後退的路口：汽車越過「自己的」停止線就檢查燈號（輕型車與其他路口在進口終點檢查）
+            let off0 = self.net.stop_off[seg0];
+            if on_approach && off0 > 0.0 && !self.veh[i].lateral() && !self.veh[i].line_checked {
+                let rem = self.net.segs[seg0].len - self.veh[i].pos - off0;
+                if rem <= 0.0 {
+                    self.veh[i].line_checked = true;
+                    let mv = self.vmove[i];
+                    if let (Some(c), true) = (&self.ctl[node0], mv != NONE)
+                        && c.aspect(mv) == Aspect::Red
+                    {
+                        self.red_entries += 1;
+                    }
+                }
+            }
             // 換路段
             loop {
                 let (s, _) = self.veh[i].route[self.veh[i].ri];
@@ -1193,6 +1370,7 @@ impl LabSim {
                     }
                     if let (Some(c), true) = (&self.ctl[node], mv != NONE)
                         && c.aspect(mv) == Aspect::Red
+                        && !(self.net.stop_off[s] > 0.0 && !self.veh[i].lateral())
                     {
                         self.red_entries += 1;
                     }
@@ -1204,6 +1382,7 @@ impl LabSim {
                     }
                     let v = &mut self.veh[i];
                     v.committed = false;
+                    v.line_checked = false;
                     v.stopped_ok = false;
                     v.t_front = INF;
                     v.wait_s = 0.0;
@@ -1225,12 +1404,14 @@ impl LabSim {
                 stops: v.stops,
                 turn: v.turn,
                 finished: true,
+                kind: v.kind,
             });
         }
     }
 
     fn detect_overlaps(&mut self) {
         let mut now: Vec<(u32, u32)> = Vec::new();
+        let mut now_cls: Vec<usize> = Vec::new();
         for (mi, m) in self.net.moves.iter().enumerate() {
             let vs = &self.by_seg[m.seg_cross];
             if vs.is_empty() {
@@ -1243,15 +1424,21 @@ impl LabSim {
                 let us = &self.by_seg[self.net.moves[c.other].seg_cross];
                 for &vi in vs {
                     let Some(v) = self.veh.get(vi) else { continue };
-                    if (v.pos - VEH_LEN / 2.0 - c.s_self).abs() >= OVERLAP_R {
+                    if (v.pos - v.len / 2.0 - c.s_self).abs() >= OVERLAP_R {
                         continue;
                     }
                     for &ui in us {
                         let Some(u) = self.veh.get(ui) else { continue };
-                        if (u.pos - VEH_LEN / 2.0 - c.s_other).abs() < OVERLAP_R {
+                        if (u.pos - u.len / 2.0 - c.s_other).abs() < OVERLAP_R {
                             let pair = (v.id.min(u.id), v.id.max(u.id));
                             if !now.contains(&pair) {
                                 now.push(pair);
+                                let rk = |k: VehicleKind| match k {
+                                    VehicleKind::Car => 0,
+                                    VehicleKind::Motorcycle => 1,
+                                    VehicleKind::Bicycle => 2,
+                                };
+                                now_cls.push(rk(v.kind).max(rk(u.kind)));
                                 if !self.overlap_active.contains(&pair)
                                     && let Some(l) = &mut self.log_conflicts
                                 {
@@ -1275,9 +1462,10 @@ impl LabSim {
                 }
             }
         }
-        for p in &now {
+        for (p, &cls) in now.iter().zip(&now_cls) {
             if !self.overlap_active.contains(p) {
                 self.conflicts += 1;
+                self.conflicts_by_kind[cls] += 1;
             }
         }
         self.overlap_active = now;
@@ -1314,13 +1502,14 @@ impl LabSim {
             for (k, &(s, start)) in v.route.iter().enumerate().take(v.ri + 1) {
                 let sg = &self.net.segs[s];
                 let upto = if k < v.ri { sg.len } else { v.pos };
-                ff += (upto - start).max(0.0) / (sg.vref * v.v0f);
+                ff += (upto - start).max(0.0) / (sg.vref * v.v0f).min(v.v_cap);
             }
             recs.push(VehRecord {
                 delay: ((self.t - v.t0) - ff).max(0.0),
                 stops: v.stops,
                 turn: v.turn,
                 finished: false,
+                kind: v.kind,
             });
         }
         for e in &self.entries {
@@ -1348,6 +1537,7 @@ impl LabSim {
             self.red_entries,
             self.risky_gaps,
             avg_cycle,
+            self.conflicts_by_kind,
         )
     }
 
@@ -1358,7 +1548,12 @@ impl LabSim {
             .iter()
             .map(|v| {
                 let (s, _) = v.route[v.ri];
-                let (mut x, y, mut h) = self.net.segs[s].at(v.pos);
+                let (mut x, mut y, mut h) = self.net.segs[s].at(v.pos);
+                if v.lateral() {
+                    // 輕型車在車道右緣並行（純顯示）：往行進方向的右手邊偏移
+                    x += LATERAL_DRAW_M * libm::sin(h);
+                    y -= LATERAL_DRAW_M * libm::cos(h);
+                }
                 if self.map.drive_left {
                     x = -x;
                     h = std::f64::consts::PI - h;
@@ -1370,8 +1565,9 @@ impl LabSim {
                     heading_deg: (h * 180.0 / std::f64::consts::PI).rem_euclid(360.0),
                     speed: v.v,
                     accel: v.a,
-                    len: VEH_LEN,
+                    len: v.len,
                     turn: v.turn,
+                    kind: v.kind,
                 }
             })
             .collect();
@@ -1429,6 +1625,7 @@ impl LabSim {
             red_entries: self.red_entries,
             risky_gaps: self.risky_gaps,
             finished: self.done.len() as u32,
+            conflicts_by_kind: self.conflicts_by_kind,
         }
     }
 

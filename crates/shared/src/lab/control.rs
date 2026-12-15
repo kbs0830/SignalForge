@@ -263,7 +263,8 @@ impl SigCtl {
             let yellow = cfg
                 .yellow_s
                 .unwrap_or_else(|| ceil_half(YELLOW_T_REACT + v / (2.0 * B_STOP)));
-            let max_len = ms.iter().map(|&m| net.moves[m].len).fold(0.0, f64::max);
+            // 汽車的停止線在輕型車之後 `advance` 公尺：清空距離要算上這一段
+            let max_len = ms.iter().map(|&m| net.moves[m].len).fold(0.0, f64::max) + nn.advance;
             let all_red = cfg.all_red_s.unwrap_or_else(|| {
                 ceil_half((max_len + ALL_RED_CLEAR_LEN) / v.min(SPEED_THROUGH_CAP + 3.0))
                     .clamp(1.0, 4.0)

@@ -92,3 +92,30 @@ pub const SNEAK_WINDOW_S: f64 = 2.0;
 pub const SNEAK_TC: f64 = 2.0;
 /// 讓行時，除了臨界空檔，還要求空檔不小於「自己通過衝突點所需時間」加這個餘裕（秒）。模型假設。
 pub const CLEAR_MARGIN_S: f64 = 0.5;
+
+// ---- 機車與自行車（出處與查證結果見 docs/LAB-MODEL.md §9）----
+/// 機車車長（m）。模型假設，未查證。
+pub const MOTO_LEN: f64 = 2.0;
+/// 機車最大加速度（m/s²）。模型假設，未查證（沒有找到可引用的台灣量測值）。
+pub const MOTO_A: f64 = 3.0;
+/// 機車靜止最小間距（m）。模型假設。
+pub const MOTO_S0: f64 = 1.0;
+/// 自行車車長（m）。模型假設，未查證。
+pub const BIKE_LEN: f64 = 1.8;
+/// 自行車最大加速度（m/s²）。文獻區間 0.23–1.07（Twaddle & Grigoropoulos 2016 回顧），取設計值 1.0。
+pub const BIKE_A: f64 = 1.0;
+/// 自行車靜止最小間距（m）。模型假設。
+pub const BIKE_S0: f64 = 1.0;
+/// 自行車期望速度上限（m/s，18 km/h）。模型假設（Parkin & Rotheram 2010 平路 85 百分位為 22 km/h，僅供對照）。
+pub const BIKE_VMAX: f64 = 5.0;
+/// 右轉／左轉汽車讓直行自行車的臨界空檔（s）。模型假設。
+pub const TC_BIKE_YIELD: f64 = 3.0;
+/// 一般路口右轉車「沒看到」直行自行車的機率（右轉死角）。模型假設；護島＋退縮路口設為 0。
+pub const P_BIKE_BLIND: f64 = 0.2;
+/// 二段式左轉待轉區：機車等待位置在該路進口停止線前方的距離（m）。
+/// 條文只說待轉區劃設於停止線前端，沒有給固定值，此為模型假設。
+pub const TWO_STAGE_BOX_S: f64 = 2.0;
+/// 自行車道中心線在最外側車道外緣再往外的距離（m）。模型假設。
+pub const BIKE_LANE_EXTRA: f64 = 1.0;
+/// 畫面：機車與自行車往車道右緣偏移的距離（m），純顯示。
+pub const LATERAL_DRAW_M: f64 = 1.0;

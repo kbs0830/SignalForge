@@ -40,12 +40,20 @@ fn run_map(map: &LabMap, demand: &Demand, seed: u64, dur: f64) -> LabSim {
 }
 
 /// 有「對向左轉車擋視線」假設的許可式左轉模板：衝突可能大於 0（模型假設，見文件）。
-const BLIND_PERMISSIVE: [&str; 5] = [
+const BLIND_PERMISSIVE: [&str; 12] = [
     "simple_cross",
     "cross",
     "tee",
     "jp_right_turn_lane",
     "jp_scramble",
+    // 輕型車模板：機車／自行車與汽車在許可式左轉、右轉處會有衝突（依模型假設，見文件 §9）
+    "tw_moto_none",
+    "tw_moto_box",
+    "tw_moto_two_stage",
+    "nl_conventional",
+    "nl_protected_intersection",
+    "jp_genpatsu_none",
+    "jp_genpatsu_two_stage",
 ];
 
 #[test]
@@ -488,5 +496,523 @@ fn compare_table() {
                 m.avg_cycle_s
             );
         }
+    }
+}
+
+/// 既有結果逐位鎖定用：只取舊有欄位，用 FNV-1a 雜湊其 Debug 文字（f64 的 Debug 可完整往返）。
+fn legacy_fingerprint(m: &RunMetrics) -> u64 {
+    let s = format!(
+        "{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}",
+        m.duration_s,
+        m.spawned,
+        m.finished,
+        m.unfinished,
+        m.throughput_vph,
+        m.mean_delay_s,
+        m.p50_delay_s,
+        m.p90_delay_s,
+        m.p95_delay_s,
+        m.mean_stops,
+        m.max_queue_veh,
+        m.delay_left_s,
+        m.delay_through_s,
+        m.delay_right_s,
+        m.conflicts,
+        m.red_entries,
+        m.risky_gaps,
+        m.avg_cycle_s
+    );
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in s.bytes() {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    h
+}
+
+/// 加入車種之前的結果（預設需求＝全是汽車），種子 3、300 秒。逐位相同。
+const GOLDEN_TEMPLATES: &[(&str, u64)] = &[
+    ("simple_cross", 13010543164624042000),
+    ("cross", 13140141900276866054),
+    ("large_cross", 17302213158359557782),
+    ("offset_left_cross", 2746845405082744298),
+    ("tee", 8649702698518235800),
+    ("all_way_stop", 17000537412481388717),
+    ("two_way_stop", 7829766366841790167),
+    ("roundabout_1", 2884886862972353650),
+    ("roundabout_2", 1008381542301619313),
+    ("jp_right_turn_lane", 14599281178666439306),
+    ("jp_right_arrow", 13140141900276866054),
+    ("jp_two_way_stop", 7829766366841790167),
+    ("jp_all_way_stop", 17000537412481388717),
+    ("jp_scramble", 5889097422592985794),
+    ("nl_turbo_roundabout", 13386313544312858198),
+    ("chongzheng", 15402494535205277714),
+    ("chongzheng_split", 18191252460407612770),
+];
+
+/// 預設情境 A／B／C（種子 2、200 秒）加入車種之前的結果。
+const GOLDEN_PRESETS: &[(&str, u64)] = &[
+    ("a_shared", 9863347395684113882),
+    ("a_dedicated", 4886060399195549051),
+    ("a_offset", 4996261884523775431),
+    ("a_uncontrolled", 1244994748065970176),
+    ("a_yield", 4855812442872312726),
+    ("a_two_way_stop", 6563292442354843673),
+    ("a_all_way_stop", 5302934056891691485),
+    ("a_roundabout", 639280008993325685),
+    ("b_none", 2662153696952699499),
+    ("b_fixed", 4886060399195549051),
+    ("b_actuated", 16410647904181692129),
+    ("b_permissive", 4886060399195549051),
+    ("b_protected", 5851113804323606776),
+    ("b_pp", 10948355615654834765),
+    ("b_cycle_60", 536396713180162079),
+    ("b_cycle_90", 4841422021130880192),
+    ("b_cycle_120", 2788233687179521513),
+    ("b_clear_2_0", 7793045400776567610),
+    ("b_clear_3_0.5", 3001438469667698433),
+    ("b_clear_3_1", 16310216882310484993),
+    ("b_clear_4_2", 9933304724455463961),
+    ("c_tw_offset", 4996261884523775431),
+    ("c_tw_pp", 10948355615654834765),
+    ("c_jp_right_lane", 4886060399195549051),
+    ("c_jp_right_arrow", 10948355615654834765),
+    ("c_jp_scramble", 7041546117688446767),
+    ("c_roundabout_2", 14475036987189643018),
+    ("c_nl_turbo", 15810632790775807844),
+    ("c_tw_all_way_stop", 10255569356106531407),
+    ("c_jp_all_way_stop", 10255569356106531407),
+    ("c_jp_two_way_stop", 6563292442354843673),
+    ("c_roundabout_1", 8075625877137682511),
+];
+
+#[test]
+fn 既有模板在預設需求下結果與加入車種之前逐位相同() {
+    for (id, want) in GOLDEN_TEMPLATES {
+        let m = run_template(id, 3, 300.0);
+        assert_eq!(legacy_fingerprint(&m), *want, "{id} 的結果變了");
+    }
+}
+
+#[test]
+fn 既有預設情境結果與加入車種之前逐位相同() {
+    use super::compare::preset_group_c;
+    let all: Vec<_> = preset_group_a()
+        .into_iter()
+        .chain(preset_group_b())
+        .chain(preset_group_c())
+        .collect();
+    for (name, want) in GOLDEN_PRESETS {
+        let sc = all.iter().find(|s| s.name == *name).unwrap();
+        let mut s = LabSim::new(&sc.map, &sc.demand, 2).unwrap();
+        s.run(200.0);
+        assert_eq!(legacy_fingerprint(&s.metrics()), *want, "{name} 的結果變了");
+    }
+}
+
+const KIND_TEMPLATES: [&str; 7] = [
+    "tw_moto_none",
+    "tw_moto_box",
+    "tw_moto_two_stage",
+    "nl_conventional",
+    "nl_protected_intersection",
+    "jp_genpatsu_none",
+    "jp_genpatsu_two_stage",
+];
+
+#[test]
+#[ignore]
+fn explore_kinds() {
+    for id in KIND_TEMPLATES {
+        let ms: Vec<RunMetrics> = (1..=5).map(|s| run_template(id, s, 600.0)).collect();
+        let m = RunMetrics::mean_of(&ms);
+        println!(
+            "{id:26} n {:.0}/{:.0}/{:.0} delay {:.1} (car {:.1} moto {:.1} bike {:.1}) conf {:.1} (c {:.1} m {:.1} b {:.1}) red {} risky {:.1} stops {:.2} fin {:.0} unf {:.0} cyc {:.0}",
+            m.n_car,
+            m.n_moto,
+            m.n_bike,
+            m.mean_delay_s,
+            m.delay_car_s,
+            m.delay_moto_s,
+            m.delay_bike_s,
+            m.conflicts,
+            m.conflicts_car,
+            m.conflicts_moto,
+            m.conflicts_bike,
+            m.red_entries,
+            m.risky_gaps,
+            m.mean_stops,
+            m.finished,
+            m.unfinished,
+            m.avg_cycle_s
+        );
+    }
+}
+
+use super::map::VehicleKind;
+use super::net::{SegKind, Special};
+
+/// 每個 0.1 秒看一次每台車，`f` 收到 (模擬, 車輛索引)。
+fn watch(
+    id: &str,
+    seed: u64,
+    dur: f64,
+    mut f: impl FnMut(&LabSim, usize),
+) -> (LabSim, super::map::Preset) {
+    let p = LabMap::template(id).unwrap();
+    let mut s = LabSim::new(&p.map, &p.demand, seed).unwrap();
+    for _ in 0..(dur / 0.1) as usize {
+        s.step(0.1);
+        for i in 0..s.veh.len() {
+            f(&s, i);
+        }
+    }
+    (s, p)
+}
+
+#[test]
+fn 新模板各跑_600_秒_沒有闖紅燈且有三種車種() {
+    for id in KIND_TEMPLATES {
+        let ms: Vec<RunMetrics> = (1..=3).map(|s| run_template(id, s, 600.0)).collect();
+        for m in &ms {
+            assert_eq!(m.red_entries, 0.0, "{id} 有紅燈闖入");
+            assert!(m.finished > 100.0, "{id} 幾乎沒有車通過");
+            assert!(m.n_car > 50.0, "{id} 沒有汽車");
+            assert!(m.n_moto + m.n_bike > 30.0, "{id} 沒有輕型車");
+            let by_kind = m.conflicts_car + m.conflicts_moto + m.conflicts_bike;
+            assert!(
+                (by_kind - m.conflicts).abs() < 1e-9,
+                "{id} 分車種衝突加不回總數"
+            );
+        }
+    }
+}
+
+#[test]
+fn 輕型車比例預設為零且可驗證() {
+    let p = LabMap::template("cross").unwrap();
+    assert_eq!(p.demand.moto_share, 0.0);
+    assert_eq!(p.demand.bike_share, 0.0);
+    let m = run_template("cross", 1, 120.0);
+    assert_eq!(m.n_moto + m.n_bike, 0.0);
+    let mut d = p.demand.clone();
+    d.moto_share = 0.7;
+    d.bike_share = 0.5;
+    assert!(LabSim::new(&p.map, &d, 1).is_err());
+    d.moto_share = -0.1;
+    assert!(LabSim::new(&p.map, &d, 1).is_err());
+}
+
+#[test]
+fn 新模板決定性_同種子相同_不同種子不同() {
+    for id in KIND_TEMPLATES {
+        let a = run_template(id, 5, 300.0);
+        let b = run_template(id, 5, 300.0);
+        let c = run_template(id, 6, 300.0);
+        assert_eq!(a, b, "{id} 不具決定性");
+        assert_ne!(a, c, "{id} 不同種子結果相同");
+    }
+}
+
+#[test]
+fn 兩段式左轉的機車確實在待轉區停過_且不直接左轉() {
+    let mut stopped = std::collections::HashSet::new();
+    let mut direct_left = 0;
+    let (s, _) = watch("tw_moto_two_stage", 3, 600.0, |s, i| {
+        let v = &s.veh[i];
+        if v.kind != VehicleKind::Motorcycle {
+            return;
+        }
+        let (seg, _) = v.route[v.ri];
+        if let SegKind::Cross { mv } = s.net.segs[seg].kind {
+            let m = &s.net.moves[mv];
+            if matches!(m.special, Special::TwoStage { .. })
+                && v.v < 0.3
+                && s.net.segs[seg].len - v.pos < 3.0
+            {
+                stopped.insert(v.id);
+            }
+            if m.special == Special::None && m.turn == Turn::Left {
+                direct_left += 1;
+            }
+        }
+    });
+    assert!(stopped.len() >= 5, "待轉區只停過 {} 台", stopped.len());
+    assert_eq!(direct_left, 0, "機車不應該直接左轉");
+    assert_eq!(s.metrics().red_entries, 0.0);
+}
+
+#[test]
+fn 對照組的機車直接左轉_沒有待轉區() {
+    let mut direct_left = 0;
+    watch("tw_moto_none", 3, 300.0, |s, i| {
+        let v = &s.veh[i];
+        let (seg, _) = v.route[v.ri];
+        if v.kind == VehicleKind::Motorcycle
+            && let SegKind::Cross { mv } = s.net.segs[seg].kind
+            && s.net.moves[mv].turn == Turn::Left
+        {
+            direct_left += 1;
+        }
+    });
+    assert!(direct_left > 0);
+}
+
+#[test]
+fn 停等區機車停在汽車前面() {
+    let mut car_max = f64::MIN;
+    let mut moto_max = f64::MIN;
+    // 只有直行車流：沒有許可左轉的車停在路口內等空檔，紅燈時停下的車都停在自己的停止線
+    let mut p = LabMap::template("tw_moto_box").unwrap();
+    for f in &mut p.demand.flows {
+        f.left = 0.0;
+        f.right = 0.0;
+        f.through = 1.0;
+    }
+    let mut s = LabSim::new(&p.map, &p.demand, 3).unwrap();
+    for _ in 0..6000 {
+        s.step(0.1);
+        for i in 0..s.veh.len() {
+            let (s, i) = (&s, i);
+            let v = &s.veh[i];
+            let (seg, _) = v.route[v.ri];
+            let SegKind::Approach { node, .. } = s.net.segs[seg].kind else {
+                continue;
+            };
+            let mv = s.net.seg_move[v.route[v.ri + 1].0];
+            let red = s.ctl[node]
+                .as_ref()
+                .is_some_and(|c| c.aspect(mv) == super::control::Aspect::Red);
+            if v.v > 0.3 || !red {
+                continue;
+            }
+            let d = s.net.segs[seg].len - v.pos;
+            if v.kind == VehicleKind::Car {
+                car_max = car_max.max(-d);
+            } else {
+                moto_max = moto_max.max(-d);
+            }
+        }
+    }
+    // car_max／moto_max 是「負的離終點距離」：越大越靠前
+    assert!(moto_max > -1.5, "機車沒有停到前緣：{moto_max}");
+    // 汽車停止線在機車線後方 3 m（紅燈時；黃燈時等許可左轉空檔的車可能停在線內，不算）
+    assert!(car_max <= -2.5, "汽車停過了後退的停止線：{car_max}");
+}
+
+#[test]
+fn 日本原付不超過時速_30_公里() {
+    let mut vmax = 0.0f64;
+    let mut n = 0;
+    watch("jp_genpatsu_two_stage", 3, 300.0, |s, i| {
+        let v = &s.veh[i];
+        if v.kind == VehicleKind::Motorcycle {
+            vmax = vmax.max(v.v);
+            n += 1;
+        }
+    });
+    assert!(n > 100);
+    assert!(vmax <= 30.0 / 3.6 + 0.05, "原付最高 {vmax} m/s");
+    assert!(vmax > 5.0);
+}
+
+/// 只有一個來向有車流：汽車全部右轉、自行車全部直行，同一個來向。
+fn right_hook_run(protected: bool, seed: u64) -> RunMetrics {
+    let id = if protected {
+        "nl_protected_intersection"
+    } else {
+        "nl_conventional"
+    };
+    let p = LabMap::template(id).unwrap();
+    let mut d = p.demand.clone();
+    d.bike_share = 0.5;
+    for f in &mut d.flows {
+        if f.arm == 3 {
+            f.veh_per_hour = 600.0;
+            f.left = 0.0;
+            f.through = 0.0;
+            f.right = 1.0;
+        } else {
+            f.veh_per_hour = 0.0;
+        }
+    }
+    let mut s = LabSim::new(&p.map, &d, seed).unwrap();
+    s.run(600.0);
+    s.metrics()
+}
+
+#[test]
+fn 保護型路口右轉車有讓直行自行車_一般路口有右轉死角() {
+    let (mut prot, mut conv, mut nb) = (0.0, 0.0, 0.0);
+    for seed in 1..=5 {
+        let a = right_hook_run(true, seed);
+        let b = right_hook_run(false, seed);
+        prot += a.conflicts_bike;
+        conv += b.conflicts_bike;
+        nb += a.n_bike;
+    }
+    println!("右轉死角實驗：自行車 {nb} 輛（5 種子合計），護島衝突 {prot}，一般路口衝突 {conv}");
+    assert!(nb > 100.0, "自行車太少：{nb}");
+    assert_eq!(prot, 0.0, "護島路口右轉車沒讓到直行自行車");
+    assert!(conv > 0.0, "一般路口應該有右轉死角造成的衝突");
+}
+
+#[test]
+fn 自行車不超過期望速度上限且車長較短() {
+    let mut vmax = 0.0f64;
+    let mut len = 0.0;
+    watch("nl_conventional", 2, 200.0, |s, i| {
+        let v = &s.veh[i];
+        if v.kind == VehicleKind::Bicycle {
+            vmax = vmax.max(v.v);
+            len = v.len;
+        }
+    });
+    assert!(
+        vmax > 3.0 && vmax <= super::params::BIKE_VMAX + 0.05,
+        "{vmax}"
+    );
+    assert!(len < super::params::VEH_LEN);
+}
+
+#[test]
+fn 快照有車種與分車種衝突() {
+    let p = LabMap::template("tw_moto_two_stage").unwrap();
+    let mut s = LabSim::new(&p.map, &p.demand, 1).unwrap();
+    s.run(120.0);
+    let f = s.snapshot();
+    assert!(f.vehicles.iter().any(|v| v.kind == VehicleKind::Motorcycle));
+    assert!(f.vehicles.iter().any(|v| v.kind == VehicleKind::Car));
+    let j = serde_json::to_string(&f).unwrap();
+    let back: super::micro::LabFrame = serde_json::from_str(&j).unwrap();
+    assert_eq!(f.vehicles.len(), back.vehicles.len());
+    assert_eq!(f.conflicts_by_kind, back.conflicts_by_kind);
+    assert_eq!(f.vehicles[0].kind, back.vehicles[0].kind);
+}
+
+#[test]
+fn 輕型車情境加進_a_組與_c_組且可分組() {
+    use super::compare::{preset_group_c, split_by_group};
+    let mut all = preset_group_a();
+    all.extend(preset_group_c());
+    for name in [
+        "a_moto_none",
+        "a_moto_box",
+        "a_moto_two_stage",
+        "a_bike_conventional",
+        "a_bike_protected",
+        "c_jp_genpatsu_two_stage",
+    ] {
+        assert!(all.iter().any(|s| s.name == name), "缺 {name}");
+    }
+    let res = run_batch(&all, &[1], 60.0);
+    assert!(res.iter().all(|r| r.error.is_none()));
+    let groups = split_by_group(&res);
+    let a = groups.iter().find(|(g, _)| g == "A").unwrap();
+    assert!(a.1.iter().any(|r| r.subgroup == "moto_facility"));
+    assert!(a.1.iter().any(|r| r.subgroup == "bike_facility"));
+}
+
+/// 輕型車比較表（markdown），5 個連續種子、600 秒：
+/// `cargo test --release -p signalforge-shared lab::tests::compare_kinds -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn compare_kinds() {
+    use super::compare::{preset_group_c, split_by_group};
+    let mut all = preset_group_a();
+    all.extend(preset_group_c());
+    let all: Vec<Scenario> = all
+        .into_iter()
+        .filter(|s| {
+            s.subgroup == "moto_facility"
+                || s.subgroup == "bike_facility"
+                || s.subgroup == "light_vehicle"
+        })
+        .collect();
+    let res = run_batch(&all, &[1, 2, 3, 4, 5], 600.0);
+    for (g, rs) in split_by_group(&res) {
+        println!("## 組 {g}");
+        println!(
+            "| 子組 | 情境 | 車流 | 汽車/機車/自行車(輛) | 延滯 s | sd | 汽車延滯 | 機車延滯 | 自行車延滯 | 停等次數 | 通過量 | 衝突 | 汽車間 | 涉機車 | 涉自行車 | 闖紅燈 | 危險空檔 |"
+        );
+        println!("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|");
+        for r in rs {
+            let sc = all.iter().find(|s| s.name == r.name).unwrap();
+            let m = &r.mean;
+            println!(
+                "| {} | {} | {:.0} | {:.0}/{:.0}/{:.0} | {:.1} | {:.1} | {:.1} | {:.1} | {:.1} | {:.2} | {:.0} | {:.1} | {:.1} | {:.1} | {:.1} | {:.1} | {:.1} |",
+                r.subgroup,
+                r.label,
+                sc.demand.total_vph(),
+                m.n_car,
+                m.n_moto,
+                m.n_bike,
+                m.mean_delay_s,
+                r.mean_delay_sd_s,
+                m.delay_car_s,
+                m.delay_moto_s,
+                m.delay_bike_s,
+                m.mean_stops,
+                m.throughput_vph,
+                m.conflicts,
+                m.conflicts_car,
+                m.conflicts_moto,
+                m.conflicts_bike,
+                m.red_entries,
+                m.risky_gaps
+            );
+        }
+    }
+}
+
+#[test]
+fn 輕型車模板效能_600_秒小於_200_毫秒() {
+    for id in KIND_TEMPLATES {
+        let mut d = LabMap::template(id).unwrap();
+        d.demand = d.demand.scaled(1.2);
+        let t0 = std::time::Instant::now();
+        let m = run_map(&d.map, &d.demand, 1, 600.0).metrics();
+        let ms = t0.elapsed().as_secs_f64() * 1000.0;
+        println!("效能 {id}：{} 台車、{ms:.1} ms", m.spawned);
+        if !cfg!(debug_assertions) {
+            assert!(ms < 200.0, "{id} {ms:.1} ms");
+        }
+    }
+}
+
+#[test]
+#[ignore]
+/// 拆開荷蘭兩個因素：汽車停止線後退、護島（沒有右轉死角）。
+/// `cargo test --release -p signalforge-shared lab::tests::explore_nl_factors -- --ignored --nocapture`
+fn explore_nl_factors() {
+    use super::compare::run_batch;
+    let mut scs = vec![];
+    for (adv, prot) in [
+        (0.0, false),
+        (5.0, false),
+        (0.0, true),
+        (5.0, true),
+        (1.0, false),
+        (3.0, false),
+    ] {
+        let mut p = LabMap::template("nl_conventional").unwrap();
+        p.map.nodes[0].facility.advance_stop_m = adv;
+        p.map.nodes[0].facility.protected_corner = prot;
+        scs.push(Scenario {
+            name: format!("adv{adv}_prot{prot}"),
+            group: "X".into(),
+            subgroup: "x".into(),
+            label: format!("adv{adv} prot{prot}"),
+            map: p.map,
+            demand: p.demand,
+        });
+    }
+    for r in run_batch(&scs, &[1, 2, 3, 4, 5], 600.0) {
+        let m = &r.mean;
+        println!(
+            "{} delay {:.1} car {:.1} bike {:.1} conf {:.1} risky {:.1}",
+            r.name, m.mean_delay_s, m.delay_car_s, m.delay_bike_s, m.conflicts, m.risky_gaps
+        );
     }
 }
