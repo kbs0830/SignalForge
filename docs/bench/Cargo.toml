@@ -1,0 +1,17 @@
+# 獨立的量測專案：不屬於 SignalForge 的 Cargo workspace
+[package]
+name = "sf-bench"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+signalforge-shared = { path = "../../crates/shared" }
+serde_json = "1.0.157"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1

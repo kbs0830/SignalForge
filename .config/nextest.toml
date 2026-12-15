@@ -1,0 +1,8 @@
+# cargo-nextest 設定（日常開發用；「完成的定義」的正式檢查仍是 cargo test）。
+#
+# DTLS 偽造來源洪水測試在機器滿載（多個工作區同時編譯）時偶爾逾時失敗，
+# 單獨重跑都通過（見 docs/PLAN.md 的紀錄）。這裡只對這一支測試允許重跑，
+# nextest 會把「重跑後才通過」標成 FLAKY 顯示出來，不會默默吞掉。
+[[profile.default.overrides]]
+filter = 'package(signalforge-link) & test(/洪水/)'
+retries = 2

@@ -1,0 +1,90 @@
+{
+  "date": "2026-12-15",
+  "python": "3.14.0",
+  "machine": "AMD64",
+  "rustc": "rustc 1.100.1 (20ddd0171 2026-11-25)",
+  "cpu_note": "桌機 i7-12700、Windows 11 x64（正式站與其他服務同時在跑，數字有雜訊）",
+  "sim": {
+    "runs_per_batch": 2000,
+    "sim_secs": 600,
+    "repeats": 5,
+    "results_identical": true,
+    "output": {
+      "arrived": 1009962,
+      "passed": 978097,
+      "wait_sum": 14558641,
+      "max_q": 15,
+      "unfinished": 31865,
+      "first3": [
+        [
+          509,
+          491,
+          7207,
+          9,
+          18
+        ],
+        [
+          509,
+          497,
+          7269,
+          8,
+          12
+        ],
+        [
+          493,
+          483,
+          6897,
+          11,
+          10
+        ]
+      ]
+    },
+    "rust_elapsed_s": [
+      0.043993,
+      0.053602,
+      0.044206,
+      0.039672,
+      0.036088
+    ],
+    "python_elapsed_s": [
+      8.589536,
+      8.552074,
+      7.948866,
+      6.823506,
+      6.357682
+    ],
+    "rust_median_s": 0.043993,
+    "python_median_s": 7.948866,
+    "rust_peak_ws_mb": 3.8359375,
+    "python_peak_ws_mb": 14.734375,
+    "speedup": 180.68479076216673,
+    "rust_us_per_sim_second": 0.03666083333333333,
+    "python_us_per_sim_second": 6.624055
+  },
+  "startup_ms": {
+    "rust_exit_immediately": 10.885099996812642,
+    "python_pass": 48.114300007000566,
+    "python_import_json_socket_asyncio": 293.29870000947267
+  },
+  "python_baseline_peak_ws_mb": {
+    "pass": 13.8515625,
+    "json": 15.30078125,
+    "net": 24.55859375
+  },
+  "serialization": {
+    "report": "QueueReport 尖峰／改善後／第300秒",
+    "cbor_bytes": 188,
+    "json_bytes": 981,
+    "rust_cbor_encode_per_s": 2074452,
+    "rust_cbor_decode_per_s": 835299,
+    "rust_json_encode_per_s": 773145,
+    "rust_json_decode_per_s": 293688,
+    "py_json_encode_per_s": 68093,
+    "py_json_decode_per_s": 62811,
+    "rust_json_vs_py_json_encode": 11.354250804047405,
+    "rust_json_vs_py_json_decode": 4.675741510245021,
+    "rust_cbor_vs_py_json_encode": 30.46498171618228,
+    "rust_cbor_vs_py_json_decode": 13.298610116062473,
+    "size_ratio": 5.218085106382978
+  }
+}

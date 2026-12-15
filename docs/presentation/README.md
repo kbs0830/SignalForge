@@ -25,7 +25,7 @@
 
 - 組員與分工號碼：見 outline.md 開頭的表
 - Pi 展示方式：留在家裡，經 Tunnel 連線，不做筆電備援（使用者 2026-12-15）
-- Pi 照片：`img/pi-case.jpg`、`img/pi-antenna.jpg`（已去掉 EXIF）。陽台那張看得到窗外景物，只放投影片，不要放公開網頁
+- Pi 照片：`img/pi-case.jpg`（已去掉 EXIF）。陽台天線照看得到窗外，只放本機 `private/pi-antenna.jpg`，只用在投影片，不進 repo、不放公開網頁。
 
 ## 【待填】的地方
 
