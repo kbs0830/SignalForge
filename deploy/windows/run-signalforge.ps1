@@ -45,7 +45,40 @@ if ($Component -eq 'controller') {
 
 if (-not (Test-Path $exe)) { Write-RunLog "找不到執行檔：$exe"; exit 1 }
 
+# 上一輪遺留的行程：Stop-ScheduledTask 只會結束這支腳本，它啟動的程式會留著繼續占用埠，
+# 新的一輪就綁不上。所以啟動前先清掉「同一個專案的同一個元件」。
+# 只認得自己的：controller 看執行檔路徑在本專案的 target\release；tunnel 看命令列有本專案的設定檔，
+# 不會動到 kbs0830 正式站的 Cloudflared 服務。
+function Stop-Stale {
+    $mine = Get-CimInstance Win32_Process | Where-Object {
+        if ($Component -eq 'controller') {
+            $_.Name -eq 'signalforge-controller.exe' -and $_.ExecutablePath -like (Join-Path $Repo 'target\release\*')
+        } else {
+            $_.Name -eq 'cloudflared.exe' -and $_.CommandLine -like '*deploy\tunnel\cloudflared.yml*'
+        }
+    }
+    foreach ($s in $mine) {
+        try {
+            Stop-Process -Id $s.ProcessId -Force -ErrorAction Stop
+            Write-RunLog ("結束上一輪遺留的行程 PID {0}" -f $s.ProcessId)
+        } catch {
+            Write-RunLog ("無法結束遺留的行程 PID {0}：{1}" -f $s.ProcessId, $_.Exception.Message)
+        }
+    }
+    if ($mine) { Start-Sleep -Seconds 2 }
+}
+
+# controller 換版不必重開排程：執行檔被換新（而且 15 秒內沒再變動，避免讀到寫到一半的檔）就自動重開。
+# 換版做法：先把執行中的 exe 改名（Windows 允許），再 cargo build --release。
+function Test-Updated($proc) {
+    if ($Component -ne 'controller') { return $false }
+    $item = Get-Item $exe -ErrorAction SilentlyContinue
+    if (-not $item) { return $false }
+    return ($item.LastWriteTime -gt $proc.StartTime) -and ($item.LastWriteTime -lt (Get-Date).AddSeconds(-15))
+}
+
 while ($true) {
+    Stop-Stale
     $out = Join-Path $LogDir "$Component.log"
     $err = Join-Path $LogDir "$Component.err.log"
     foreach ($f in @($out, $err)) {
@@ -55,7 +88,14 @@ while ($true) {
     $p = Start-Process -FilePath $exe -ArgumentList $argList -NoNewWindow -PassThru `
         -RedirectStandardOutput $out -RedirectStandardError $err
     $null = $p.Handle  # 先取 handle，結束後才讀得到 ExitCode
-    $p.WaitForExit()
+    while (-not $p.WaitForExit(5000)) {
+        if (Test-Updated $p) {
+            Write-RunLog '偵測到執行檔已更新，重開'
+            Stop-Process -Id $p.Id -Force
+            $p.WaitForExit()
+            break
+        }
+    }
     Write-RunLog ("結束，exit code {0}；5 秒後重開" -f $p.ExitCode)
     Start-Sleep -Seconds 5
 }
