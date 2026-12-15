@@ -7,7 +7,7 @@
 | 線上展示 | https://traffic.kbs0830.com （階段 6 上線後開放） |
 | 課程 | 115 學年第一學期「智聯網系統設計與應用實務」期末專題（高科大智慧商務系） |
 | 報告日 | 2026-12-22（demo 影片與投影片都要在 12-21 前寄給老師） |
-| 目前狀態 | **規劃完成、尚未開工**（2026-12-15）。進度看 [docs/PLAN.md](docs/PLAN.md) |
+| 目前狀態 | 階段 1 完成並驗證：後端（狀態機、HTTP API、SSE）與 WASM 儀表板都實際跑過；Pi 模擬器、CoAP、實驗引擎尚未開始（2026-12-15）。進度看 [docs/PLAN.md](docs/PLAN.md) |
 
 ## 這是什麼
 
@@ -104,12 +104,31 @@ signalforge/
 
 ## 開發環境
 
-目前還沒有可執行的程式，以下是開工需要的工具，建置與執行指令會在階段 1 完成、實際跑過之後補上。
+需要的工具：
 
 - Rust stable（rustup），target：`wasm32-unknown-unknown`、Pi 用的 `aarch64-unknown-linux-gnu`（先在 Pi 上 `uname -m` 確認）
-- Windows：Visual Studio Build Tools 的「使用 C++ 的桌面開發」工作負載（Rust 連結器與 DuckDB／SQLite 的 C/C++ 編譯都需要）
+- Windows：Visual Studio Build Tools 的「使用 C++ 的桌面開發」工作負載（Rust 連結器與之後 DuckDB／SQLite 的 C/C++ 編譯都需要）
 - Trunk（打包 WASM，會自動抓 Tailwind CLI 與 wasm-opt）
 - cloudflared（階段 6）
+
+指令（在 repo 根目錄；以下已實際跑過）：
+
+```powershell
+# PowerShell：cargo 不一定在 PATH
+$env:Path = "$env:USERPROFILE\.cargo\bin;$env:Path"
+
+cargo test -p signalforge-shared -p signalforge-controller
+cargo clippy -p signalforge-shared -p signalforge-controller --all-targets -- -D warnings
+cargo fmt --all
+
+# 啟動 controller（預設 http://127.0.0.1:8787；要在根目錄執行，設定檔與靜態檔路徑是相對的）
+cargo build -p signalforge-controller
+target\debug\signalforge-controller.exe
+```
+
+- 根目錄 `Cargo.toml` 的 `default-members` 不含 `dashboard`（它只編 WASM）。儀表板建置：在 `crates/dashboard` 執行 `trunk build --release`，產物在 `crates/dashboard/dist`，由 controller 同源提供。
+- 設定檔 `config/signalforge.toml`；環境變數 `SF__區段__欄位=值` 可覆寫，`SF_CONFIG` 指定設定檔路徑。
+- 開發與驗證的詳細步驟見 `.claude/skills/signalforge-dev/SKILL.md`。
 
 機密不進 repo：DTLS 金鑰、管理 token、Tunnel 憑證都由環境變數或 Cloudflare 後台設定。
 

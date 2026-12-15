@@ -1,7 +1,7 @@
 # SignalForge 施工計畫
 
 > 依據：[SPEC.md](SPEC.md)（最終規格 v6）。本檔記錄施工順序、每階段怎麼驗證、進度，以及規格沒寫死而在施工時補上的定案。
-> 最後更新：2026-12-15（規劃完成，尚未開工）
+> 最後更新：2026-12-15（階段 1 完成並驗證：後端與儀表板都實際跑過；下一步是階段 2）
 
 ## 1. 現況
 
@@ -11,8 +11,10 @@
 | 課程 PDF 核對 | 完成。評分比例與規格第 1 節一致；多出兩件事見下方 |
 | 最新穩定版查詢 | 完成（2026-12-15），見 [TECH-VERSIONS.md](TECH-VERSIONS.md) |
 | DTLS 1.3 可行性 | 文件層級確認：`dimpl` 0.9.0 支援。實際握手留到階段 2 第一件事 |
-| 桌機開發工具鏈 | **未安裝**（Rust、MSVC Build Tools 都沒有），是開工的前置條件，見第 3 節 |
-| 程式碼 | 尚未開始 |
+| 桌機開發工具鏈 | **已裝好並實際編譯通過**，見第 3.1 節 |
+| 階段 1 後端 | **完成並驗證**：`shared`（20 個測試）、`controller`（34 個測試）通過，clippy `-D warnings` 無警告 |
+| 階段 1 儀表板 | 完成並驗證（`crates/dashboard`，桌機與手機尺寸都實際開過） |
+| 階段 2 以後 | 尚未開始（`crates/simulator` 還不存在） |
 
 課程 PDF 比規格多出的兩件事：
 
@@ -36,18 +38,19 @@
 
 ## 3. 開工前置
 
-### 3.1 桌機工具鏈（擋住開工）
+### 3.1 桌機工具鏈（已完成，2026-12-15）
 
-2026-12-15 檢查結果：`rustc`、`cargo`、`rustup`、`trunk`、`cmake` 都沒有，也沒有 Visual Studio／Build Tools。已有 `git`、`gh`、`cloudflared`、`duckdb` CLI、Node。
+開工前檢查：`rustc`、`cargo`、`rustup`、`trunk`、`cmake` 都沒有，也沒有 Visual Studio／Build Tools。已有 `git`、`gh`、`cloudflared`、`duckdb` CLI、Node。現在已全部裝好，`擋住開工` 的狀態解除。
 
-| 要裝的 | 為什麼 | 誰裝 |
-|---|---|---|
-| Visual Studio Build Tools 2026，「使用 C++ 的桌面開發」工作負載（winget ID `Microsoft.VisualStudio.BuildTools`，查到 18.13.0） | Rust 在 Windows 的連結器；DuckDB（C++）與 SQLite（C）要從原始碼編 | **使用者**（要管理員權限） |
-| Rustup（winget ID `Rustlang.Rustup`，查到 1.29.3） | Rust 工具鏈管理 | 使用者同意後可由 Claude 裝（不需管理員） |
-| Rust stable ＋ target `wasm32-unknown-unknown`、`aarch64-unknown-linux-gnu` | 編譯三邊 | Claude（rustup） |
-| Trunk | 打包 WASM，會自動抓 Tailwind CLI 與 wasm-opt | Claude（cargo） |
+| 項目 | 結果 |
+|---|---|
+| Visual Studio Build Tools 2026，「使用 C++ 的桌面開發」 | 已裝，18.13 |
+| Rustup | 已裝，1.29.3 |
+| Rust stable | 1.100.1 |
+| target | `wasm32-unknown-unknown`、`aarch64-unknown-linux-gnu` 已加 |
+| Trunk | 0.22.2 |
 
-winget ID 已確認存在；安裝後以實際 `cargo build` 通過為準。
+注意：Claude Code 的 shell 裡 `cargo` 不在 PATH，要先補路徑，見 `.claude/skills/signalforge-dev/SKILL.md`。
 
 ### 3.2 之後各階段需要使用者處理的事
 
@@ -66,18 +69,21 @@ winget ID 已確認存在；安裝後以實際 `cargo build` 通過為準。
 
 ### 階段 1 — 狀態機 ＋ API ＋ SSE ＋ Leptos WASM 儀表板
 
-- [ ] workspace：`Cargo.toml`（resolver 3、Edition 2024、依賴版本集中在 `workspace.dependencies`）、`rust-toolchain.toml`、release profile（LTO；WASM 另外做體積最佳化＋wasm-opt）
-- [ ] `shared`：共用型別（方向、號誌狀態、模式、情境、事件）、模擬核心（Poisson 到達、逐台 FIFO 佇列含到達與駛離時間戳、綠燈每 2 秒放行 1 輛、固定種子）
-- [ ] `controller` 狀態機：純邏輯模組（不碰 IO），涵蓋規格 6.1–6.4 全部規則；由單一 Tokio task 擁有，指令走 mpsc
-- [ ] `controller` HTTP：規格第 7 節除實驗以外的 API、SSE（state／event／health、15 秒 comment ping、防緩衝標頭）、每 IP 限流、救護車與情境 20 秒冷卻、serve 儀表板靜態檔（壓縮傳輸）
-- [ ] `dashboard`：Leptos CSR ＋ Tailwind v4；Canvas 2D 路口場景（道路、斑馬線、車輛、行人、燈號、建築與綠地）；tick 之間位置內插；數據卡、控制區、即時折線圖、連線狀態、救護車橫幅與方向箭頭、「系統特色」區塊；實測的推播延遲與幀率
-- [ ] 這階段還沒有 Pi：controller 內先用一個行程內的模擬 task 餵資料當開發鷹架，**階段 2 接上 CoAP 後移除**，不留第二條資料路徑
+- [x] workspace：`Cargo.toml`（resolver 3、Edition 2024、依賴版本集中在 `workspace.dependencies`）、release profile（LTO；WASM 另有 `wasm-release` profile 做體積最佳化）。`default-members` 不含 dashboard（它只編 WASM）。`rust-toolchain.toml` 已建立。wasm-opt 由 Trunk 在 release 建置時執行：WASM 由 2,410,937 降到 475,666 bytes，br 傳輸 193,708 bytes
+- [x] `shared`：共用型別、模擬核心（Poisson 到達、逐台 FIFO、ChaCha8 固定種子）、感知節點邏輯、Pi↔controller 訊息、API 資料格式
+- [x] `controller` 狀態機：純邏輯模組（`machine.rs`），由單一 Tokio task 擁有（`engine.rs`），指令走 channel
+- [x] `controller` HTTP：除實驗以外的 API、SSE（state／event／health、防緩衝標頭）、每 IP 限流、救護車與情境 20 秒冷卻、serve 儀表板靜態檔（壓縮傳輸）。規格第 6 節的實驗相關 API 屬階段 3，未做
+- [x] `dashboard`：Leptos CSR ＋ Tailwind v4；Canvas 2D 路口場景；tick 之間位置內插；數據卡、控制區、即時折線圖、連線狀態、救護車橫幅與方向箭頭、「系統特色」區塊；實測的推播延遲與幀率。25 個測試通過。實驗對照圖表屬階段 3，未做
+- [x] 這階段還沒有 Pi：controller 內用行程內的模擬 task 餵資料當開發鷹架（`scaffold.rs`），**階段 2 接上 CoAP 後移除**，不留第二條資料路徑
 
-驗證：
-- 狀態機單元測試，每條轉移與每個邊界各一個案例：救護車在黃燈、全紅、行人時相、同向綠燈時觸發；行人連按不重複排入；最小綠燈 10 秒；優先序（救護車 > 行人 > 提前切換）
-- 模擬核心測試：同種子兩次結果相同；手算小案例核對等待時間
-- 每支 API 實際打一次；SSE 斷線重連實測
-- 瀏覽器實際開畫面（桌機與手機尺寸）並截圖；確認車輛與倒數不跳格
+驗證（2026-12-15 後端實測結果）：
+- [x] 狀態機單元測試：`shared` 20 個、`controller` 34 個通過。含「隨機亂按 20 萬秒不出現衝突綠燈」的安全不變量測試、同種子逐位元相同、號誌切法不改變到達序列、下行指令編號在任一邊重啟後不漏套用也不重複套用
+- [x] `cargo clippy ... -D warnings` 無警告，`cargo fmt` 已跑
+- [x] API 實際用 curl 打過：`/api/state`、`/api/stream`（SSE 具名事件 state／event／health，標頭 `Cache-Control: no-cache, no-transform` 與 `X-Accel-Buffering: no`）、`/api/health`、五支 `/api/control/*`。冷卻回 429＋`Retry-After: 20`；同一 IP 連打第 11 次起 429；帶 `CF-Connecting-IP` 的請求另計；`Accept-Encoding: br` 有壓縮
+- [x] SSE 斷線重連實測：停掉 controller 後頁首變「重連中」、出現斷線橫幅、畫面停在最後一筆；重新啟動後自動回到「已連線」，不用重新整理
+- [x] 瀏覽器實際開畫面（1440×900 與 375×812）：路口動畫、倒數、數據卡、控制區、折線圖、事件紀錄、救護車橫幅、冷卻提示都正常；手機無橫向溢出；主控台無錯誤
+- [x] 動畫流暢度：桌機 Chromium（240 Hz 螢幕）連續 8 秒共 1920 幀，沒有任何一幀超過 12 ms；每幀繪製與更新 0.5–0.8 ms。同機 SSE 推播延遲 0–2 ms
+- [ ] 尚未驗證：真實手機裝置、`prefers-reduced-motion`、跨網路的推播延遲與 HTTP/3（要等階段 6 經 Tunnel）
 
 ### 階段 2 — Pi 模擬器：CoAP over DTLS 1.3 ＋ CBOR
 
@@ -165,12 +171,18 @@ winget ID 已確認存在；安裝後以實際 `cargo build` 通過為準。
 | 15 | 20 秒冷卻的範圍 | 全站共用，不是每 IP 各算；回 429 與 `Retry-After`，按鈕顯示倒數 | 目的是防展示被打亂，換一支手機就能繞過的冷卻沒有用 |
 | 16 | 「批次加速最高 100 倍」 | 批次用虛擬時鐘全速跑，實際倍率以實測顯示 | 10 分鐘的模擬不需要刻意放慢 |
 | 17 | 路由寫法 | Axum 0.8 寫成 `/api/experiments/{id}/export`，對外網址與規格相同 | 0.8 的路徑參數語法 |
+| 18 | 亂數怎麼做 | 位元流用 `rand_chacha` 的 ChaCha8；Poisson 取樣自己實作（Knuth 法），指數函式用純 Rust 的 `libm`；**不用** `rand`／`rand_distr`。到達與隨機事件用不同亂數串流 | 同種子在 Pi、桌機逐位元相同，不受各平台 C 函式庫捨入差異影響；號誌怎麼切都不改變到達序列，是對照實驗的前提（有測試） |
+| 19 | 提早結束綠燈的條件 | 本向清空時，要對向有車或有行人在等才結束；兩向都沒車就留在綠燈不空轉。`timing.early_end_requires_demand = false` 可改回規格字面行為 | 沒車時切換只是白白多一輪黃燈與全紅 |
+| 20 | 救護車優先結束後的接續 | 若正常週期本來就輪到同一方向，直接接該方向綠燈，不多插一次黃燈與全紅 | 避免同方向綠燈被無意義地切斷 |
+| 21 | 行人時相前後 | 行人時相結束後有 1 秒全紅才放行車輛；同一次車輛綠燈之間不連續給兩次行人時相 | 安全間隔；避免行人時相霸佔路口 |
+| 22 | 下行指令防漏防重 | 下行指令用遞增編號＋雙方的 boot id；任一邊重啟後編號重新算，不會漏套用或重複套用（有測試） | Pi 或 controller 單邊重啟是常態，不能因此誤套 reset 或情境 |
+| 23 | 實作現況對 ★ 的影響 | ★1、★2 已照預設實作；★1 可用 `timing.fixed_mode_ambulance_priority` 切換 | 使用者尚未確認，見第 7 節 |
 
 ## 6. 風險
 
 | 風險 | 對策 |
 |---|---|
-| 工具鏈未裝，Build Tools 要管理員 | 第 3.1 節，今天處理 |
+| 工具鏈未裝，Build Tools 要管理員 | 已解除（第 3.1 節，2026-12-15） |
 | dimpl 的 DTLS 1.3 雙向憑證、在 Pi 上執行都還沒實測 | 階段 2 第一件事就做最小握手；不通則回報證據，不默默降級 |
 | DuckDB 首次從原始碼編譯很久 | 階段 1 就先把依賴編起來；CI 加快取 |
 | Pi 可能是 32 位元系統 | 部署前 `uname -m`，CI target 跟著改 |

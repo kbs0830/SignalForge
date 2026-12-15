@@ -40,13 +40,27 @@
 
 「做好了」之前要實際跑過，不是只改完檔案：
 
-1. `cargo fmt --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace`
+1. `cargo fmt --all`、`cargo clippy -p signalforge-shared -p signalforge-controller --all-targets -- -D warnings`、`cargo test -p signalforge-shared -p signalforge-controller`（shell 裡 cargo 不在 PATH，要先補，見 skill）
 2. 動到 API 就實際打一次；動到畫面就實際開瀏覽器看（桌機與手機尺寸都要）
 3. 動到 CoAP 就實際跑兩個行程互通
 
-（以上指令在階段 1 建好 workspace 後才存在；若實際指令不同，改這一節。）
+`dashboard` 只編 WASM，不在 `default-members`，用 Trunk 建置。
 
 每階段回報三件事：**做了什麼、如何驗證、剩什麼**。
+
+## 派工
+
+使用者明確要求（費用考量）：
+
+- 寫程式與成段文件，預設派**便宜模型的子代理**（sonnet；機械性改動可用 haiku）。
+- 主 session 只負責拆工作、寫 brief、審查、實際驗證（跑測試、打 API、看畫面）。
+- 幾行的小修正才自己動手。
+
+## 其他
+
+- Pi 連線、Tunnel、網站設定遇到問題，先參考使用者的 kbs0830.com 專案（**只讀**，那是正式站，不要改）。
+- 編譯、測試、啟動、打 API、建置儀表板的實際指令與注意事項在專案 skill `signalforge-dev`（`.claude/skills/signalforge-dev/SKILL.md`）。
+- 不要用的埠：3000、3100、3200–3299（同一台桌機上 kbs0830 正式站與它的測試站在用）。
 
 ## 語言
 

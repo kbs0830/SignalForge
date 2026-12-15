@@ -1,11 +1,13 @@
 # 技術版本＋特色對照表
 
 > 規格第 0 節與驗收清單要求的交付物。
-> 目前狀態：**開工前的查詢值**（2026-12-15 查 crates.io 與各專案 GitHub release）。開工後實際版本以 `Cargo.lock` 為準，完成時回來更新這張表，並補上「這一版新在哪」。
+> 目前狀態：**已開工（2026-12-15）。後端與前端版本都是 `Cargo.lock` 與實際建置的值。** 其餘（尚未加入依賴的）仍是 2026-12-15 查 crates.io 與各專案 GitHub release 的查詢值。完成時回來補上「這一版新在哪」。
 
 ## 1. 版本表
 
 「特色」欄只寫已確認的事實；標「待補」的是還沒讀該版 release notes，不先亂寫。
+
+**已對照 Cargo.lock，版本與下表一致（實際值）：** Tokio 1.54.2、Axum 0.8.9、tower-http 0.7.1、governor 0.10.4、toml 1.2.3、tracing 0.1.45、serde 1.0.230、serde_json 1.0.157、Leptos 0.8.23、wasm-bindgen 0.2.130、web-sys 0.3.107。Rust 1.100.1、Trunk 0.22.2 為已安裝的實際版本。前端已建置確認：Tailwind 4.3.5（Trunk 建置輸出）、gloo-net 0.8.0。sqlx、duckdb、dimpl、coap-lite、minicbor、OpenTelemetry 系列、cloudflared 尚未加入依賴，仍為查詢值。
 
 ### 語言與執行環境
 
@@ -55,7 +57,7 @@
 
 | 技術 | 最新穩定版 | 發布日 | 用在哪 |
 |---|---|---|---|
-| rand／rand_distr／rand_chacha | 0.10.5／0.6.0／0.10.0 | 2026-12-09／2026-02-10／2026-11-18 | Poisson 到達、固定種子的可重現亂數 |
+| rand_chacha／rand_core／libm | 0.10.0／0.10.1／0.2.16（Cargo.lock 實際值） | — | 固定種子的可重現亂數：ChaCha8 位元流，Poisson 取樣（Knuth 法）自己實作，指數函式用純 Rust 的 libm。**不用** `rand`／`rand_distr`，讓同種子在 Pi 與桌機逐位元相同（PLAN 第 5 節 #18） |
 | serde／serde_json | 1.0.230／1.0.157 | 2026-12-08／2026-12-07 | HTTP API 的 JSON |
 | cloudflared | 2026.12.0 | 2026-12-03 | Tunnel（QUIC）。桌機已安裝，實際裝的版本還沒查 |
 

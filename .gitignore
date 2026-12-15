@@ -32,3 +32,6 @@ Thumbs.db
 desktop.ini
 .vscode/
 .idea/
+
+# 瀏覽器自動化工具的暫存
+.playwright-mcp/
