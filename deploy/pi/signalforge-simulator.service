@@ -1,0 +1,42 @@
+# SignalForge 感知層模擬器（Raspberry Pi）
+# 安裝位置：/etc/systemd/system/signalforge-simulator.service
+# 與 FR24 雷達共存：資源上限照規格第 5 節，雷達服務優先。
+
+[Unit]
+Description=SignalForge sensor simulator (CoAP over DTLS 1.3)
+After=network-online.target
+Wants=network-online.target
+# 一直連不上 controller 也不要放棄：程式自己會退避重連，這裡只處理程式異常結束
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+ExecStart=/opt/signalforge/signalforge-simulator
+# DTLS 金鑰、對端指紋、controller 位址都在這個檔（root 擁有、權限 600），不進 repo
+EnvironmentFile=/etc/signalforge/simulator.env
+Restart=on-failure
+RestartSec=5
+
+# 規格要求的資源上限
+Nice=10
+CPUQuota=30%
+MemoryMax=128M
+
+# 不需要任何權限：用臨時的系統帳號跑，檔案系統唯讀
+DynamicUser=yes
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target

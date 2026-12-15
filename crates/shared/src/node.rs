@@ -128,6 +128,7 @@ impl SensorNode {
                     waited_s,
                 }),
             discharging,
+            last_rtt_us: None,
         };
         NodeTick { report, events }
     }

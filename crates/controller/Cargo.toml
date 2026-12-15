@@ -8,6 +8,7 @@ publish.workspace = true
 
 [dependencies]
 signalforge-shared.workspace = true
+signalforge-link.workspace = true
 tokio.workspace = true
 tokio-stream.workspace = true
 futures-util.workspace = true

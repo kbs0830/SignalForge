@@ -1,0 +1,596 @@
+//! 裝置段入口：CoAP over DTLS 1.3 ＋ CBOR，收感知層（Pi 模擬器）的三種上報。
+//!
+//! - `sensors/queue`：每秒一筆排隊上報，回應帶燈號與下行指令（`QueueReport` → `ReportAck`）。
+//! - `sensors/event`：即時事件（行人按鈕、救護車到達與通過）。
+//! - `sensors/health`：每 10 秒一筆感知層健康回報。
+//!
+//! 這裡只負責解碼、記 log、呼叫 [`EngineHandle`]、把回應編成 CBOR；狀態一律由引擎的單一 task 擁有。
+//! 沒有任何明文或 JSON 的後備路徑：CBOR 解不開就回 4.00。
+
+use std::net::SocketAddr;
+
+use signalforge_link::coap::{
+    CoapOutcome, CoapRequest, CoapServer, PATH_EVENT, PATH_HEALTH, PATH_QUEUE,
+};
+use signalforge_link::dtls::{ProtocolVersion, ServerEvent, fingerprint_hex};
+use signalforge_shared::wire::{EventReport, HealthReport, QueueReport, cbor};
+use tokio::sync::broadcast;
+use tokio::task::JoinHandle;
+
+use crate::engine::{EngineHandle, Handshake, WireSample};
+
+/// 顯示在 `/api/health` 的連線方式。
+pub const LINK: &str = "CoAP over DTLS 1.3 ＋ CBOR";
+
+/// 開始處理 CoAP 請求與連線事件。回傳實際綁定的位址與兩個背景 task（測試與關閉時用）。
+///
+/// `serve` 會吃掉 server，所以先取位址與事件訂閱再啟動。
+pub fn start(server: CoapServer, engine: EngineHandle) -> (SocketAddr, Vec<JoinHandle<()>>) {
+    let addr = server.local_addr();
+    let events = server.subscribe();
+
+    let watcher = tokio::spawn(watch_connections(events, engine.clone()));
+    let serving = tokio::spawn(async move {
+        let result = server
+            .serve(move |req| {
+                let engine = engine.clone();
+                async move { handle(&engine, req).await }
+            })
+            .await;
+        if let Err(e) = result {
+            tracing::error!(error = %e, "CoAP 伺服器異常結束");
+        }
+    });
+    (addr, vec![watcher, serving])
+}
+
+/// 握手完成與斷線事件：記 log，握手結果送進引擎（累計次數與對端資訊）。
+async fn watch_connections(mut events: broadcast::Receiver<ServerEvent>, engine: EngineHandle) {
+    loop {
+        match events.recv().await {
+            Ok(ServerEvent::Connected {
+                peer,
+                fingerprint,
+                version,
+            }) => {
+                let peer_sha256 = fingerprint_hex(&fingerprint);
+                let dtls_version = version_label(version);
+                tracing::info!(
+                    %peer,
+                    version = %dtls_version,
+                    peer_sha256 = %peer_sha256,
+                    "感知層完成 DTLS 握手（雙向憑證驗證通過）"
+                );
+                engine
+                    .handshake(Handshake {
+                        peer,
+                        peer_sha256,
+                        dtls_version,
+                    })
+                    .await;
+            }
+            Ok(ServerEvent::Rejected { peer, reason }) => {
+                tracing::info!(%peer, %reason, "DTLS 握手被拒絕或連線失敗");
+            }
+            Ok(ServerEvent::Closed { peer }) => {
+                tracing::info!(%peer, "感知層連線已關閉");
+            }
+            Err(broadcast::error::RecvError::Lagged(n)) => {
+                tracing::warn!(skipped = n, "連線事件來不及處理，略過幾筆");
+            }
+            Err(broadcast::error::RecvError::Closed) => break,
+        }
+    }
+}
+
+fn version_label(version: ProtocolVersion) -> String {
+    if version == ProtocolVersion::DTLS1_3 {
+        "DTLS 1.3".to_owned()
+    } else {
+        format!("{version:?}")
+    }
+}
+
+/// 處理一個通過 CoAP 層檢查的請求。
+async fn handle(engine: &EngineHandle, req: CoapRequest) -> CoapOutcome {
+    match req.path.as_str() {
+        PATH_QUEUE => on_queue(engine, &req).await,
+        PATH_EVENT => on_event(engine, &req).await,
+        PATH_HEALTH => on_health(engine, &req).await,
+        other => {
+            tracing::info!(peer = %req.peer, path = other, "不認得的資源路徑");
+            CoapOutcome::NotFound
+        }
+    }
+}
+
+fn bad_cbor(req: &CoapRequest, error: &cbor::CborError) -> CoapOutcome {
+    tracing::warn!(
+        peer = %req.peer,
+        path = %req.path,
+        bytes = req.payload.len(),
+        %error,
+        "CBOR 解不開，回 4.00"
+    );
+    CoapOutcome::BadRequest
+}
+
+async fn on_queue(engine: &EngineHandle, req: &CoapRequest) -> CoapOutcome {
+    let report: QueueReport = match cbor::from_slice(&req.payload) {
+        Ok(r) => r,
+        Err(e) => return bad_cbor(req, &e),
+    };
+    let report_cbor_bytes = req.payload.len();
+    // 只為了比較：同一筆資料用 JSON 編會多大（不會上線，也不是第二條資料路徑）
+    let report_json_bytes = serde_json::to_vec(&report).map_or(0, |v| v.len());
+    tracing::debug!(
+        peer = %req.peer,
+        seq = report.seq,
+        queue_ns = report.queues.ns,
+        queue_ew = report.queues.ew,
+        cbor_bytes = report_cbor_bytes,
+        "收到排隊上報"
+    );
+
+    let Some(ack) = engine.report(report).await else {
+        return CoapOutcome::InternalError;
+    };
+    let ack_bytes = cbor::to_vec(&ack);
+    engine
+        .wire_sample(WireSample {
+            report_cbor_bytes: to_u32(report_cbor_bytes),
+            report_json_bytes: to_u32(report_json_bytes),
+            ack_cbor_bytes: to_u32(ack_bytes.len()),
+        })
+        .await;
+    CoapOutcome::Ok(ack_bytes)
+}
+
+async fn on_event(engine: &EngineHandle, req: &CoapRequest) -> CoapOutcome {
+    let event: EventReport = match cbor::from_slice(&req.payload) {
+        Ok(e) => e,
+        Err(e) => return bad_cbor(req, &e),
+    };
+    tracing::info!(
+        peer = %req.peer,
+        event = ?event.event,
+        bytes = req.payload.len(),
+        "收到感知事件"
+    );
+    engine.sensor_event(event).await;
+    CoapOutcome::Ok(Vec::new())
+}
+
+async fn on_health(engine: &EngineHandle, req: &CoapRequest) -> CoapOutcome {
+    let health: HealthReport = match cbor::from_slice(&req.payload) {
+        Ok(h) => h,
+        Err(e) => return bad_cbor(req, &e),
+    };
+    tracing::info!(
+        peer = %req.peer,
+        version = %health.version,
+        uptime_s = health.uptime_s,
+        reports_sent = health.reports_sent,
+        reports_unanswered = health.reports_unanswered,
+        bytes = req.payload.len(),
+        "收到感知層健康回報"
+    );
+    engine.sensor_health(health).await;
+    CoapOutcome::Ok(Vec::new())
+}
+
+fn to_u32(n: usize) -> u32 {
+    u32::try_from(n).unwrap_or(u32::MAX)
+}
+
+#[cfg(test)]
+mod tests {
+    //! 走真的 DTLS 1.3（127.0.0.1 臨時埠、當場產生的金鑰）：假感知層用 `CoapClient` ＋ `SensorNode`
+    //! 連到真的引擎。這些測試跑真實時間（引擎每秒 tick、離線判定 5 秒）。
+
+    use std::time::{Duration, Instant};
+
+    use signalforge_link::coap::{CoapClient, CoapError, Code, Retransmit};
+    use signalforge_link::dtls::{DtlsConfig, Identity, Timing};
+    use signalforge_shared::api::Health;
+    use signalforge_shared::node::SensorNode;
+    use signalforge_shared::sim::SimConfig;
+    use signalforge_shared::wire::{ReportAck, SensorEvent};
+    use signalforge_shared::{Direction, Scenario};
+
+    use super::*;
+    use crate::config::Config;
+    use crate::engine::{Engine, now_ms};
+
+    fn fast_timing() -> Timing {
+        Timing {
+            flight_start_rto: Duration::from_millis(100),
+            flight_retries: 3,
+            handshake_timeout: Duration::from_secs(4),
+        }
+    }
+
+    /// 一對互相釘選的設定：(controller 用, 感知層用)。
+    fn config_pair() -> (DtlsConfig, DtlsConfig) {
+        let server = Identity::generate().unwrap();
+        let client = Identity::generate().unwrap();
+        let (server_fp, client_fp) = (server.fingerprint(), client.fingerprint());
+        (
+            DtlsConfig::new(server, client_fp).with_timing(fast_timing()),
+            DtlsConfig::new(client, server_fp).with_timing(fast_timing()),
+        )
+    }
+
+    struct Rig {
+        addr: SocketAddr,
+        engine: EngineHandle,
+        sensor_cfg: DtlsConfig,
+        _tasks: Vec<JoinHandle<()>>,
+    }
+
+    impl Drop for Rig {
+        fn drop(&mut self) {
+            for t in &self._tasks {
+                t.abort();
+            }
+        }
+    }
+
+    async fn start_controller() -> Rig {
+        let (server_cfg, sensor_cfg) = config_pair();
+        let server = CoapServer::bind("127.0.0.1:0".parse().unwrap(), server_cfg)
+            .await
+            .unwrap();
+        let (engine, handle) = Engine::new(&Config::default(), LINK);
+        let engine_task = tokio::spawn(engine.run());
+        let (addr, mut tasks) = start(server, handle.clone());
+        tasks.push(engine_task);
+        Rig {
+            addr,
+            engine: handle,
+            sensor_cfg,
+            _tasks: tasks,
+        }
+    }
+
+    /// 假感知層：每次 `step` 就是模擬器主迴圈的一個 tick（上報、套用回應、量往返時間）。
+    struct FakeSensor {
+        client: CoapClient,
+        node: SensorNode,
+        last_rtt_us: Option<u32>,
+    }
+
+    impl FakeSensor {
+        async fn connect(rig: &Rig, boot_id: u32) -> Self {
+            let client = CoapClient::connect(rig.addr, rig.sensor_cfg.clone())
+                .await
+                .unwrap();
+            let node = SensorNode::new(SimConfig::default(), 1, boot_id, Scenario::PeakAsymmetric);
+            Self {
+                client,
+                node,
+                last_rtt_us: None,
+            }
+        }
+
+        async fn step(&mut self) -> ReportAck {
+            let out = self.node.tick(now_ms());
+            let mut report = out.report;
+            report.last_rtt_us = self.last_rtt_us;
+            let reply = self
+                .client
+                .post(
+                    PATH_QUEUE,
+                    &cbor::to_vec(&report),
+                    Retransmit::single(Duration::from_secs(2)),
+                )
+                .await
+                .expect("排隊上報應該成功");
+            self.last_rtt_us = reply
+                .rtt
+                .map(|d| u32::try_from(d.as_micros()).unwrap_or(u32::MAX));
+            let ack: ReportAck =
+                cbor::from_slice(&reply.payload).expect("回應應是 CBOR 的 ReportAck");
+            self.node.apply_ack(&ack);
+            ack
+        }
+    }
+
+    async fn wait_health(
+        engine: &EngineHandle,
+        limit: Duration,
+        what: &str,
+        cond: impl Fn(&Health) -> bool,
+    ) -> Health {
+        let mut rx = engine.watch_health();
+        let deadline = tokio::time::Instant::now() + limit;
+        loop {
+            {
+                let current = rx.borrow_and_update();
+                if cond(&current) {
+                    return (**current).clone();
+                }
+            }
+            if tokio::time::timeout_at(deadline, rx.changed())
+                .await
+                .is_err()
+            {
+                panic!("{limit:?} 內等不到：{what}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn 連續上報_健康狀態顯示在線且連線資訊都是實測值() {
+        let rig = start_controller().await;
+        let mut sensor = FakeSensor::connect(&rig, 4242).await;
+        let local_port = sensor.client.local_addr().port();
+        let own_fp = fingerprint_hex(&rig.sensor_cfg.local_fingerprint());
+
+        // 背景持續上報（約每 100 毫秒一筆），前景等健康狀態出現完整的連線資訊
+        let reporter = tokio::spawn(async move {
+            loop {
+                sensor.step().await;
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        });
+        let health = wait_health(
+            &rig.engine,
+            Duration::from_secs(12),
+            "在線、連線資訊與往返時間",
+            |h| {
+                h.sensor.online
+                    && h.sensor
+                        .transport
+                        .as_ref()
+                        .is_some_and(|t| t.report_cbor_bytes > 0 && t.rtt_us.is_some())
+            },
+        )
+        .await;
+        reporter.abort();
+
+        let sensor_health = &health.sensor;
+        assert_eq!(sensor_health.link, LINK);
+        assert!(!sensor_health.link.contains("鷹架") && !sensor_health.link.contains("行程內"));
+        let t = sensor_health.transport.as_ref().unwrap();
+        assert_eq!(t.protocol, LINK);
+        assert_eq!(t.dtls_version, "DTLS 1.3");
+        assert_eq!(t.handshakes, 1);
+        assert!(
+            t.peer.starts_with("127.0.0.1:") && t.peer.ends_with(&format!(":{local_port}")),
+            "{}",
+            t.peer
+        );
+        assert_eq!(t.peer_sha256, own_fp, "對端指紋就是感知層憑證的指紋");
+        assert!(t.report_cbor_bytes > 0 && t.ack_cbor_bytes > 0);
+        assert!(
+            t.report_cbor_bytes < t.report_json_bytes,
+            "CBOR {} 位元組應小於 JSON {} 位元組",
+            t.report_cbor_bytes,
+            t.report_json_bytes
+        );
+        let rtt = t.rtt_us.unwrap();
+        assert!(rtt > 0 && rtt < 900_000, "往返時間 {rtt} 微秒");
+
+        // 排隊資料有進來
+        let state = rig.engine.snapshot().await.unwrap();
+        assert!(state.state.sensor.online);
+        assert_eq!(
+            state.state.sensor.scenario_applied,
+            Some(Scenario::PeakAsymmetric)
+        );
+        assert!(state.state.arrived.ns + state.state.arrived.ew > 0);
+        assert!(!state.history.is_empty());
+    }
+
+    #[tokio::test]
+    async fn 感知事件經_coap_送到引擎() {
+        let rig = start_controller().await;
+        let mut events = rig.engine.subscribe_events();
+        let mut sensor = FakeSensor::connect(&rig, 7).await;
+        sensor.step().await;
+
+        let report = EventReport {
+            boot_id: 7,
+            sent_ms: now_ms(),
+            event: SensorEvent::PedestrianButton,
+        };
+        let reply = sensor
+            .client
+            .post(
+                PATH_EVENT,
+                &cbor::to_vec(&report),
+                Retransmit::single(Duration::from_secs(2)),
+            )
+            .await
+            .unwrap();
+        assert!(reply.code.is_success());
+        assert!(reply.payload.is_empty());
+
+        let event = tokio::time::timeout(Duration::from_secs(3), events.recv())
+            .await
+            .expect("引擎應記下行人按鈕事件")
+            .unwrap();
+        assert!(event.text.contains("行人按鈕"), "{}", event.text);
+        assert!(
+            rig.engine
+                .snapshot()
+                .await
+                .unwrap()
+                .state
+                .pedestrian_pending
+        );
+
+        // 救護車事件也能解（方向編號走 CBOR 的 index_only）
+        let amb = EventReport {
+            boot_id: 7,
+            sent_ms: now_ms(),
+            event: SensorEvent::AmbulanceApproaching {
+                direction: Direction::EastWest,
+            },
+        };
+        sensor
+            .client
+            .post(
+                PATH_EVENT,
+                &cbor::to_vec(&amb),
+                Retransmit::single(Duration::from_secs(2)),
+            )
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let state = rig.engine.snapshot().await.unwrap().state;
+        assert_eq!(
+            state.ambulance.map(|a| a.direction),
+            Some(Direction::EastWest)
+        );
+    }
+
+    #[tokio::test]
+    async fn 感知層健康回報進引擎() {
+        let rig = start_controller().await;
+        let mut sensor = FakeSensor::connect(&rig, 9).await;
+        sensor.step().await;
+        let health = sensor.node.health(now_ms(), 123, "9.9.9");
+        sensor
+            .client
+            .post(
+                PATH_HEALTH,
+                &cbor::to_vec(&health),
+                Retransmit::single(Duration::from_secs(2)),
+            )
+            .await
+            .unwrap();
+        let h = wait_health(
+            &rig.engine,
+            Duration::from_secs(8),
+            "感知層版本",
+            |h| h.sensor.version.as_deref() == Some("9.9.9"),
+        )
+        .await;
+        assert_eq!(h.sensor.uptime_s, Some(123));
+    }
+
+    #[tokio::test]
+    async fn 停止上報約五秒後離線_連線資訊保留() {
+        let rig = start_controller().await;
+        let mut sensor = FakeSensor::connect(&rig, 11).await;
+        for _ in 0..3 {
+            sensor.step().await;
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+        assert!(rig.engine.snapshot().await.unwrap().state.sensor.online);
+
+        let stopped = Instant::now();
+        loop {
+            if !rig.engine.snapshot().await.unwrap().state.sensor.online {
+                break;
+            }
+            assert!(
+                stopped.elapsed() < Duration::from_secs(9),
+                "9 秒內應判定離線"
+            );
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        let elapsed = stopped.elapsed();
+        assert!(
+            elapsed >= Duration::from_millis(4500),
+            "不該太早判定離線：{elapsed:?}"
+        );
+
+        // 離線轉換馬上反映在 /api/health 用的健康狀態，最後一筆連線資訊還在
+        let health = wait_health(
+            &rig.engine,
+            Duration::from_secs(2),
+            "健康狀態離線",
+            |h| !h.sensor.online,
+        )
+        .await;
+        let t = health.sensor.transport.expect("離線後保留最後一筆連線資訊");
+        assert_eq!(t.handshakes, 1);
+        assert!(t.report_cbor_bytes > 0);
+    }
+
+    #[tokio::test]
+    async fn 垃圾_cbor_回_4_00_controller_不會當掉() {
+        let rig = start_controller().await;
+        let mut sensor = FakeSensor::connect(&rig, 13).await;
+        sensor.step().await;
+
+        let garbage: [&[u8]; 4] = [
+            b"\xff\xff\xff not cbor",
+            &[0xa0],             // 空 map：合法 CBOR，但缺必要欄位
+            &[0x9f, 0x01, 0xff], // 陣列：型別不對
+            &[],
+        ];
+        for path in [PATH_QUEUE, PATH_EVENT, PATH_HEALTH] {
+            for bytes in garbage {
+                let err = sensor
+                    .client
+                    .post(path, bytes, Retransmit::single(Duration::from_secs(2)))
+                    .await
+                    .unwrap_err();
+                assert!(
+                    matches!(err, CoapError::Status { code, .. } if code == Code::BAD_REQUEST),
+                    "{path} 收到 {bytes:?} 應回 4.00，實際 {err:?}"
+                );
+            }
+        }
+        // 不認得的路徑
+        let err = sensor
+            .client
+            .post(
+                "sensors/nope",
+                &[0xa0],
+                Retransmit::single(Duration::from_secs(2)),
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(err, CoapError::Status { code, .. } if code == Code::NOT_FOUND));
+
+        // 垃圾沒有影響引擎：同一條連線繼續正常上報，狀態也沒被污染
+        let before = rig.engine.snapshot().await.unwrap().state;
+        let ack = sensor.step().await;
+        assert_eq!(ack.ack_seq, 2);
+        let after = rig.engine.snapshot().await.unwrap().state;
+        assert!(after.sensor.online);
+        assert!(after.arrived.ns >= before.arrived.ns);
+    }
+
+    #[tokio::test]
+    async fn 感知層重新連線_握手次數累加() {
+        let rig = start_controller().await;
+        let mut first = FakeSensor::connect(&rig, 21).await;
+        first.step().await;
+        wait_health(
+            &rig.engine,
+            Duration::from_secs(3),
+            "第一次握手",
+            |h| {
+                h.sensor
+                    .transport
+                    .as_ref()
+                    .is_some_and(|t| t.handshakes == 1)
+            },
+        )
+        .await;
+        drop(first);
+
+        // 模擬器重啟：新的連線與新的 boot_id
+        let mut second = FakeSensor::connect(&rig, 22).await;
+        second.step().await;
+        let h = wait_health(
+            &rig.engine,
+            Duration::from_secs(3),
+            "第二次握手",
+            |h| {
+                h.sensor
+                    .transport
+                    .as_ref()
+                    .is_some_and(|t| t.handshakes == 2)
+            },
+        )
+        .await;
+        assert_eq!(h.sensor.transport.unwrap().dtls_version, "DTLS 1.3");
+    }
+}

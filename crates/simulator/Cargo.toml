@@ -1,0 +1,19 @@
+[package]
+name = "signalforge-simulator"
+description = "SignalForge 感知層模擬器：在 Raspberry Pi 上跑路口車流模擬，經 CoAP over DTLS 1.3 ＋ CBOR 上報給 controller"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+signalforge-shared.workspace = true
+signalforge-link.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+getrandom.workspace = true
+anyhow.workspace = true
+
+[lints]
+workspace = true

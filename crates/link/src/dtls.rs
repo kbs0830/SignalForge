@@ -395,12 +395,7 @@ impl DtlsConfig {
     /// 空行與 `#` 開頭的行會略過；值可以用成對的單引號或雙引號包起來。
     /// 只讀這個檔案，不看行程的環境變數。
     pub fn from_env_file(path: impl AsRef<Path>) -> Result<Self, LinkError> {
-        let path = path.as_ref();
-        let text = std::fs::read_to_string(path).map_err(|e| LinkError::EnvFile {
-            path: path.display().to_string(),
-            kind: e.kind(),
-        })?;
-        let map = parse_env_file(&text)?;
+        let map = read_env_file(path)?;
         Self::from_lookup(|name| map.get(name).cloned())
     }
 
@@ -418,6 +413,20 @@ impl DtlsConfig {
             .build()?;
         Ok(Arc::new(cfg))
     }
+}
+
+/// 讀取「每行一個 `KEY=VALUE`」的環境檔，回傳名稱到值的對照表。
+///
+/// 格式與 [`DtlsConfig::from_env_file`] 相同（systemd `EnvironmentFile=` 的子集）。
+/// 給需要從同一個檔案讀其他設定（例如模擬器的 `SF_SIM_*`）的程式沿用；
+/// 錯誤只含檔案路徑與行號，不含檔案內容。
+pub fn read_env_file(path: impl AsRef<Path>) -> Result<HashMap<String, String>, LinkError> {
+    let path = path.as_ref();
+    let text = std::fs::read_to_string(path).map_err(|e| LinkError::EnvFile {
+        path: path.display().to_string(),
+        kind: e.kind(),
+    })?;
+    parse_env_file(&text)
 }
 
 /// 解析 `KEY=VALUE` 檔案內容。錯誤只回報行號，不回報內容。
@@ -1284,6 +1293,29 @@ mod tests {
             hex,
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         );
+    }
+
+    #[test]
+    fn 環境檔讀成對照表_空行與註解略過_引號去掉() {
+        let dir = std::env::temp_dir().join(format!("sf-envfile-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("t.env");
+        std::fs::write(&path, "# 註解\n\nA=1\nexport B=\"two\"\nC='3'\n").unwrap();
+        let map = read_env_file(&path).unwrap();
+        assert_eq!(map.get("A").map(String::as_str), Some("1"));
+        assert_eq!(map.get("B").map(String::as_str), Some("two"));
+        assert_eq!(map.get("C").map(String::as_str), Some("3"));
+        assert_eq!(map.len(), 3);
+        std::fs::write(&path, "沒有等號\n").unwrap();
+        assert!(matches!(
+            read_env_file(&path),
+            Err(LinkError::EnvFileSyntax { line: 1 })
+        ));
+        std::fs::remove_dir_all(&dir).ok();
+        assert!(matches!(
+            read_env_file(dir.join("不存在.env")),
+            Err(LinkError::EnvFile { .. })
+        ));
     }
 
     #[test]

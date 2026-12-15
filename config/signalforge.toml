@@ -1,12 +1,18 @@
 # SignalForge controller 設定。這裡列的都是預設值（即規格定案值），刪掉任何一行結果不變。
-# 環境變數可以覆寫任何欄位：SF__區段__欄位=值，例如 SF__SIM__SEED=42。
-# 機密（DTLS 金鑰、管理 token）不寫在這個檔，一律用環境變數。
+# 環境變數可以覆寫任何欄位：SF__區段__欄位=值，例如 SF__COAP__BIND=0.0.0.0:5684。
+# 機密（DTLS 金鑰、管理 token）不寫在這個檔：金鑰用 `--env-file secrets/controller.env`
+# （或環境變數 SF_ENV_FILE、SF_DTLS_*）載入，先跑 sf-keygen 產生。
 
 [server]
 # 只綁本機：對外一律經 Cloudflare Tunnel
 bind = "127.0.0.1:8787"
 # 儀表板靜態檔（在 crates/dashboard 執行 trunk build --release 產生）
 static_dir = "crates/dashboard/dist"
+
+[coap]
+# 收感知層上報的 CoAP over DTLS 1.3（UDP）。預設只綁本機，同一台電腦上的模擬器才連得進來。
+# 要讓區網裡的 Raspberry Pi 連進來，改成 "0.0.0.0:5684"（並放行防火牆的 UDP 5684）。
+bind = "127.0.0.1:5684"
 
 [timing]
 yellow_s = 3
@@ -29,17 +35,11 @@ ambulance_green_s = 15
 fixed_mode_ambulance_priority = false
 
 [sim]
-# 即時展示的亂數種子。reset 後從同一顆種子重跑，彩排每次看到的車流都一樣
-seed = 20261222
+# controller 這一側的展示設定。車流模擬的種子、放行間隔等在感知層模擬器（SF_SIM_*）。
+# 期望的情境；controller 是情境的權威，感知層回報的不同時會經下行指令改過來
 scenario = "peak_asymmetric" # peak_asymmetric | off_peak_balanced | surge
+# 啟動時的配時模式
 mode = "smart"               # smart | fixed
-# 綠燈每幾秒放行一輛
-discharge_headway_s = 2
-surge_duration_s = 60
-surge_lambda = 0.8
-# 每秒隨機觸發的機率，0 表示只由儀表板按鈕觸發
-random_pedestrian_per_s = 0.0
-random_ambulance_per_s = 0.0
 
 [limits]
 # 控制端點每個 IP：每分鐘 60 次、瞬間最多 10 次

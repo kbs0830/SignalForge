@@ -1,13 +1,13 @@
 //! 設定：TOML 檔＋環境變數覆寫。
 //!
 //! - 設定檔路徑：環境變數 `SF_CONFIG`，沒設就找 `config/signalforge.toml`，都沒有就用預設值。
-//! - 環境變數覆寫：`SF__區段__欄位=值`，例如 `SF__SERVER__BIND=0.0.0.0:8787`、`SF__SIM__SEED=42`。
+//! - 環境變數覆寫：`SF__區段__欄位=值`，例如 `SF__SERVER__BIND=0.0.0.0:8787`、`SF__COAP__BIND=0.0.0.0:5684`。
+//! - DTLS 金鑰不在這裡：由 `main.rs` 用 `--env-file`／`SF_ENV_FILE` 或環境變數 `SF_DTLS_*` 載入。
 
 use std::path::PathBuf;
 
 use anyhow::{Context, Result};
 use serde::Deserialize;
-use signalforge_shared::sim::SimConfig;
 use signalforge_shared::{Mode, Scenario};
 
 use crate::machine::TimingConfig;
@@ -18,6 +18,7 @@ const ENV_PREFIX: &str = "SF__";
 #[serde(default)]
 pub struct Config {
     pub server: ServerConfig,
+    pub coap: CoapConfig,
     pub timing: TimingConfig,
     pub sim: SimSection,
     pub limits: LimitsConfig,
@@ -43,22 +44,37 @@ impl Default for ServerConfig {
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(default)]
+pub struct CoapConfig {
+    /// 收感知層上報的 CoAP over DTLS 1.3（UDP）位址。
+    ///
+    /// 預設只綁本機，同一台電腦上的模擬器才連得進來。要讓區網裡的 Raspberry Pi 連進來，
+    /// 由使用者改成 `0.0.0.0:5684`（並放行防火牆的 UDP 5684）；DTLS 雙向憑證指紋釘選仍然有效。
+    pub bind: String,
+}
+
+impl Default for CoapConfig {
+    fn default() -> Self {
+        Self {
+            bind: "127.0.0.1:5684".to_owned(),
+        }
+    }
+}
+
+/// controller 這一側還用得到的展示設定。車流模擬（種子、放行間隔等）在感知層模擬器那邊。
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(default)]
 pub struct SimSection {
-    /// 即時展示用的亂數種子。reset 後從同一顆種子重跑，彩排每次看到的車流都一樣。
-    pub seed: u64,
+    /// 期望的情境；controller 是情境的權威，感知層回報的不同時會經下行指令改過來。
     pub scenario: Scenario,
+    /// 啟動時的配時模式。
     pub mode: Mode,
-    #[serde(flatten)]
-    pub core: SimConfig,
 }
 
 impl Default for SimSection {
     fn default() -> Self {
         Self {
-            seed: 20_261_222,
             scenario: Scenario::PeakAsymmetric,
             mode: Mode::Smart,
-            core: SimConfig::default(),
         }
     }
 }
@@ -162,11 +178,13 @@ mod tests {
     fn 空設定用預設值_即規格定案值() {
         let c = Config::from_toml("", env(&[])).unwrap();
         assert_eq!(c.server.bind, "127.0.0.1:8787");
+        assert_eq!(c.coap.bind, "127.0.0.1:5684", "CoAP 預設只綁本機");
+        assert_eq!(c.sim.scenario, Scenario::PeakAsymmetric);
+        assert_eq!(c.sim.mode, Mode::Smart);
         assert_eq!(c.timing, TimingConfig::default());
         assert_eq!(c.timing.yellow_s, 3);
         assert_eq!(c.timing.all_red_s, 1);
         assert_eq!(c.timing.fixed_green_s, 30);
-        assert_eq!(c.sim.core.discharge_headway_s, 2);
         assert_eq!(c.limits.cooldown_s, 20);
     }
 
@@ -182,27 +200,28 @@ mod tests {
         let text = r#"
             [server]
             bind = "127.0.0.1:9000"
+            [coap]
+            bind = "127.0.0.1:6000"
             [timing]
             fixed_green_s = 25
             [sim]
-            seed = 7
             scenario = "off_peak_balanced"
-            surge_duration_s = 45
+            mode = "fixed"
         "#;
         let c = Config::from_toml(
             text,
             env(&[
                 ("SF__SERVER__BIND", "0.0.0.0:8787"),
-                ("SF__SIM__SEED", "42"),
+                ("SF__COAP__BIND", "0.0.0.0:5684"),
                 ("SF__TIMING__FIXED_MODE_AMBULANCE_PRIORITY", "true"),
                 ("PATH", "不相干的變數"),
             ]),
         )
         .unwrap();
         assert_eq!(c.server.bind, "0.0.0.0:8787");
-        assert_eq!(c.sim.seed, 42);
+        assert_eq!(c.coap.bind, "0.0.0.0:5684", "環境變數蓋過設定檔");
         assert_eq!(c.sim.scenario, Scenario::OffPeakBalanced);
-        assert_eq!(c.sim.core.surge_duration_s, 45);
+        assert_eq!(c.sim.mode, Mode::Fixed);
         assert_eq!(c.timing.fixed_green_s, 25);
         assert!(c.timing.fixed_mode_ambulance_priority);
     }

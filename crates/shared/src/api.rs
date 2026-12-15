@@ -114,6 +114,32 @@ pub struct SensorHealth {
     pub reports_received: u64,
     /// 因序號較舊被丟棄的遲到封包數。
     pub reports_stale: u64,
+    /// 裝置段連線的實測資訊；感知層還沒連上過就是 `None`。
+    #[serde(default)]
+    pub transport: Option<TransportInfo>,
+}
+
+/// 感知層到 controller 這段連線的實測資訊。全部是實際量到或算到的值，沒有寫死的數字。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TransportInfo {
+    /// 例如 `CoAP over DTLS 1.3 ＋ CBOR`。
+    pub protocol: String,
+    /// 握手實際協商出的版本，例如 `DTLS 1.3`。
+    pub dtls_version: String,
+    /// 對端位址（`ip:port`）。
+    pub peer: String,
+    /// 對端憑證的 SHA-256 指紋（十六進位；憑證指紋是公開資訊）。
+    pub peer_sha256: String,
+    /// controller 啟動以來握手成功的次數。
+    pub handshakes: u32,
+    /// 最近一筆排隊上報的 CBOR payload 位元組數。
+    pub report_cbor_bytes: u32,
+    /// 同一筆上報如果用 JSON 編碼會是幾個位元組（只拿來比較，不會上線）。
+    pub report_json_bytes: u32,
+    /// 最近一筆回應的 CBOR payload 位元組數。
+    pub ack_cbor_bytes: u32,
+    /// 感知層量到的 CoAP 往返時間（微秒）；還沒量到或該次有重傳就是 `None`。
+    pub rtt_us: Option<u32>,
 }
 
 /// `GET /api/health` 與 SSE 的 `health` 事件。

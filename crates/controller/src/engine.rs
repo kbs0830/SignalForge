@@ -4,13 +4,14 @@
 //! 每秒 tick 一次；控制指令與感知上報在兩次 tick 之間即時處理。
 
 use std::collections::VecDeque;
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use signalforge_shared::api::{
     AmbulanceView, ControllerHealth, Cooldowns, EventKind, Health, HistoryPoint, LiveEvent,
-    LiveState, SensorHealth, SensorView, StateSnapshot,
+    LiveState, SensorHealth, SensorView, StateSnapshot, TransportInfo,
 };
 use signalforge_shared::wire::{
     CommandKind, DownCommand, EventReport, HealthReport, QueueReport, ReportAck, SensorEvent,
@@ -59,6 +60,34 @@ enum Msg {
     Report(Box<QueueReport>, oneshot::Sender<ReportAck>),
     SensorEvent(EventReport),
     SensorHealth(HealthReport),
+    Handshake(Handshake),
+    WireSample(WireSample),
+}
+
+/// 一次 DTLS 握手完成（雙向驗證都通過）的結果，由 CoAP 層訂閱連線事件後送進來。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Handshake {
+    pub peer: SocketAddr,
+    /// 對端憑證的 SHA-256 指紋（十六進位）。
+    pub peer_sha256: String,
+    /// 協商出的版本文字，例如 `DTLS 1.3`。
+    pub dtls_version: String,
+}
+
+/// 最近一筆排隊上報與其回應在線上的實際位元組數。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct WireSample {
+    pub report_cbor_bytes: u32,
+    /// 同一筆上報若用 JSON 編碼的長度（實算，只拿來比較）。
+    pub report_json_bytes: u32,
+    pub ack_cbor_bytes: u32,
+}
+
+/// 裝置段連線的實測狀態：只由引擎的單一 task 擁有。
+struct TransportState {
+    handshake: Handshake,
+    handshakes: u32,
+    sample: WireSample,
 }
 
 /// 給 HTTP 與感知層用的把手，可以任意 clone。
@@ -97,6 +126,16 @@ impl EngineHandle {
 
     pub async fn sensor_health(&self, health: HealthReport) {
         let _ = self.tx.send(Msg::SensorHealth(health)).await;
+    }
+
+    /// 感知層完成一次 DTLS 握手（首次連上或重連）。
+    pub async fn handshake(&self, handshake: Handshake) {
+        let _ = self.tx.send(Msg::Handshake(handshake)).await;
+    }
+
+    /// 記下最近一筆排隊上報與回應的實際位元組數（顯示在健康狀態的 `transport`）。
+    pub async fn wire_sample(&self, sample: WireSample) {
+        let _ = self.tx.send(Msg::WireSample(sample)).await;
     }
 
     pub fn watch_state(&self) -> watch::Receiver<Arc<LiveState>> {
@@ -157,6 +196,7 @@ pub struct Engine {
     reports_received: u64,
     reports_stale: u64,
     sensor_health: Option<HealthReport>,
+    transport: Option<TransportState>,
     was_online: bool,
 
     // 下行指令：Pi 確認套用之前，每筆回應都重送
@@ -174,7 +214,7 @@ pub struct Engine {
 }
 
 impl Engine {
-    /// `link` 是感知層接進來的方式，顯示在健康狀態上。
+    /// `link` 是感知層接進來的方式（例如 `CoAP over DTLS 1.3 ＋ CBOR`），顯示在健康狀態上。
     pub fn new(cfg: &Config, link: impl Into<String>) -> (Self, EngineHandle) {
         let (tx, rx) = mpsc::channel(256);
         let (events_tx, _) = broadcast::channel(64);
@@ -202,6 +242,7 @@ impl Engine {
             reports_received: 0,
             reports_stale: 0,
             sensor_health: None,
+            transport: None,
             was_online: false,
             next_command_id: 1,
             pending: Vec::new(),
@@ -253,6 +294,8 @@ impl Engine {
                 "感知離線：超過 5 秒沒有收到上報，號誌改用固定秒數運轉"
             };
             self.emit(EventKind::Sensor, text);
+            // 上線與離線的轉換馬上反映到 /api/health，不必等下一次定期發布
+            self.publish_health();
         }
 
         let queues = if online {
@@ -314,6 +357,35 @@ impl Engine {
             Msg::SensorHealth(h) => {
                 self.sensor_health = Some(h);
             }
+            Msg::Handshake(h) => self.on_handshake(h),
+            Msg::WireSample(sample) => self.on_wire_sample(sample),
+        }
+    }
+
+    fn on_handshake(&mut self, handshake: Handshake) {
+        let handshakes = self.transport.as_ref().map_or(0, |t| t.handshakes) + 1;
+        // 新連線的位元組數要等它的第一筆上報，先沿用上一次的（離線時也保留最後一筆資訊）
+        let sample = self
+            .transport
+            .as_ref()
+            .map(|t| t.sample)
+            .unwrap_or_default();
+        self.transport = Some(TransportState {
+            handshake,
+            handshakes,
+            sample,
+        });
+        self.publish_health();
+    }
+
+    fn on_wire_sample(&mut self, sample: WireSample) {
+        let Some(t) = &mut self.transport else {
+            return;
+        };
+        let first = t.sample == WireSample::default();
+        t.sample = sample;
+        if first {
+            self.publish_health();
         }
     }
 
@@ -632,6 +704,18 @@ impl Engine {
                 uptime_s: self.sensor_health.as_ref().map(|h| h.uptime_s),
                 reports_received: self.reports_received,
                 reports_stale: self.reports_stale,
+                transport: self.transport.as_ref().map(|t| TransportInfo {
+                    protocol: self.link.clone(),
+                    dtls_version: t.handshake.dtls_version.clone(),
+                    peer: t.handshake.peer.to_string(),
+                    peer_sha256: t.handshake.peer_sha256.clone(),
+                    handshakes: t.handshakes,
+                    report_cbor_bytes: t.sample.report_cbor_bytes,
+                    report_json_bytes: t.sample.report_json_bytes,
+                    ack_cbor_bytes: t.sample.ack_cbor_bytes,
+                    // 感知層量到的上一筆往返時間；離線後保留最後一筆
+                    rtt_us: self.last_report.as_ref().and_then(|(_, r)| r.last_rtt_us),
+                }),
             },
         }
     }
@@ -680,6 +764,7 @@ fn placeholder_health() -> Health {
             uptime_s: None,
             reports_received: 0,
             reports_stale: 0,
+            transport: None,
         },
     }
 }
@@ -958,6 +1043,141 @@ mod tests {
 
         drive(&h, &mut n, 21).await;
         h.control(Control::Reset).await.unwrap().unwrap();
+    }
+
+    fn start_with(cfg: &Config) -> EngineHandle {
+        let (engine, handle) = Engine::new(cfg, "test");
+        tokio::spawn(engine.run());
+        handle
+    }
+
+    fn set_scenario_cmds(ack: &ReportAck) -> Vec<Scenario> {
+        ack.commands
+            .iter()
+            .filter_map(|c| match c.kind {
+                CommandKind::SetScenario(s) => Some(s),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn 感知層連上時情境與期望不同_經下行指令改過來() {
+        // controller 是情境的權威：期望離峰，模擬器以預設的尖峰啟動
+        let mut cfg = Config::default();
+        cfg.sim.scenario = Scenario::OffPeakBalanced;
+        let h = start_with(&cfg);
+        let mut n = node();
+        assert_eq!(n.sim().scenario(), Scenario::PeakAsymmetric);
+
+        let ack = h.report(n.tick(now_ms()).report).await.unwrap();
+        assert_eq!(set_scenario_cmds(&ack), [Scenario::OffPeakBalanced]);
+        n.apply_ack(&ack);
+        assert_eq!(n.sim().scenario(), Scenario::OffPeakBalanced);
+
+        // 下一筆上報確認已套用 → 指令不再重送，儀表板顯示的是感知層實際套用的
+        let ack = h.report(n.tick(now_ms()).report).await.unwrap();
+        assert!(ack.commands.is_empty(), "{:?}", ack.commands);
+        secs(1).await;
+        let s = h.snapshot().await.unwrap().state;
+        assert_eq!(s.sensor.scenario_applied, Some(Scenario::OffPeakBalanced));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn 感知層重連時情境與期望不同_補送情境指令() {
+        let h = start();
+        let mut n = node();
+        drive(&h, &mut n, 2).await;
+
+        // 使用者切到離峰，但感知層還沒套用就重啟了（新的 boot_id、情境回到尖峰）
+        h.control(Control::SetScenario(Scenario::OffPeakBalanced))
+            .await
+            .unwrap()
+            .unwrap();
+        let mut restarted = SensorNode::new(SimConfig::default(), 1, 101, Scenario::PeakAsymmetric);
+        let ack = h.report(restarted.tick(now_ms()).report).await.unwrap();
+        assert_eq!(
+            set_scenario_cmds(&ack),
+            [Scenario::OffPeakBalanced],
+            "重連的感知層要被拉回期望的情境，而且只補一筆"
+        );
+        restarted.apply_ack(&ack);
+        assert_eq!(restarted.sim().scenario(), Scenario::OffPeakBalanced);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn 連線實測資訊進健康狀態_離線後保留最後一筆() {
+        let h = start();
+        let health = h.watch_health();
+        assert!(health.borrow().sensor.transport.is_none(), "還沒連上過");
+
+        let peer: SocketAddr = "127.0.0.1:40000".parse().unwrap();
+        h.handshake(Handshake {
+            peer,
+            peer_sha256: "ab".repeat(32),
+            dtls_version: "DTLS 1.3".to_owned(),
+        })
+        .await;
+        secs(1).await;
+        let t = health
+            .borrow()
+            .sensor
+            .transport
+            .clone()
+            .expect("握手後就有");
+        assert_eq!(t.handshakes, 1);
+        assert_eq!(t.peer, "127.0.0.1:40000");
+        assert_eq!(t.dtls_version, "DTLS 1.3");
+        assert_eq!(t.report_cbor_bytes, 0, "還沒收到上報");
+        assert_eq!(t.rtt_us, None);
+        assert_eq!(health.borrow().sensor.link, "test");
+
+        // 一筆上報（帶感知層量到的往返時間）與它的位元組數
+        let mut n = node();
+        let mut report = n.tick(now_ms()).report;
+        report.last_rtt_us = Some(777);
+        h.report(report).await.unwrap();
+        h.wire_sample(WireSample {
+            report_cbor_bytes: 120,
+            report_json_bytes: 380,
+            ack_cbor_bytes: 40,
+        })
+        .await;
+        secs(1).await;
+        let t = health.borrow().sensor.transport.clone().unwrap();
+        assert_eq!(
+            (t.report_cbor_bytes, t.report_json_bytes, t.ack_cbor_bytes),
+            (120, 380, 40)
+        );
+        assert_eq!(t.rtt_us, Some(777));
+        assert!(health.borrow().sensor.online);
+
+        // 重新握手：次數加一，位元組數沿用到下一筆上報
+        h.handshake(Handshake {
+            peer,
+            peer_sha256: "ab".repeat(32),
+            dtls_version: "DTLS 1.3".to_owned(),
+        })
+        .await;
+        secs(1).await;
+        assert_eq!(
+            health
+                .borrow()
+                .sensor
+                .transport
+                .as_ref()
+                .unwrap()
+                .handshakes,
+            2
+        );
+
+        // 停止上報：5 秒後離線，最後一筆連線資訊還在
+        secs(8).await;
+        let sensor = health.borrow().sensor.clone();
+        assert!(!sensor.online);
+        let t = sensor.transport.unwrap();
+        assert_eq!(t.report_cbor_bytes, 120);
+        assert_eq!(t.rtt_us, Some(777));
     }
 
     #[tokio::test(start_paused = true)]

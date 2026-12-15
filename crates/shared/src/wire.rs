@@ -60,6 +60,11 @@ pub struct QueueReport {
     /// Pi 是否還在依燈號放行；與 controller 失聯超過 5 秒會停止。
     #[n(14)]
     pub discharging: bool,
+    /// 感知層量到的**上一筆**排隊上報的 CoAP 往返時間（微秒）。
+    /// 還沒量到（第一筆、剛重連）或那次有重傳就是 `None`。
+    /// [`crate::node::SensorNode`] 產生報告時填 `None`，由模擬器在送出前填入。
+    #[n(15)]
+    pub last_rtt_us: Option<u32>,
 }
 
 /// 下行指令的內容。
@@ -251,6 +256,7 @@ mod tests {
             controller_boot_id: 0x77aa_01bc,
             ambulance,
             discharging: true,
+            last_rtt_us: Some(842),
         }
     }
 
@@ -304,6 +310,20 @@ mod tests {
         r.scenario_applied = Scenario::Surge;
         r.surge_left_s = 30;
         roundtrip(&r);
+    }
+
+    #[test]
+    fn 往返時間欄位有值沒值都能來回_舊格式沒有它也能解() {
+        let mut r = sample_report(None);
+        for rtt in [None, Some(0), Some(842), Some(u32::MAX)] {
+            r.last_rtt_us = rtt;
+            roundtrip(&r);
+        }
+        // 沒有編號 15 的舊格式：解出來是 None
+        r.last_rtt_us = None;
+        let bytes = to_vec(&r);
+        let back: QueueReport = from_slice(&bytes).unwrap();
+        assert_eq!(back.last_rtt_us, None);
     }
 
     #[test]

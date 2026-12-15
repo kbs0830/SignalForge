@@ -1,0 +1,388 @@
+//! SignalForge 感知層模擬器：在 Raspberry Pi 上跑路口車流模擬，每秒把排隊狀況經
+//! CoAP over DTLS 1.3 ＋ CBOR 上報給 controller，並套用 controller 回應裡的燈號與下行指令。
+//!
+//! 連線永遠由這一側發起。主迴圈 [`run`] 的行為：
+//!
+//! 1. 每秒一次：`SensorNode::tick` → 填入上一筆的往返時間 → 送 `sensors/queue`
+//!    （只送一次、900 毫秒內沒回就算失敗）→ 成功就套用回應。**同一個 tick 內做完**，回應的燈號要先套用才進下一個 tick。
+//! 2. tick 產生的事件放進佇列，由另一個 task **依序**送 `sensors/event`（RFC 7252 重傳），不擋主迴圈。
+//! 3. 每 10 秒一筆健康回報送 `sensors/health`，同樣由另一個 task 送。
+//! 4. 連續 5 秒沒有成功的排隊回應，或送出時回連線層錯誤，就丟掉連線、重新握手
+//!    （重試間隔 1 → 2 → 4 秒、上限 5 秒）。斷線期間節點照常 tick；`SensorNode` 自己會在 5 秒後
+//!    停止放行（規格要求），連上後以 controller 的回應為準。啟動時 controller 還沒開也走同一套重試。
+
+pub mod config;
+
+use std::future::Future;
+use std::net::SocketAddr;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use signalforge_link::coap::{
+    CoapClient, CoapError, PATH_EVENT, PATH_HEALTH, PATH_QUEUE, Retransmit,
+};
+use signalforge_link::dtls::DtlsConfig;
+use signalforge_shared::node::SensorNode;
+use signalforge_shared::wire::{EventReport, QueueReport, ReportAck, cbor};
+use tokio::sync::{mpsc, watch};
+use tokio::task::JoinHandle;
+use tokio::time::MissedTickBehavior;
+
+pub use config::SimulatorConfig;
+
+/// 排隊上報只送一次，這麼久沒回就算這一筆失敗（小於 1 秒，不拖到下一個 tick）。
+const REPORT_DEADLINE: Duration = Duration::from_millis(900);
+/// 連續這麼久沒有成功的排隊回應就重新握手。
+const RECONNECT_AFTER: Duration = Duration::from_secs(5);
+/// 每幾個 tick 送一次健康回報（第 1 個 tick 先送一次）。
+const HEALTH_EVERY_TICKS: u64 = 10;
+const BACKOFF_START: Duration = Duration::from_secs(1);
+const BACKOFF_MAX: Duration = Duration::from_secs(5);
+
+pub fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+/// 每次啟動用亂數產生的識別碼，controller 靠它辨識感知層重啟。
+fn random_boot_id() -> u32 {
+    let mut buf = [0u8; 4];
+    if getrandom::fill(&mut buf).is_err() {
+        // 取不到作業系統亂數時退而用時間戳（只要每次啟動不同就夠了）
+        return (now_ms() as u32) ^ std::process::id().rotate_left(16);
+    }
+    u32::from_le_bytes(buf)
+}
+
+fn rtt_us(rtt: Option<Duration>) -> Option<u32> {
+    rtt.map(|d| u32::try_from(d.as_micros()).unwrap_or(u32::MAX))
+}
+
+/// 跑模擬器主迴圈，直到 `shutdown` 完成。
+///
+/// 為了可測試，`main` 只讀設定與等結束訊號；實際的迴圈都在這裡。
+pub async fn run(cfg: &SimulatorConfig, dtls: DtlsConfig, shutdown: impl Future<Output = ()>) {
+    let boot_id = random_boot_id();
+    tracing::info!(
+        server = %cfg.server,
+        seed = cfg.seed,
+        scenario = ?cfg.scenario,
+        boot_id,
+        "感知層模擬器啟動"
+    );
+
+    let (client_tx, client_rx) = watch::channel::<Option<CoapClient>>(None);
+    let (event_tx, event_rx) = mpsc::unbounded_channel::<Vec<u8>>();
+    let (health_tx, health_rx) = watch::channel::<Option<Vec<u8>>>(None);
+    let workers = [
+        tokio::spawn(event_worker(event_rx, client_rx.clone())),
+        tokio::spawn(health_worker(health_rx, client_rx)),
+    ];
+
+    let mut uplink = Uplink {
+        server: cfg.server,
+        dtls,
+        node: SensorNode::new(cfg.sim.clone(), cfg.seed, boot_id, cfg.scenario),
+        boot_id,
+        started: Instant::now(),
+        ticks: 0,
+        client: None,
+        client_tx,
+        event_tx,
+        health_tx,
+        connecting: None,
+        backoff: BACKOFF_START,
+        retry_at: Instant::now(),
+        last_ok: Instant::now(),
+        last_rtt_us: None,
+    };
+    uplink.maybe_start_connect();
+
+    let mut interval = tokio::time::interval(Duration::from_secs(1));
+    interval.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    tokio::pin!(shutdown);
+
+    loop {
+        tokio::select! {
+            () = &mut shutdown => break,
+            joined = async {
+                match uplink.connecting.as_mut() {
+                    Some(handle) => handle.await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                uplink.connecting = None;
+                uplink.on_connect_result(joined);
+            }
+            _ = interval.tick() => uplink.on_tick().await,
+        }
+    }
+
+    tracing::info!("收到結束訊號，感知層模擬器關閉");
+    if let Some(handle) = uplink.connecting.take() {
+        handle.abort();
+    }
+    for worker in workers {
+        worker.abort();
+    }
+}
+
+/// 主迴圈的狀態：節點、連線，以及重連的計時。
+struct Uplink {
+    server: SocketAddr,
+    dtls: DtlsConfig,
+    node: SensorNode,
+    boot_id: u32,
+    started: Instant,
+    ticks: u64,
+
+    client: Option<CoapClient>,
+    /// 通知背景 task 目前的連線（`None` 表示斷線）。
+    client_tx: watch::Sender<Option<CoapClient>>,
+    event_tx: mpsc::UnboundedSender<Vec<u8>>,
+    health_tx: watch::Sender<Option<Vec<u8>>>,
+
+    /// 進行中的握手。握手可能要等很久（controller 沒開時），所以放背景跑，不擋每秒的 tick。
+    connecting: Option<JoinHandle<Result<CoapClient, CoapError>>>,
+    backoff: Duration,
+    retry_at: Instant,
+    /// 最近一次成功的排隊回應（或剛連上）的時間。
+    last_ok: Instant,
+    /// 上一筆成功回應量到的往返時間；失敗或有重傳就是 `None`。
+    last_rtt_us: Option<u32>,
+}
+
+impl Uplink {
+    fn maybe_start_connect(&mut self) {
+        if self.client.is_some() || self.connecting.is_some() || Instant::now() < self.retry_at {
+            return;
+        }
+        tracing::info!(server = %self.server, "開始連線（DTLS 1.3 握手）");
+        let (server, dtls) = (self.server, self.dtls.clone());
+        self.connecting = Some(tokio::spawn(async move {
+            CoapClient::connect(server, dtls).await
+        }));
+    }
+
+    fn on_connect_result(
+        &mut self,
+        joined: Result<Result<CoapClient, CoapError>, tokio::task::JoinError>,
+    ) {
+        match joined {
+            Ok(Ok(client)) => {
+                let info = client.info();
+                tracing::info!(
+                    server = %self.server,
+                    local = %client.local_addr(),
+                    version = ?info.version,
+                    "握手成功，已連上 controller"
+                );
+                self.client_tx.send_replace(Some(client.clone()));
+                self.client = Some(client);
+                self.backoff = BACKOFF_START;
+                self.last_ok = Instant::now();
+                self.last_rtt_us = None;
+                // 剛連上就補送一筆健康回報（連線前排到的那一筆沒有人收）
+                self.queue_health(now_ms());
+            }
+            Ok(Err(e)) => self.connect_failed(&e.to_string()),
+            Err(e) => self.connect_failed(&format!("連線 task 異常：{e}")),
+        }
+    }
+
+    fn connect_failed(&mut self, reason: &str) {
+        tracing::warn!(
+            server = %self.server,
+            retry_in_s = self.backoff.as_secs(),
+            "連線失敗：{reason}"
+        );
+        self.retry_at = Instant::now() + self.backoff;
+        self.backoff = (self.backoff * 2).min(BACKOFF_MAX);
+    }
+
+    fn drop_connection(&mut self, reason: &str) {
+        if self.client.take().is_some() {
+            tracing::info!("斷線：{reason}；丟掉連線並重新握手（節點照常運轉，5 秒後停止放行）");
+        }
+        self.client_tx.send_replace(None);
+        self.backoff = BACKOFF_START;
+        self.retry_at = Instant::now();
+        self.last_rtt_us = None;
+    }
+
+    /// 把一筆最新的健康回報交給背景 task 送出（只留最新一筆）。
+    fn queue_health(&mut self, now: u64) {
+        let health = self.node.health(
+            now,
+            self.started.elapsed().as_secs(),
+            env!("CARGO_PKG_VERSION"),
+        );
+        self.health_tx.send_replace(Some(cbor::to_vec(&health)));
+    }
+
+    async fn on_tick(&mut self) {
+        self.ticks += 1;
+        let now = now_ms();
+        let out = self.node.tick(now);
+
+        // 事件交給背景 task 依序送；健康回報也是
+        for event in out.events {
+            let report = EventReport {
+                boot_id: self.boot_id,
+                sent_ms: now,
+                event,
+            };
+            let _ = self.event_tx.send(cbor::to_vec(&report));
+        }
+        if self.ticks % HEALTH_EVERY_TICKS == 1 {
+            self.queue_health(now);
+        }
+
+        let mut report = out.report;
+        report.last_rtt_us = self.last_rtt_us;
+        match self.client.clone() {
+            Some(client) => self.send_report(&client, report).await,
+            None => {
+                tracing::debug!(seq = report.seq, "沒有連線，本筆上報不送出");
+                self.maybe_start_connect();
+            }
+        }
+    }
+
+    /// 送一筆排隊上報，成功就在這個 tick 內套用回應。
+    async fn send_report(&mut self, client: &CoapClient, report: QueueReport) {
+        let seq = report.seq;
+        let known = (report.controller_boot_id, report.applied_command_id);
+        let payload = cbor::to_vec(&report);
+        let result = client
+            .post(PATH_QUEUE, &payload, Retransmit::single(REPORT_DEADLINE))
+            .await;
+
+        let failure = match result {
+            Ok(reply) => match cbor::from_slice::<ReportAck>(&reply.payload) {
+                Ok(ack) => {
+                    self.last_rtt_us = rtt_us(reply.rtt);
+                    self.last_ok = Instant::now();
+                    log_commands(&ack, known);
+                    self.node.apply_ack(&ack);
+                    tracing::debug!(
+                        seq,
+                        rtt_us = ?self.last_rtt_us,
+                        report_bytes = payload.len(),
+                        ack_bytes = reply.payload.len(),
+                        "上報完成"
+                    );
+                    return;
+                }
+                Err(e) => {
+                    tracing::warn!(seq, error = %e, "controller 的回應不是合法的 CBOR");
+                    None
+                }
+            },
+            Err(e) => {
+                tracing::warn!(seq, error = %e, "排隊上報失敗");
+                Some(e)
+            }
+        };
+        self.last_rtt_us = None;
+
+        // 連線層錯誤（連線已關、對端回 RST）立刻重連；其餘（逾時、被拒）撐到 5 秒沒成功才重連
+        let broken = matches!(
+            failure,
+            Some(CoapError::Link(_) | CoapError::Closed | CoapError::Reset)
+        );
+        if broken {
+            self.drop_connection("連線層錯誤");
+        } else if self.last_ok.elapsed() >= RECONNECT_AFTER {
+            self.drop_connection("連續 5 秒沒有成功的排隊回應");
+        }
+        self.maybe_start_connect();
+    }
+}
+
+/// 回應裡還沒套用過的下行指令，用 info 記下來（`apply_ack` 本身不記 log）。
+fn log_commands(ack: &ReportAck, known: (u32, u32)) {
+    let (known_boot, applied) = known;
+    for cmd in &ack.commands {
+        if ack.controller_boot_id != known_boot || cmd.id > applied {
+            tracing::info!(id = cmd.id, kind = ?cmd.kind, "套用 controller 的下行指令");
+        }
+    }
+}
+
+/// 等到有連線，回傳它（連線被丟掉又重連時會拿到新的）。`None` 表示發送端已關閉。
+async fn wait_for_client(rx: &mut watch::Receiver<Option<CoapClient>>) -> Option<CoapClient> {
+    loop {
+        if let Some(client) = rx.borrow_and_update().clone() {
+            return Some(client);
+        }
+        rx.changed().await.ok()?;
+    }
+}
+
+/// 依序送事件。連線中斷（或換了新連線）就用新連線重送同一筆；重傳用盡或被 controller 拒絕才放棄。
+async fn event_worker(
+    mut events: mpsc::UnboundedReceiver<Vec<u8>>,
+    mut client_rx: watch::Receiver<Option<CoapClient>>,
+) {
+    while let Some(payload) = events.recv().await {
+        loop {
+            let Some(client) = wait_for_client(&mut client_rx).await else {
+                return;
+            };
+            let outcome = tokio::select! {
+                result = client.post(PATH_EVENT, &payload, Retransmit::rfc7252()) => Some(result),
+                // 連線被主迴圈丟掉或換新了：放掉這個 post（也就放掉舊連線的複本），用新連線重送
+                changed = client_rx.changed() => {
+                    if changed.is_err() {
+                        return;
+                    }
+                    None
+                }
+            };
+            match outcome {
+                None => continue,
+                Some(Ok(_)) => {
+                    tracing::debug!(bytes = payload.len(), "事件已送達");
+                    break;
+                }
+                Some(Err(e @ (CoapError::Link(_) | CoapError::Closed | CoapError::Reset))) => {
+                    tracing::warn!(error = %e, "事件送出時連線中斷，連上後重送");
+                    drop(client);
+                    if client_rx.changed().await.is_err() {
+                        return;
+                    }
+                }
+                Some(Err(e)) => {
+                    tracing::warn!(error = %e, "事件送不到 controller，放棄這一筆");
+                    break;
+                }
+            }
+        }
+    }
+}
+
+/// 送健康回報。只送最新的一筆；沒有連線或失敗就算了，10 秒後有下一筆。
+async fn health_worker(
+    mut health_rx: watch::Receiver<Option<Vec<u8>>>,
+    mut client_rx: watch::Receiver<Option<CoapClient>>,
+) {
+    while health_rx.changed().await.is_ok() {
+        let Some(payload) = health_rx.borrow_and_update().clone() else {
+            continue;
+        };
+        let Some(client) = client_rx.borrow_and_update().clone() else {
+            continue;
+        };
+        let result = tokio::select! {
+            result = client.post(PATH_HEALTH, &payload, Retransmit::rfc7252()) => Some(result),
+            _ = client_rx.changed() => None,
+        };
+        match result {
+            Some(Ok(_)) => tracing::debug!(bytes = payload.len(), "健康回報已送達"),
+            Some(Err(e)) => tracing::warn!(error = %e, "健康回報送出失敗"),
+            None => tracing::debug!("健康回報送到一半連線換了，略過這一筆"),
+        }
+    }
+}

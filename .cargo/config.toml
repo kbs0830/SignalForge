@@ -1,0 +1,5 @@
+# 交叉編譯給 Raspberry Pi 3（64 位元 Debian 12，aarch64）：
+# 全部依賴都是純 Rust，用 musl 靜態連結＋Rust 內建的 lld，不需要 aarch64 的 C 工具鏈。
+#   cargo build --release -p signalforge-simulator --target aarch64-unknown-linux-musl
+[target.aarch64-unknown-linux-musl]
+linker = "rust-lld"

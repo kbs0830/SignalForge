@@ -1,14 +1,25 @@
-//! SignalForge 運算層：號誌狀態機、配時演算法、HTTP API、SSE、儀表板靜態檔。
+//! SignalForge 運算層：號誌狀態機、配時演算法、CoAP over DTLS 1.3 入口、HTTP API、SSE、儀表板靜態檔。
+//!
+//! ```text
+//! signalforge-controller [--env-file <路徑>]
+//! ```
+//!
+//! DTLS 金鑰來自 `--env-file`（或環境變數 `SF_ENV_FILE`）指到的檔案，沒給就讀環境變數 `SF_DTLS_*`。
+//! 缺金鑰時直接結束，沒有任何「改走行程內模擬」或明文的後備。
 
+mod coap;
 mod config;
 mod engine;
 mod http;
 mod machine;
-mod scaffold;
 
 use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, anyhow, bail};
+use signalforge_link::coap::CoapServer;
+use signalforge_link::dtls::{DtlsConfig, fingerprint_hex};
 use tokio::net::TcpListener;
 use tracing_subscriber::EnvFilter;
 
@@ -16,32 +27,59 @@ use crate::config::Config;
 use crate::engine::Engine;
 
 #[tokio::main]
-async fn main() -> Result<()> {
+async fn main() -> ExitCode {
     tracing_subscriber::fmt()
         .with_env_filter(
             EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
         )
         .init();
 
-    let cfg = Config::load()?;
-    let (engine, handle) = Engine::new(&cfg, scaffold::LINK);
-    tokio::spawn(engine.run());
-    tokio::spawn(scaffold::run(
-        handle.clone(),
-        cfg.sim.core.clone(),
-        cfg.sim.seed,
-        cfg.sim.scenario,
-    ));
+    match run().await {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("錯誤：{e:#}");
+            ExitCode::FAILURE
+        }
+    }
+}
 
-    let app = http::router(handle, &cfg);
+async fn run() -> Result<()> {
+    let env_file = env_file_arg(
+        std::env::args().skip(1),
+        std::env::var("SF_ENV_FILE").ok().as_deref(),
+    )?;
+    // 先載入 DTLS 設定：缺金鑰就在這裡結束，不會先把 HTTP 開起來
+    let dtls = load_dtls(env_file.as_deref())?;
+    let own_fingerprint = fingerprint_hex(&dtls.local_fingerprint());
+    let pinned_fingerprint = fingerprint_hex(&dtls.peer_fingerprint());
+
+    let cfg = Config::load()?;
+    let coap_addr: SocketAddr = cfg
+        .coap
+        .bind
+        .parse()
+        .with_context(|| format!("[coap] bind 不是合法的 ip:port：{}", cfg.coap.bind))?;
+    let coap_server = CoapServer::bind(coap_addr, dtls)
+        .await
+        .with_context(|| format!("無法綁定 CoAP（UDP）{coap_addr}"))?;
     let listener = TcpListener::bind(&cfg.server.bind)
         .await
         .with_context(|| format!("無法綁定 {}", cfg.server.bind))?;
+
+    let (engine, handle) = Engine::new(&cfg, coap::LINK);
+    tokio::spawn(engine.run());
+    let (coap_local, _coap_tasks) = coap::start(coap_server, handle.clone());
+
+    let app = http::router(handle, &cfg);
     tracing::info!(
-        addr = %listener.local_addr()?,
+        http = %listener.local_addr()?,
+        coap = %coap_local,
         mode = ?cfg.sim.mode,
-        seed = cfg.sim.seed,
-        "SignalForge controller 啟動"
+        scenario = ?cfg.sim.scenario,
+        own_sha256 = %own_fingerprint,
+        pinned_peer_sha256 = %pinned_fingerprint,
+        "SignalForge controller 啟動（裝置段：{}）",
+        coap::LINK
     );
 
     axum::serve(
@@ -54,4 +92,89 @@ async fn main() -> Result<()> {
     })
     .await
     .context("HTTP 伺服器異常結束")
+}
+
+/// 從命令列與 `SF_ENV_FILE` 找出環境檔路徑。命令列優先。
+fn env_file_arg(
+    args: impl IntoIterator<Item = String>,
+    env_value: Option<&str>,
+) -> Result<Option<PathBuf>> {
+    let mut path = None;
+    let mut args = args.into_iter();
+    while let Some(arg) = args.next() {
+        if arg == "--env-file" {
+            let value = args.next().context("--env-file 後面要接檔案路徑")?;
+            path = Some(PathBuf::from(value));
+        } else if let Some(value) = arg.strip_prefix("--env-file=") {
+            path = Some(PathBuf::from(value));
+        } else {
+            bail!("不認得的參數：{arg}（用法：signalforge-controller [--env-file <路徑>]）");
+        }
+    }
+    Ok(path.or_else(|| env_value.filter(|v| !v.is_empty()).map(PathBuf::from)))
+}
+
+/// 載入 DTLS 身分與對端指紋。失敗訊息只含變數名稱或檔案路徑，不含任何值。
+fn load_dtls(env_file: Option<&Path>) -> Result<DtlsConfig> {
+    let loaded = match env_file {
+        Some(path) => DtlsConfig::from_env_file(path),
+        None => DtlsConfig::from_env(),
+    };
+    loaded.map_err(|e| {
+        anyhow!(
+            "DTLS 設定載入失敗：{e}\n\
+             裝置段一律走 CoAP over DTLS 1.3，沒有金鑰就不啟動（不留明文或行程內模擬的後備）。\n\
+             請先執行 `cargo run -p signalforge-link --bin sf-keygen` 產生金鑰，\n\
+             再用 `--env-file secrets/controller.env`（或環境變數 SF_ENV_FILE）啟動 controller。"
+        )
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(list: &[&str]) -> Vec<String> {
+        list.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    #[test]
+    fn 環境檔參數_命令列優先_其次環境變數() {
+        assert_eq!(env_file_arg(args(&[]), None).unwrap(), None);
+        assert_eq!(
+            env_file_arg(args(&["--env-file", "a.env"]), None).unwrap(),
+            Some(PathBuf::from("a.env"))
+        );
+        assert_eq!(
+            env_file_arg(args(&["--env-file=b.env"]), Some("c.env")).unwrap(),
+            Some(PathBuf::from("b.env"))
+        );
+        assert_eq!(
+            env_file_arg(args(&[]), Some("c.env")).unwrap(),
+            Some(PathBuf::from("c.env"))
+        );
+        assert_eq!(env_file_arg(args(&[]), Some("")).unwrap(), None);
+        assert!(env_file_arg(args(&["--env-file"]), None).is_err());
+        assert!(env_file_arg(args(&["--bogus"]), None).is_err());
+    }
+
+    #[test]
+    fn 缺金鑰的錯誤訊息指出缺哪個變數與怎麼補_且不含任何值() {
+        let dir = std::env::temp_dir().join(format!("sf-ctrl-main-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // 檔案存在但缺變數：只有一個無關的值
+        let path = dir.join("partial.env");
+        std::fs::write(&path, "SF_DTLS_PEER_SHA256=deadbeefdeadbeef\n").unwrap();
+        let err = load_dtls(Some(&path)).unwrap_err().to_string();
+        assert!(err.contains("SF_DTLS_CERT_B64"), "{err}");
+        assert!(err.contains("sf-keygen"), "{err}");
+        assert!(err.contains("--env-file secrets/controller.env"), "{err}");
+        assert!(!err.contains("deadbeef"), "錯誤訊息不可帶變數的值：{err}");
+
+        // 檔案不存在
+        let missing = dir.join("沒有這個檔.env");
+        let err = load_dtls(Some(&missing)).unwrap_err().to_string();
+        assert!(err.contains("sf-keygen"), "{err}");
+        std::fs::remove_dir_all(&dir).ok();
+    }
 }

@@ -1,8 +1,8 @@
 [workspace]
 resolver = "3"
-members = ["crates/shared", "crates/controller", "crates/link", "crates/dashboard"]
+members = ["crates/shared", "crates/controller", "crates/link", "crates/simulator", "crates/dashboard"]
 # dashboard 只編成 WASM（用 Trunk），平常的 cargo build／test 不帶它
-default-members = ["crates/shared", "crates/controller", "crates/link"]
+default-members = ["crates/shared", "crates/controller", "crates/link", "crates/simulator"]
 
 [workspace.package]
 version = "0.1.0"
@@ -12,6 +12,7 @@ publish = false
 
 [workspace.dependencies]
 signalforge-shared = { path = "crates/shared" }
+signalforge-link = { path = "crates/link" }
 
 # 共用
 serde = { version = "1.0.230", features = ["derive"] }
