@@ -1,0 +1,14 @@
+# 獨立的小程式（不屬於根 workspace）：把實驗室模型的地圖、車流、時相與 run_batch 結果輸出成 JSON，
+# 給 SUMO 對照腳本讀取。只依賴 signalforge-shared 的公開介面，不改 crates/ 底下任何檔案。
+[package]
+name = "sf-sumo-export"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+signalforge-shared = { path = "../../../crates/shared" }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
