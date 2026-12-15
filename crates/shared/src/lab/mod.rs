@@ -36,3 +36,6 @@ mod tests;
 
 #[cfg(test)]
 mod geom_tests;
+
+#[cfg(test)]
+mod scan;

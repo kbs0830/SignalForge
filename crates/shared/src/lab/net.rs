@@ -221,12 +221,14 @@ fn poly_intersect(a: &Seg, b: &Seg) -> Option<(f64, f64)> {
     None
 }
 
-fn tc_minor(turn: Turn) -> f64 {
-    match turn {
-        Turn::Left => TC_MINOR_LEFT,
-        Turn::Through => TC_MINOR_THROUGH,
-        Turn::Right => TC_MINOR_RIGHT,
-    }
+/// 支道臨界間距（秒）。「停」管制（`stop`）依表 14.5 附註調整，讓路標誌不調。
+fn tc_minor(turn: Turn, stop: bool) -> f64 {
+    let (base, adj) = match turn {
+        Turn::Left => (TC_MINOR_LEFT, STOP_ADJ_LEFT),
+        Turn::Through => (TC_MINOR_THROUGH, STOP_ADJ_THROUGH),
+        Turn::Right => (TC_MINOR_RIGHT, 1.0),
+    };
+    if stop { base * adj } else { base }
 }
 
 fn prio(t: Turn) -> u8 {
@@ -293,6 +295,7 @@ impl Net {
         for ni in 0..map.nodes.len() {
             if matches!(map.nodes[ni].control, Control::Roundabout { .. }) {
                 net.build_ring(map, ni);
+                net.join_ring_ends(map, ni);
             } else {
                 net.build_moves(map, ni);
                 net.build_special(map, ni);
@@ -519,7 +522,13 @@ impl Net {
                     continue;
                 }
                 let (ma, mb) = (&self.moves[a], &self.moves[b]);
-                if ma.in_arm == mb.in_arm {
+                // 同來向的兩條車道不互相讓行；但並進同一條出口車道（減車道）要有匯入規則
+                let lane_merge = ma.in_arm == mb.in_arm
+                    && ma.in_lane != mb.in_lane
+                    && ma.out_arm != NONE
+                    && ma.out_arm == mb.out_arm
+                    && ma.out_lane == mb.out_lane;
+                if ma.in_arm == mb.in_arm && !lane_merge {
                     continue;
                 }
                 // 自行車動線的衝突點另外明確指定（build_bike_conflicts）
@@ -826,6 +835,41 @@ impl Net {
         });
     }
 
+    /// 圓環：進口段的終點接到環道的進入點、出口段的起點接到環道的駛離點，位置不跳。
+    /// 進口車道 l 取環道車道 l（單車道與渦輪式與路線一致；一般雙車道的內側進入仍可能差半個車道寬）。
+    fn join_ring_ends(&mut self, map: &LabMap, ni: usize) {
+        let Some(ring) = self.nodes[ni].ring.clone() else {
+            return;
+        };
+        let n = ring.order.len();
+        for (ai, arm) in map.nodes[ni].arms.iter().enumerate() {
+            let k = ring.pos_in_order[ai];
+            for l in 0..arm.in_lanes.len() {
+                let rl = l.min(ring.lanes - 1);
+                let sg = self.nodes[ni].in_seg[ai][l];
+                if sg == NONE || matches!(self.segs[sg].kind, SegKind::Approach { .. }) {
+                    let (x, y, _) = self.segs[ring.segs[k][rl]].at(ring.entry_pos[ai][rl]);
+                    let old = self.segs[sg].clone();
+                    let mut pts = old.pts.clone();
+                    pts.push([x, y]);
+                    self.segs[sg] = Seg::new(old.kind, pts, old.limit, old.vref);
+                }
+            }
+            for j in 0..usize::from(arm.out_lanes) {
+                let rl = j.min(ring.lanes - 1);
+                let sg = self.nodes[ni].out_seg[ai][j];
+                let prev = ring.segs[(k + n - 1) % n][rl];
+                let p = self.segs[prev].pts[self.segs[prev].pts.len() - 1];
+                if self.segs[sg].kind == SegKind::Exit {
+                    let old = self.segs[sg].clone();
+                    let mut pts = vec![p];
+                    pts.extend(old.pts.iter().copied());
+                    self.segs[sg] = Seg::new(old.kind, pts, old.limit, old.vref);
+                }
+            }
+        }
+    }
+
     /// 動線索引表：(node, in_arm, in_lane, out_arm) → move。
     #[allow(dead_code)]
     pub fn move_table(&self) -> HashMap<(usize, usize, usize, usize), usize> {
@@ -850,7 +894,7 @@ fn rel_for(ctl: &Control, a: &Move, b: &Move, merge: bool) -> Rel {
     match ctl {
         Control::Uncontrolled | Control::Roundabout { .. } => Rel::Free,
         Control::AllWayStop => Rel::Fcfs,
-        Control::Signal(_) => class_rel(a, b, TC_LEFT_MAJOR),
+        Control::Signal(_) => class_rel(a, b, TC_LEFT_SIGNAL),
         Control::TwoWayStop | Control::TwoWayYield => {
             // minor 旗標在 NodeNet 上；這裡用 Move 的來向無法判斷，由呼叫端另外處理
             class_rel(a, b, TC_LEFT_MAJOR)
@@ -878,13 +922,13 @@ impl Net {
                         && self.moves[a].confs[ci].s_other >= self.moves[other].len - 1e-6;
                     let reduce = if yield_only { YIELD_TC_REDUCE } else { 0.0 };
                     let rel = match (minor[ina], minor[inb]) {
-                        (true, false) => Rel::Gap(tc_minor(turna) - reduce),
+                        (true, false) => Rel::Gap(tc_minor(turna, !yield_only) - reduce),
                         (false, true) => Rel::Free,
                         _ => {
                             let b = &self.moves[other];
                             let a_ = &self.moves[a];
                             let tc = if minor[ina] {
-                                tc_minor(turna) - reduce
+                                tc_minor(turna, !yield_only) - reduce
                             } else {
                                 TC_LEFT_MAJOR
                             };
