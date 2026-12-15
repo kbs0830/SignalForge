@@ -13,7 +13,8 @@ use signalforge_link::coap::{
     CoapOutcome, CoapRequest, CoapServer, PATH_EVENT, PATH_HEALTH, PATH_QUEUE,
 };
 use signalforge_link::dtls::{ProtocolVersion, ServerEvent, fingerprint_hex};
-use signalforge_shared::wire::{EventReport, HealthReport, QueueReport, cbor};
+use signalforge_shared::geo::Junction;
+use signalforge_shared::wire::{WireError, cbor, decode_event, decode_health, decode_report};
 use tokio::sync::broadcast;
 use tokio::task::JoinHandle;
 
@@ -104,21 +105,34 @@ async fn handle(engine: &EngineHandle, req: CoapRequest) -> CoapOutcome {
     }
 }
 
-fn bad_cbor(req: &CoapRequest, error: &cbor::CborError) -> CoapOutcome {
-    tracing::warn!(
-        peer = %req.peer,
-        path = %req.path,
-        bytes = req.payload.len(),
-        %error,
-        "CBOR 解不開，回 4.00"
-    );
+/// 解碼失敗：一律回 4.00（不讓 Pi 以為成功）。協定版本不符時另外計數並通知引擎，
+/// 之後的下行設定就不會送給這個舊版感知層。
+async fn bad_payload(engine: &EngineHandle, req: &CoapRequest, error: &WireError) -> CoapOutcome {
+    if matches!(error, WireError::UnsupportedVersion { .. }) {
+        tracing::warn!(
+            peer = %req.peer,
+            path = %req.path,
+            bytes = req.payload.len(),
+            %error,
+            "協定版本不符，封包已丟棄，回 4.00"
+        );
+        engine.version_rejected().await;
+    } else {
+        tracing::warn!(
+            peer = %req.peer,
+            path = %req.path,
+            bytes = req.payload.len(),
+            %error,
+            "CBOR 解不開，回 4.00"
+        );
+    }
     CoapOutcome::BadRequest
 }
 
 async fn on_queue(engine: &EngineHandle, req: &CoapRequest) -> CoapOutcome {
-    let report: QueueReport = match cbor::from_slice(&req.payload) {
+    let report = match decode_report(&req.payload) {
         Ok(r) => r,
-        Err(e) => return bad_cbor(req, &e),
+        Err(e) => return bad_payload(engine, req, &e).await,
     };
     let report_cbor_bytes = req.payload.len();
     // 只為了比較：同一筆資料用 JSON 編會多大（不會上線，也不是第二條資料路徑）
@@ -126,8 +140,8 @@ async fn on_queue(engine: &EngineHandle, req: &CoapRequest) -> CoapOutcome {
     tracing::debug!(
         peer = %req.peer,
         seq = report.seq,
-        queue_ns = report.queues.ns,
-        queue_ew = report.queues.ew,
+        queue_w = report.queue_len(Junction::W),
+        queue_e = report.queue_len(Junction::E),
         cbor_bytes = report_cbor_bytes,
         "收到排隊上報"
     );
@@ -147,9 +161,9 @@ async fn on_queue(engine: &EngineHandle, req: &CoapRequest) -> CoapOutcome {
 }
 
 async fn on_event(engine: &EngineHandle, req: &CoapRequest) -> CoapOutcome {
-    let event: EventReport = match cbor::from_slice(&req.payload) {
+    let event = match decode_event(&req.payload) {
         Ok(e) => e,
-        Err(e) => return bad_cbor(req, &e),
+        Err(e) => return bad_payload(engine, req, &e).await,
     };
     tracing::info!(
         peer = %req.peer,
@@ -162,9 +176,9 @@ async fn on_event(engine: &EngineHandle, req: &CoapRequest) -> CoapOutcome {
 }
 
 async fn on_health(engine: &EngineHandle, req: &CoapRequest) -> CoapOutcome {
-    let health: HealthReport = match cbor::from_slice(&req.payload) {
+    let health = match decode_health(&req.payload) {
         Ok(h) => h,
-        Err(e) => return bad_cbor(req, &e),
+        Err(e) => return bad_payload(engine, req, &e).await,
     };
     tracing::info!(
         peer = %req.peer,
@@ -195,7 +209,7 @@ mod tests {
     use signalforge_shared::api::Health;
     use signalforge_shared::node::SensorNode;
     use signalforge_shared::sim::SimConfig;
-    use signalforge_shared::wire::{ReportAck, SensorEvent};
+    use signalforge_shared::wire::{EventReport, PROTO_VER, ReportAck, SensorEvent, decode_ack};
     use signalforge_shared::{Direction, Scenario};
 
     use super::*;
@@ -294,8 +308,7 @@ mod tests {
             self.last_rtt_us = reply
                 .rtt
                 .map(|d| u32::try_from(d.as_micros()).unwrap_or(u32::MAX));
-            let ack: ReportAck =
-                cbor::from_slice(&reply.payload).expect("回應應是 CBOR 的 ReportAck");
+            let ack = decode_ack(&reply.payload).expect("回應應是 CBOR 的 ReportAck");
             self.node.apply_ack(&ack);
             ack
         }
@@ -384,7 +397,9 @@ mod tests {
             state.state.sensor.scenario_applied,
             Some(Scenario::PeakAsymmetric)
         );
-        assert!(state.state.arrived.ns + state.state.arrived.ew > 0);
+        let arrived: u64 = state.state.intersections.iter().map(|i| i.arrived).sum();
+        assert!(arrived > 0);
+        assert_eq!(state.state.intersections[0].arms.len(), 4);
         assert!(!state.history.is_empty());
     }
 
@@ -398,6 +413,7 @@ mod tests {
         let report = EventReport {
             boot_id: 7,
             sent_ms: now_ms(),
+            proto_ver: PROTO_VER,
             event: SensorEvent::PedestrianButton,
         };
         let reply = sensor
@@ -417,19 +433,17 @@ mod tests {
             .expect("引擎應記下行人按鈕事件")
             .unwrap();
         assert!(event.text.contains("行人按鈕"), "{}", event.text);
+        // 改善後：行人按鈕不插行人時相，而是西側路口的兩條右轉動線立刻停止
         assert!(
-            rig.engine
-                .snapshot()
-                .await
-                .unwrap()
-                .state
-                .pedestrian_pending
+            rig.engine.snapshot().await.unwrap().state.intersections[0].ped_hold_s > 0,
+            "行人按鈕應讓西側路口進入右轉停止"
         );
 
         // 救護車事件也能解（方向編號走 CBOR 的 index_only）
         let amb = EventReport {
             boot_id: 7,
             sent_ms: now_ms(),
+            proto_ver: PROTO_VER,
             event: SensorEvent::AmbulanceApproaching {
                 direction: Direction::EastWest,
             },
@@ -559,7 +573,85 @@ mod tests {
         assert_eq!(ack.ack_seq, 2);
         let after = rig.engine.snapshot().await.unwrap().state;
         assert!(after.sensor.online);
-        assert!(after.arrived.ns >= before.arrived.ns);
+        assert!(after.intersections[0].arrived >= before.intersections[0].arrived);
+    }
+
+    /// 把一筆上報的協定版本改成別的值再編碼（模擬舊版或更新版的感知層）。
+    fn report_with_version(sensor: &mut FakeSensor, ver: u8) -> Vec<u8> {
+        let mut report = sensor.node.tick(now_ms()).report;
+        report.proto_ver = ver;
+        cbor::to_vec(&report)
+    }
+
+    #[tokio::test]
+    async fn 協定版本不符的封包被丟棄_回_4_00_並累計次數() {
+        let rig = start_controller().await;
+        let mut sensor = FakeSensor::connect(&rig, 31).await;
+        sensor.step().await;
+        let received = rig.engine.watch_health().borrow().sensor.reports_received;
+
+        // 新格式但版本號不對：丟棄，回 4.00，計數加一
+        for ver in [1u8, 3] {
+            let bytes = report_with_version(&mut sensor, ver);
+            let err = sensor
+                .client
+                .post(
+                    PATH_QUEUE,
+                    &bytes,
+                    Retransmit::single(Duration::from_secs(2)),
+                )
+                .await
+                .unwrap_err();
+            assert!(
+                matches!(err, CoapError::Status { code, .. } if code == Code::BAD_REQUEST),
+                "版本 {ver} 應回 4.00：{err:?}"
+            );
+        }
+        // 舊格式（單一路口、沒有 proto_ver）的 CBOR：同樣丟棄並計數
+        let old_format: &[u8] = &[0xa2, 0x00, 0x01, 0x01, 0x02];
+        let err = sensor
+            .client
+            .post(
+                PATH_QUEUE,
+                old_format,
+                Retransmit::single(Duration::from_secs(2)),
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(err, CoapError::Status { code, .. } if code == Code::BAD_REQUEST));
+
+        let h = wait_health(
+            &rig.engine,
+            Duration::from_secs(3),
+            "版本拒收計數",
+            |h| h.sensor.reports_version_rejected == 3,
+        )
+        .await;
+        assert_eq!(h.sensor.reports_received, received, "被丟棄的不算收到");
+
+        // 最近一次被丟棄的封包比最近一筆合法上報新：下行車流設定回 409（感知層是舊版）
+        let traffic = signalforge_shared::traffic::TrafficSettings::default();
+        let r = rig
+            .engine
+            .control(crate::engine::Control::SetTraffic(traffic))
+            .await
+            .unwrap();
+        assert_eq!(r, Err(crate::engine::ControlError::SensorOutdated));
+        // 之後又有合法上報，就恢復正常
+        sensor.step().await;
+        wait_health(
+            &rig.engine,
+            Duration::from_secs(3),
+            "合法上報照常處理",
+            |h| h.sensor.reports_received > received,
+        )
+        .await;
+        let r = rig
+            .engine
+            .control(crate::engine::Control::SetTraffic(traffic))
+            .await
+            .unwrap();
+        assert!(r.is_ok(), "{r:?}");
     }
 
     #[tokio::test]

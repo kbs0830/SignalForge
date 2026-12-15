@@ -9,8 +9,10 @@ use std::time::Duration;
 
 use signalforge_link::coap::{CoapOutcome, CoapRequest, CoapServer, PATH_EVENT, PATH_QUEUE};
 use signalforge_link::dtls::{DtlsConfig, Identity, ServerEvent, Timing};
-use signalforge_shared::wire::{EventReport, QueueReport, ReportAck, cbor};
-use signalforge_shared::{Scenario, SignalState};
+use signalforge_shared::wire::{
+    PROTO_VER, QueueReport, ReportAck, cbor, decode_event, decode_report,
+};
+use signalforge_shared::{Junction, JunctionSignal, Layout, Scenario, SignalState};
 use signalforge_simulator::{SimulatorConfig, run};
 use tokio::sync::{broadcast, oneshot};
 use tokio::task::JoinHandle;
@@ -34,7 +36,7 @@ fn config_pair() -> (DtlsConfig, DtlsConfig) {
     )
 }
 
-/// 假 controller：記下收到的排隊上報與事件，回應固定的南北綠燈。
+/// 假 controller：記下收到的排隊上報與事件，兩個路口都回應時相 0（中正一路東西向）綠燈。
 struct FakeController {
     reports: Arc<Mutex<Vec<QueueReport>>>,
     events: Arc<AtomicU32>,
@@ -92,21 +94,29 @@ async fn start_controller(addr: SocketAddr, cfg: DtlsConfig) -> (FakeController,
                 async move {
                     match req.path.as_str() {
                         PATH_QUEUE => {
-                            let Ok(report) = cbor::from_slice::<QueueReport>(&req.payload) else {
+                            let Ok(report) = decode_report(&req.payload) else {
                                 return CoapOutcome::BadRequest;
                             };
                             let ack = ReportAck {
                                 controller_boot_id: 1,
                                 ack_seq: report.seq,
                                 server_ms: 0,
-                                signal: SignalState::NorthSouthGreen { remaining: 20 },
+                                signals: Junction::ALL.map(|j| {
+                                    JunctionSignal::new(
+                                        j,
+                                        Layout::After,
+                                        SignalState::green(0, 20),
+                                        0,
+                                    )
+                                }),
                                 commands: vec![],
+                                proto_ver: PROTO_VER,
                             };
                             reports.lock().unwrap().push(report);
                             CoapOutcome::Ok(cbor::to_vec(&ack))
                         }
                         PATH_EVENT => {
-                            if cbor::from_slice::<EventReport>(&req.payload).is_ok() {
+                            if decode_event(&req.payload).is_ok() {
                                 events.fetch_add(1, Ordering::Relaxed);
                             }
                             CoapOutcome::Ok(Vec::new())

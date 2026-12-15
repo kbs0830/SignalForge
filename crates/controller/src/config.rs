@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use anyhow::{Context, Result};
 use serde::Deserialize;
 use signalforge_shared::sim::SimConfig;
-use signalforge_shared::{Mode, Scenario};
+use signalforge_shared::{Layout, Mode, Scenario};
 
 use crate::machine::TimingConfig;
 
@@ -62,8 +62,10 @@ impl Default for CoapConfig {
     }
 }
 
-/// controller 這一側還用得到的展示設定。車流模擬本身（種子、放行間隔等）在感知層模擬器那邊；
-/// 這裡的車道與轉向設定給**對照實驗的批次模擬**用，即時模式以感知層回報的為準（不一致時記警告）。
+/// controller 這一側的車流與幾何設定：啟動時的情境、模式、車道配置，以及模擬參數。
+///
+/// 即時模式的車流由感知層（Pi）模擬，這裡的參數給**對照實驗的批次模擬**與 `GET /api/geometry`
+/// 用；即時模式以感知層回報的為準，兩邊不一致時 controller 記警告。
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct SimSection {
@@ -71,13 +73,31 @@ pub struct SimSection {
     pub scenario: Scenario,
     /// 啟動時的配時模式。
     pub mode: Mode,
-    /// 每個來向有幾條車道（1–3）。每軸車道數 = 2 × 這個值。
-    pub lanes_per_approach: u8,
-    /// 左轉、右轉車占比（0–1，相加須小於 1），其餘直行。
-    pub turn_left: f64,
-    pub turn_right: f64,
-    /// 許可式左轉：對向還有直行或右轉車在排隊時，左轉車的放行間隔（秒）。
-    pub left_turn_headway_s: u32,
+    /// 啟動時的車道配置：現況（before）或改善後（after）。
+    pub layout: Layout,
+    /// 下匝道車輛右轉進中正一路的比例（0–100），其餘往平面道路。
+    pub offramp_right_pct: u8,
+    /// 平面側車道車輛直行上國道的比例（0–100）。
+    pub frontage_onramp_pct: u8,
+    /// 平面側車道不上國道的車裡，右轉的占比（0–1），其餘往平面道路。
+    pub frontage_rest_right_share: f64,
+    /// 中正一路進入與連接段過來的車，轉向平面道路的比例（0–1），其餘直行。
+    pub eb_turn_share: f64,
+    /// 綠燈時每條車道每幾秒放行一輛。
+    pub discharge_headway_s: u32,
+    /// 右轉匯入動線的放行間隔：現況（匯入段短）與改善後（匯入段加長）。
+    pub right_merge_headway_before_s: u32,
+    pub right_merge_headway_after_s: u32,
+    /// 現況：交織動線在對手來向也放行且有車時的放行間隔。
+    pub weave_headway_s: u32,
+    /// 改善後的行人觸動：右轉動線停止秒數（也給號誌狀態機用）。
+    pub ped_hold_s: u8,
+    /// 連接段行駛時間（秒）與每車道儲車量（台）。
+    pub link_travel_s: u32,
+    pub link_storage_per_lane: u32,
+    /// 突發壅塞的持續秒數與壅塞期間 W 下匝道每條車道的到達率（輛/秒）。
+    pub surge_duration_s: u32,
+    pub surge_lambda: f64,
 }
 
 impl Default for SimSection {
@@ -86,22 +106,42 @@ impl Default for SimSection {
         Self {
             scenario: Scenario::PeakAsymmetric,
             mode: Mode::Smart,
-            lanes_per_approach: sim.lanes_per_approach,
-            turn_left: sim.turn_left,
-            turn_right: sim.turn_right,
-            left_turn_headway_s: sim.left_turn_headway_s,
+            layout: sim.layout,
+            offramp_right_pct: sim.offramp_right_pct,
+            frontage_onramp_pct: sim.frontage_onramp_pct,
+            frontage_rest_right_share: sim.frontage_rest_right_share,
+            eb_turn_share: sim.eb_turn_share,
+            discharge_headway_s: sim.discharge_headway_s,
+            right_merge_headway_before_s: sim.right_merge_headway_before_s,
+            right_merge_headway_after_s: sim.right_merge_headway_after_s,
+            weave_headway_s: sim.weave_headway_s,
+            ped_hold_s: sim.ped_hold_s,
+            link_travel_s: sim.link_travel_s,
+            link_storage_per_lane: sim.link_storage_per_lane,
+            surge_duration_s: sim.surge_duration_s,
+            surge_lambda: sim.surge_lambda,
         }
     }
 }
 
 impl SimSection {
-    /// 批次實驗用的車流設定：車道與轉向用這裡的值，其餘用預設。
+    /// 批次實驗與幾何用的模擬設定：這裡列的欄位用這裡的值，其餘（流量、隨機事件）用預設。
     pub fn sim_config(&self) -> SimConfig {
         SimConfig {
-            lanes_per_approach: self.lanes_per_approach,
-            turn_left: self.turn_left,
-            turn_right: self.turn_right,
-            left_turn_headway_s: self.left_turn_headway_s,
+            layout: self.layout,
+            offramp_right_pct: self.offramp_right_pct,
+            frontage_onramp_pct: self.frontage_onramp_pct,
+            frontage_rest_right_share: self.frontage_rest_right_share,
+            eb_turn_share: self.eb_turn_share,
+            discharge_headway_s: self.discharge_headway_s,
+            right_merge_headway_before_s: self.right_merge_headway_before_s,
+            right_merge_headway_after_s: self.right_merge_headway_after_s,
+            weave_headway_s: self.weave_headway_s,
+            ped_hold_s: self.ped_hold_s,
+            link_travel_s: self.link_travel_s,
+            link_storage_per_lane: self.link_storage_per_lane,
+            surge_duration_s: self.surge_duration_s,
+            surge_lambda: self.surge_lambda,
             ..SimConfig::default()
         }
     }
@@ -152,6 +192,14 @@ impl Default for LimitsConfig {
 }
 
 impl Config {
+    /// 號誌狀態機用的配時參數：`ped_hold_s` 以 `[sim]` 的為準（與感知層同一個值）。
+    pub fn machine_timing(&self) -> TimingConfig {
+        TimingConfig {
+            ped_hold_s: self.sim.ped_hold_s,
+            ..self.timing.clone()
+        }
+    }
+
     pub fn load() -> Result<Self> {
         let path = std::env::var_os("SF_CONFIG")
             .map(PathBuf::from)
@@ -186,6 +234,9 @@ impl Config {
             .sim_config()
             .validate()
             .map_err(|e| anyhow::anyhow!("[sim] 設定不合法：{e}"))?;
+        cfg.timing
+            .validate()
+            .map_err(|e| anyhow::anyhow!("[timing] 設定不合法：{e}"))?;
         Ok(cfg)
     }
 }
@@ -241,31 +292,56 @@ mod tests {
         assert_eq!(c.timing.fixed_green_s, 30);
         assert_eq!(c.limits.cooldown_s, 20);
         assert_eq!(c.storage.data_dir, PathBuf::from("data"));
-        assert_eq!(c.sim.lanes_per_approach, 2);
-        assert_eq!((c.sim.turn_left, c.sim.turn_right), (0.20, 0.15));
-        assert_eq!(c.sim.left_turn_headway_s, 4);
+        assert_eq!(c.sim.layout, Layout::After);
+        assert_eq!(
+            (c.sim.offramp_right_pct, c.sim.frontage_onramp_pct),
+            (60, 75)
+        );
+        assert_eq!((c.sim.link_travel_s, c.sim.link_storage_per_lane), (8, 9));
+        assert_eq!(c.timing.fixed_offset_s, 10);
+        assert_eq!(c.timing.link_priority_ratio, 0.6);
+        assert_eq!(c.timing.smart_max_green_s, 60);
     }
 
     #[test]
-    fn 車道與轉向設定要通過驗證() {
+    fn 幾何與去向設定要通過驗證() {
         let ok = Config::from_toml(
-            "[sim]\nlanes_per_approach = 3\nturn_left = 0.1\nturn_right = 0.3",
+            "[sim]\nlayout = \"before\"\nofframp_right_pct = 40\nlink_travel_s = 12\nlink_storage_per_lane = 6",
             env(&[]),
         )
         .unwrap();
-        assert_eq!(ok.sim.sim_config().lanes_per_approach, 3);
+        assert_eq!(ok.sim.sim_config().layout, Layout::Before);
+        assert_eq!(ok.sim.sim_config().link_travel_s, 12);
         for bad in [
-            "[sim]\nlanes_per_approach = 4",
-            "[sim]\nlanes_per_approach = 0",
-            "[sim]\nturn_left = 0.7\nturn_right = 0.3",
-            "[sim]\nturn_left = -0.1",
-            "[sim]\nturn_right = 1.5",
+            "[sim]\nofframp_right_pct = 101",
+            "[sim]\nfrontage_rest_right_share = 1.5",
+            "[sim]\neb_turn_share = -0.1",
+            "[sim]\nlink_travel_s = 0",
+            "[sim]\nlink_storage_per_lane = 0",
+            "[sim]\nweave_headway_s = 0",
         ] {
             let err = Config::from_toml(bad, env(&[])).unwrap_err().to_string();
             assert!(err.contains("[sim]"), "{bad} → {err}");
         }
+        for bad in [
+            "[timing]\nsmart_max_green_s = 5",
+            "[timing]\nlink_priority_ratio = 2.0",
+            "[timing]\nfixed_green_s = 0",
+        ] {
+            let err = Config::from_toml(bad, env(&[])).unwrap_err().to_string();
+            assert!(err.contains("[timing]"), "{bad} → {err}");
+        }
         // 環境變數覆寫同樣要驗證
-        assert!(Config::from_toml("", env(&[("SF__SIM__LANES_PER_APPROACH", "9")])).is_err());
+        assert!(Config::from_toml("", env(&[("SF__SIM__LINK_TRAVEL_S", "0")])).is_err());
+        assert!(Config::from_toml("", env(&[("SF__SIM__LAYOUT", "\"middle\"")])).is_err());
+        assert!(Config::from_toml("", env(&[("SF__SIM__LAYOUT", "before")])).is_ok());
+    }
+
+    #[test]
+    fn 狀態機的行人停止秒數以_sim_為準() {
+        let c = Config::from_toml("[sim]\nped_hold_s = 20", env(&[])).unwrap();
+        assert_eq!(c.machine_timing().ped_hold_s, 20);
+        assert_eq!(Config::default().machine_timing(), Config::default().timing);
     }
 
     #[test]

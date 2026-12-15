@@ -403,5 +403,5 @@
 
 - 儀表板**暫時簡化成文字狀態頁**（顯示連線、tick、模式、情境、layout、感知層與傳輸、兩路口時相與剩餘秒數、每來向排隊、連接段占用、交織衝突、救護車、推播延遲），標明「儀表板重寫中」；刪除了舊的 scene、draw、lanegeo、ui、experiment、exp_fmt、chart、gfx；保留 net、perf、anim、link_fmt。控制按鈕與實驗區塊暫時沒有（後端端點都在）。**公開網址上的畫面因此是簡化版，重寫前不要拿去展示。**
 - 驗證：fmt、clippy（四個 crate＋dashboard wasm32，`-D warnings`）無警告；測試 shared 87、controller 152、link 46＋6＋17＋11、simulator 5＋3、dashboard 8。
-- **已知失敗**：`link` 的 `dtls_interop` 有 1 個測試「偽造來源的 ClientHello 洪水…」逾時失敗（等不到未通過 cookie 的池子被填滿，統計 `pending_unverified: 0`）。`crates/link` 沒有改動、也不依賴 shared，連跑三次都失敗；**不是這次改版造成，但我沒有查出原因**（可能是環境，例如桌機的 UDP 迴路行為），需要另外查。
+- **DTLS 洪水測試**：工人回報 `dtls_interop` 的「偽造來源的 ClientHello 洪水」逾時失敗，當時有多個工人同時編譯。2026-12-15 主 session 在負載較低時重跑：改版前（`0f751e3`）與目前版本都是 12/12 通過，判定為高負載下的時序敏感，不是程式錯誤。CI 若遇到再處理。
 - 實跑（debug、埠 18787／15684、scratchpad 資料夾）：DTLS 1.3 連上；traffic 切 layout（before↔after）、timing、兩種救護車、行人都成功；停掉 simulator 再開後自動重連（握手次數 1→2）。

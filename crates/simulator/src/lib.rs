@@ -1,9 +1,9 @@
-//! SignalForge 感知層模擬器：在 Raspberry Pi 上跑路口車流模擬，每秒把排隊狀況經
+//! SignalForge 感知層模擬器：在 Raspberry Pi 上跑中正路交流道（兩個路口＋連接段）車流模擬，每秒把排隊狀況經
 //! CoAP over DTLS 1.3 ＋ CBOR 上報給 controller，並套用 controller 回應裡的燈號與下行指令。
 //!
 //! 連線永遠由這一側發起。主迴圈 [`run`] 的行為：
 //!
-//! 1. 每秒一次：`SensorNode::tick` → 填入上一筆的往返時間 → 送 `sensors/queue`
+//! 1. 每秒一次：`SensorNode::tick`（整座交流道：兩個路口＋連接段）→ 填入上一筆的往返時間 → 送 `sensors/queue`
 //!    （只送一次、900 毫秒內沒回就算失敗）→ 成功就套用回應。**同一個 tick 內做完**，回應的燈號要先套用才進下一個 tick。
 //! 2. tick 產生的事件放進佇列，由另一個 task **依序**送 `sensors/event`（RFC 7252 重傳），不擋主迴圈。
 //! 3. 每 10 秒一筆健康回報送 `sensors/health`，同樣由另一個 task 送。
@@ -22,7 +22,9 @@ use signalforge_link::coap::{
 };
 use signalforge_link::dtls::DtlsConfig;
 use signalforge_shared::node::SensorNode;
-use signalforge_shared::wire::{EventReport, QueueReport, ReportAck, cbor};
+use signalforge_shared::wire::{
+    EventReport, PROTO_VER, QueueReport, ReportAck, WireError, cbor, decode_ack,
+};
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 use tokio::time::MissedTickBehavior;
@@ -232,6 +234,7 @@ impl Uplink {
                 boot_id: self.boot_id,
                 sent_ms: now,
                 event,
+                proto_ver: PROTO_VER,
             };
             let _ = self.event_tx.send(cbor::to_vec(&report));
         }
@@ -260,7 +263,7 @@ impl Uplink {
             .await;
 
         let failure = match result {
-            Ok(reply) => match cbor::from_slice::<ReportAck>(&reply.payload) {
+            Ok(reply) => match decode_ack(&reply.payload) {
                 Ok(ack) => {
                     self.last_rtt_us = rtt_us(reply.rtt);
                     self.last_ok = Instant::now();
@@ -274,6 +277,11 @@ impl Uplink {
                         "上報完成"
                     );
                     return;
+                }
+                Err(e @ WireError::UnsupportedVersion { .. }) => {
+                    // 版本不符：丟棄這筆回應（不套用燈號），不會解成錯誤的資料
+                    tracing::warn!(seq, error = %e, "controller 的回應協定版本不符，已丟棄");
+                    None
                 }
                 Err(e) => {
                     tracing::warn!(seq, error = %e, "controller 的回應不是合法的 CBOR");

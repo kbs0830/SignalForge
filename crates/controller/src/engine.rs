@@ -1,7 +1,11 @@
-//! 引擎：唯一擁有號誌狀態機的 Tokio task。
+//! 引擎：唯一擁有兩台號誌狀態機（W、E 兩個路口）的 Tokio task。
 //!
 //! 無鎖設計：HTTP、感知層都只透過 channel 送訊息進來，狀態由 watch／broadcast 推出去。
 //! 每秒 tick 一次；控制指令與感知上報在兩次 tick 之間即時處理。
+//!
+//! 每秒的流程：最新一筆 `QueueReport` ＋ 連接段占用 → [`crate::coord::observe`] 算出兩個路口各自的觀測
+//! → 兩台 [`Machine`] 各 tick 一次 → 下一筆上報的回應（`ReportAck`）帶回兩個路口的燈號。
+//! 感知離線（超過 5 秒沒上報）時兩台都改用固定秒數，不用觀測。
 
 use std::collections::VecDeque;
 use std::net::SocketAddr;
@@ -10,20 +14,23 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use signalforge_shared::api::{
-    AmbulanceView, ControllerHealth, Cooldowns, EventKind, Health, HistoryPoint, LaneView,
-    LiveEvent, LiveState, SensorHealth, SensorView, StateSnapshot, TransportInfo,
+    AmbulanceView, ArmDeparture, ArmState, ControllerHealth, Cooldowns, EventKind, Health,
+    HistoryPoint, IntersectionState, LaneState, LinkDirState, LinkState, LiveEvent, LiveState,
+    SensorHealth, SensorView, StateSnapshot, TransportInfo,
 };
-use signalforge_shared::node::per_mille;
+use signalforge_shared::geo::{self, Arm, Junction, LINK_LANES, Layout, Link, PhaseView};
 use signalforge_shared::traffic::{TimingSetting, TrafficSettings};
 use signalforge_shared::wire::{
-    CommandKind, DownCommand, EventReport, HealthReport, QueueReport, ReportAck, SensorEvent,
+    CommandKind, DownCommand, EventReport, HealthReport, PROTO_VER, QueueReport, ReportAck,
+    SensorEvent,
 };
-use signalforge_shared::{Approach, Direction, Mode, PerDir, Scenario, SignalState, Turn};
+use signalforge_shared::{Direction, JunctionSignal, Mode, Scenario, SignalState};
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio::time::{Instant, MissedTickBehavior};
 
 use crate::config::Config;
-use crate::machine::{AmbulanceDecision, Effect, Machine};
+use crate::coord::{self, CoordParams};
+use crate::machine::{AmbulanceDecision, Effect, Machine, Obs, PedestrianDecision, TimingConfig};
 
 /// 超過這麼久沒收到上報就判定感知離線（規格第 5 節）。
 const SENSOR_OFFLINE_AFTER: Duration = Duration::from_secs(5);
@@ -46,7 +53,7 @@ pub enum Control {
     Ambulance(Direction),
     Pedestrian,
     Reset,
-    /// 一整組車流設定（下行到感知層）。
+    /// 一整組車流設定（下行到感知層；其中的車道配置也會讓 controller 重建兩台號誌狀態機）。
     SetTraffic(TrafficSettings),
     /// 配時設定（只在 controller 的號誌狀態機生效，從下一個時相開始）。
     SetTiming(TimingSetting),
@@ -62,7 +69,7 @@ pub enum ControlError {
     AmbulanceBusy,
     /// 參數不合法；訊息直接給人看。
     Invalid(String),
-    /// 感知層是舊版，不認得新的下行指令（會連整筆回應都解不開），所以不送。
+    /// 感知層是舊版（協定版本不符），不認得新的下行指令，所以不送。
     SensorOutdated,
 }
 
@@ -74,6 +81,7 @@ enum Msg {
     SensorHealth(HealthReport),
     Handshake(Handshake),
     WireSample(WireSample),
+    VersionRejected,
 }
 
 /// 一次 DTLS 握手完成（雙向驗證都通過）的結果，由 CoAP 層訂閱連線事件後送進來。
@@ -95,45 +103,70 @@ pub struct WireSample {
     pub ack_cbor_bytes: u32,
 }
 
-/// controller 自己設定的車道與轉向（批次實驗用）；即時模式以感知層回報的為準，不一致時記警告。
+/// controller 自己設定的車道配置與模擬參數（批次實驗與幾何用）；即時模式以感知層回報的為準，不一致時記警告。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct ExpectedSim {
-    lanes: u8,
-    turn_left_pm: u16,
-    turn_right_pm: u16,
-    left_turn_headway_s: u8,
+    layout: Layout,
+    link_travel_s: u32,
+    link_storage_per_lane: u32,
+    discharge_headway_s: u32,
+    right_merge_headway_before_s: u32,
+    right_merge_headway_after_s: u32,
+    weave_headway_s: u32,
+    ped_hold_s: u8,
 }
 
 impl ExpectedSim {
     fn from_config(cfg: &Config) -> Self {
         Self {
-            lanes: cfg.sim.lanes_per_approach,
-            turn_left_pm: per_mille(cfg.sim.turn_left),
-            turn_right_pm: per_mille(cfg.sim.turn_right),
-            left_turn_headway_s: u8::try_from(cfg.sim.left_turn_headway_s).unwrap_or(u8::MAX),
+            layout: cfg.sim.layout,
+            link_travel_s: cfg.sim.link_travel_s,
+            link_storage_per_lane: cfg.sim.link_storage_per_lane,
+            discharge_headway_s: cfg.sim.discharge_headway_s,
+            right_merge_headway_before_s: cfg.sim.right_merge_headway_before_s,
+            right_merge_headway_after_s: cfg.sim.right_merge_headway_after_s,
+            weave_headway_s: cfg.sim.weave_headway_s,
+            ped_hold_s: cfg.sim.ped_hold_s,
         }
     }
 
-    /// 感知層回報的設定與自己的不同時，回傳要記的警告；沒回報（舊格式）或一致回 `None`。
+    fn of_health(h: &HealthReport) -> Self {
+        Self {
+            layout: h.layout,
+            link_travel_s: u32::from(h.link_travel_s),
+            link_storage_per_lane: u32::from(h.link_storage_per_lane),
+            discharge_headway_s: u32::from(h.discharge_headway_s),
+            right_merge_headway_before_s: u32::from(h.right_merge_headway_before_s),
+            right_merge_headway_after_s: u32::from(h.right_merge_headway_after_s),
+            weave_headway_s: u32::from(h.weave_headway_s),
+            ped_hold_s: h.ped_hold_s,
+        }
+    }
+
+    /// 一行描述，警告訊息用。
+    fn describe(&self) -> String {
+        format!(
+            "{}、連接段行駛 {} 秒／每車道 {} 台、放行間隔 {}／{}／{} 秒、交織 {} 秒、行人停止 {} 秒",
+            self.layout.label(),
+            self.link_travel_s,
+            self.link_storage_per_lane,
+            self.discharge_headway_s,
+            self.right_merge_headway_before_s,
+            self.right_merge_headway_after_s,
+            self.weave_headway_s,
+            self.ped_hold_s,
+        )
+    }
+
+    /// 感知層回報的設定與自己的不同時，回傳要記的警告；一致回 `None`。
     fn mismatch(&self, h: &HealthReport) -> Option<String> {
-        let lanes = h.lanes_per_approach?;
-        let actual = (
-            lanes,
-            h.turn_left_pm.unwrap_or(self.turn_left_pm),
-            h.turn_right_pm.unwrap_or(self.turn_right_pm),
-            h.left_turn_headway_s.unwrap_or(self.left_turn_headway_s),
-        );
-        let mine = (
-            self.lanes,
-            self.turn_left_pm,
-            self.turn_right_pm,
-            self.left_turn_headway_s,
-        );
-        (actual != mine).then(|| {
+        let actual = Self::of_health(h);
+        (actual != *self).then(|| {
             format!(
-                "感知層的車道與轉向設定（車道 {}、左轉 {}‰、右轉 {}‰、左轉間隔 {} 秒）與 controller 的 [sim] 設定\
-                 （車道 {}、左轉 {}‰、右轉 {}‰、左轉間隔 {} 秒）不同；即時模式以感知層為準，對照實驗仍用 controller 的設定",
-                actual.0, actual.1, actual.2, actual.3, mine.0, mine.1, mine.2, mine.3
+                "感知層的設定（{}）與 controller 的 [sim] 設定（{}）不同；\
+                 即時模式以感知層為準，對照實驗仍用 controller 的設定",
+                actual.describe(),
+                self.describe()
             )
         })
     }
@@ -169,7 +202,7 @@ impl EngineHandle {
         rx.await.ok()
     }
 
-    /// 感知層上報；回傳要帶回給 Pi 的回應（燈號與指令）。
+    /// 感知層上報；回傳要帶回給 Pi 的回應（兩個路口的燈號與指令）。
     pub async fn report(&self, report: QueueReport) -> Option<ReportAck> {
         let (tx, rx) = oneshot::channel();
         self.tx.send(Msg::Report(Box::new(report), tx)).await.ok()?;
@@ -192,6 +225,11 @@ impl EngineHandle {
     /// 記下最近一筆排隊上報與回應的實際位元組數（顯示在健康狀態的 `transport`）。
     pub async fn wire_sample(&self, sample: WireSample) {
         let _ = self.tx.send(Msg::WireSample(sample)).await;
+    }
+
+    /// 收到協定版本不符、已被丟棄的封包：計數，並讓引擎知道感知層是舊版（之後的下行設定回 409）。
+    pub async fn version_rejected(&self) {
+        let _ = self.tx.send(Msg::VersionRejected).await;
     }
 
     pub fn watch_state(&self) -> watch::Receiver<Arc<LiveState>> {
@@ -226,6 +264,8 @@ struct ActiveAmbulance {
     prioritized: bool,
     since: Instant,
     waited_s: u32,
+    /// 各路口停止線前已累計的等燈秒數（東行路線要過兩個路口，通過時間是兩個路口等燈的合計）。
+    waited_at_lights_s: u32,
 }
 
 pub struct Engine {
@@ -241,8 +281,22 @@ pub struct Engine {
     boot_id: u32,
     started: Instant,
     expected_sim: ExpectedSim,
+    expected_default: ExpectedSim,
 
-    machine: Machine,
+    /// 依 [`Junction::index`]：W、E。
+    machines: [Machine; 2],
+    /// controller 號誌目前使用的車道配置（切換時重建兩台狀態機）。
+    layout: Layout,
+    mode: Mode,
+    /// 目前生效的配時參數（含儀表板調過的綠燈秒數與相位差）與設定檔的預設。
+    machine_cfg: TimingConfig,
+    machine_cfg_default: TimingConfig,
+    /// 固定配時的相位差或綠燈秒數改了：W 下一次回到時相 0 綠燈起點時，把 E 對齊。
+    align_e_pending: bool,
+    /// 救護車進連接段後，還要幾秒對 E 發優先請求。
+    e_ambulance_in: Option<u32>,
+    link_travel_cfg: u32,
+    link_storage_cfg: u32,
     tick: u64,
     scenario_desired: Scenario,
 
@@ -253,7 +307,6 @@ pub struct Engine {
     traffic_touched: bool,
     timing: TimingSetting,
     timing_default: TimingSetting,
-    expected_default: ExpectedSim,
     traffic_cooldown: Duration,
     timing_cooldown: Duration,
     outage_cooldown: Duration,
@@ -268,6 +321,9 @@ pub struct Engine {
     last_seq: u32,
     reports_received: u64,
     reports_stale: u64,
+    reports_version_rejected: u64,
+    /// 最近一次因協定版本不符丟棄封包的時間；比最近一筆合法上報還新就代表感知層是舊版。
+    last_version_reject: Option<Instant>,
     sensor_health: Option<HealthReport>,
     transport: Option<TransportState>,
     was_online: bool,
@@ -289,33 +345,61 @@ pub struct Engine {
     next_event_id: u64,
 }
 
+fn new_machines(layout: Layout, cfg: &TimingConfig, mode: Mode) -> [Machine; 2] {
+    Junction::ALL.map(|j| Machine::new(j, layout, cfg.clone(), mode))
+}
+
+fn phase_views(junction: Junction, layout: Layout) -> Vec<PhaseView> {
+    geo::phases(junction, layout)
+        .iter()
+        .map(|p| PhaseView {
+            key: p.key.to_owned(),
+            label: p.label.to_owned(),
+            arms: p.arms.arms(),
+        })
+        .collect()
+}
+
 impl Engine {
     /// `link` 是感知層接進來的方式（例如 `CoAP over DTLS 1.3 ＋ CBOR`），顯示在健康狀態上。
     pub fn new(cfg: &Config, link: impl Into<String>) -> (Self, EngineHandle) {
         let (tx, rx) = mpsc::channel(256);
         let (events_tx, _) = broadcast::channel(64);
         let sse_clients = Arc::new(AtomicU32::new(0));
-        let machine = Machine::new(cfg.timing.clone(), cfg.sim.mode);
+        let machine_cfg = cfg.machine_timing();
+        let layout = cfg.sim.layout;
+        let machines = new_machines(layout, &machine_cfg, cfg.sim.mode);
         let traffic_default = TrafficSettings::from_sim(&cfg.sim.sim_config());
         let timing_default = TimingSetting {
             fixed_green_s: cfg.timing.fixed_green_s,
-            smart_max_green_s: cfg.timing.max_green_s,
+            smart_max_green_s: cfg.timing.smart_max_green_s,
+            fixed_offset_s: cfg.timing.fixed_offset_s,
         };
+        let cooldown = Duration::from_secs(u64::from(cfg.limits.cooldown_s));
 
         let mut engine = Self {
             rx,
             // 先放暫時的 channel，下面用真正的初始狀態重建
-            state_tx: watch::channel(Arc::new(placeholder_state())).0,
+            state_tx: watch::channel(Arc::new(placeholder_state(layout))).0,
             health_tx: watch::channel(Arc::new(placeholder_health())).0,
             events_tx: events_tx.clone(),
             sse_clients: sse_clients.clone(),
-            cooldown: Duration::from_secs(u64::from(cfg.limits.cooldown_s)),
+            cooldown,
             history_len: cfg.limits.history_len.max(1),
             link: link.into(),
             boot_id: (now_ms() / 1000) as u32,
             started: Instant::now(),
             expected_sim: ExpectedSim::from_config(cfg),
-            machine,
+            expected_default: ExpectedSim::from_config(cfg),
+            machines,
+            layout,
+            mode: cfg.sim.mode,
+            machine_cfg: machine_cfg.clone(),
+            machine_cfg_default: machine_cfg,
+            align_e_pending: false,
+            e_ambulance_in: None,
+            link_travel_cfg: cfg.sim.link_travel_s,
+            link_storage_cfg: cfg.sim.link_storage_per_lane,
             tick: 0,
             scenario_desired: cfg.sim.scenario,
             traffic_desired: traffic_default,
@@ -323,9 +407,8 @@ impl Engine {
             traffic_touched: false,
             timing: timing_default,
             timing_default,
-            expected_default: ExpectedSim::from_config(cfg),
-            traffic_cooldown: Duration::from_secs(u64::from(cfg.limits.cooldown_s)),
-            timing_cooldown: Duration::from_secs(u64::from(cfg.limits.cooldown_s)),
+            traffic_cooldown: cooldown,
+            timing_cooldown: cooldown,
             outage_cooldown: Duration::from_secs(u64::from(cfg.limits.outage_cooldown_s)),
             outage_len: Duration::from_secs(u64::from(cfg.limits.outage_s)),
             outage_until: None,
@@ -335,6 +418,8 @@ impl Engine {
             last_seq: 0,
             reports_received: 0,
             reports_stale: 0,
+            reports_version_rejected: 0,
+            last_version_reject: None,
             sensor_health: None,
             transport: None,
             was_online: false,
@@ -378,7 +463,9 @@ impl Engine {
         interval.set_missed_tick_behavior(MissedTickBehavior::Delay);
         interval.tick().await; // 第一個 tick 立即完成，跳過
         loop {
+            // biased：同一個時刻到期的 tick 一律先於訊息處理，順序固定（測試與可重現性都靠這個）
             tokio::select! {
+                biased;
                 _ = interval.tick() => self.on_tick(),
                 msg = self.rx.recv() => match msg {
                     Some(msg) => self.on_msg(msg),
@@ -386,6 +473,53 @@ impl Engine {
                 },
             }
         }
+    }
+
+    /// 重建兩台號誌狀態機（回到初始狀態）；換車道配置、重置時用。
+    fn rebuild_machines(&mut self) {
+        self.machines = new_machines(self.layout, &self.machine_cfg, self.mode);
+        self.align_e_pending = false;
+        self.e_ambulance_in = None;
+    }
+
+    /// 切換車道配置：時相表不同，兩台狀態機重建。
+    fn set_layout(&mut self, layout: Layout) {
+        if layout == self.layout {
+            return;
+        }
+        self.layout = layout;
+        self.rebuild_machines();
+        let text = format!(
+            "車道配置切換為{}：號誌改為 {} 個時相，兩個路口回到初始狀態",
+            layout.label(),
+            geo::phases(Junction::W, layout).len()
+        );
+        self.emit(EventKind::Layout, &text);
+    }
+
+    fn coord_params(&self) -> CoordParams {
+        CoordParams {
+            layout: self.layout,
+            link_capacity: self.link_capacity(),
+            priority_ratio: self.machine_cfg.link_priority_ratio,
+        }
+    }
+
+    /// 連接段容量：感知層回報的每車道儲車量優先，沒有就用設定檔。
+    fn link_capacity(&self) -> u32 {
+        let per_lane = self
+            .sensor_health
+            .as_ref()
+            .map_or(self.link_storage_cfg, |h| {
+                u32::from(h.link_storage_per_lane)
+            });
+        LINK_LANES as u32 * per_lane
+    }
+
+    fn link_travel_s(&self) -> u32 {
+        self.sensor_health
+            .as_ref()
+            .map_or(self.link_travel_cfg, |h| u32::from(h.link_travel_s))
     }
 
     fn on_tick(&mut self) {
@@ -405,16 +539,44 @@ impl Engine {
             self.publish_health();
         }
 
-        // 智慧配時吃「關鍵車道」台數（各軸排最長的那條車道），不是整軸總和
-        let queues = if online {
+        // 救護車進連接段後，在它到達前讓 E 路口的 P0 轉綠
+        if let Some(left) = self.e_ambulance_in {
+            if left <= 1 {
+                self.e_ambulance_in = None;
+                self.request_ambulance_at_e();
+            } else {
+                self.e_ambulance_in = Some(left - 1);
+            }
+        }
+
+        // 兩個路口的觀測由同一個函式算（批次實驗也用它）
+        let obs: Option<[Obs; 2]> = if online {
             self.last_report
                 .as_ref()
-                .map(|(_, r)| r.critical_lane_queues())
+                .map(|(_, r)| coord::observe(r, &self.coord_params()))
         } else {
             None
         };
-        let fx = self.machine.tick(queues);
-        self.apply_effects(&fx);
+        let mut w_started_main = false;
+        for j in Junction::ALL {
+            let fx = self.machines[j.index()].tick(obs.as_ref().map(|o| &o[j.index()]));
+            if j == Junction::W {
+                w_started_main = fx
+                    .iter()
+                    .any(|e| matches!(e, Effect::Entered(SignalState::Green { phase: 0, .. })));
+            }
+            self.apply_effects(j, &fx);
+        }
+        if w_started_main && self.align_e_pending && self.mode == Mode::Fixed {
+            self.align_e_pending = false;
+            if self.machines[Junction::E.index()].align_fixed_offset() {
+                let text = format!(
+                    "固定配時：東側路口對齊相位差 {} 秒",
+                    self.machine_cfg.fixed_offset_s
+                );
+                self.emit_at(EventKind::Phase, &text, Some(Junction::E));
+            }
+        }
         self.tick += 1;
 
         if self
@@ -423,14 +585,15 @@ impl Engine {
             .is_some_and(|a| a.since.elapsed() > AMBULANCE_STALE_AFTER)
         {
             self.ambulance = None;
+            self.e_ambulance_in = None;
             self.emit(EventKind::Ambulance, "救護車事件逾時，已清除");
         }
 
         if let Some((_, r)) = &self.last_report {
             self.history.push_back(HistoryPoint {
                 tick: self.tick,
-                ns: r.queues.ns,
-                ew: r.queues.ew,
+                w: r.queue_len(Junction::W),
+                e: r.queue_len(Junction::E),
             });
             while self.history.len() > self.history_len {
                 self.history.pop_front();
@@ -467,25 +630,21 @@ impl Engine {
             Msg::SensorHealth(h) => self.on_sensor_health(h),
             Msg::Handshake(h) => self.on_handshake(h),
             Msg::WireSample(sample) => self.on_wire_sample(sample),
+            Msg::VersionRejected => {
+                self.reports_version_rejected += 1;
+                self.last_version_reject = Some(Instant::now());
+                self.publish_health();
+            }
         }
     }
 
     fn on_sensor_health(&mut self, h: HealthReport) {
         // 同一組不一致的設定只警告一次（健康回報每 10 秒一筆），設定改了才再警告
         if let Some(warning) = self.expected_sim.mismatch(&h) {
-            let seen_before = self.sensor_health.as_ref().is_some_and(|prev| {
-                (
-                    prev.lanes_per_approach,
-                    prev.turn_left_pm,
-                    prev.turn_right_pm,
-                    prev.left_turn_headway_s,
-                ) == (
-                    h.lanes_per_approach,
-                    h.turn_left_pm,
-                    h.turn_right_pm,
-                    h.left_turn_headway_s,
-                )
-            });
+            let seen_before = self
+                .sensor_health
+                .as_ref()
+                .is_some_and(|prev| ExpectedSim::of_health(prev) == ExpectedSim::of_health(&h));
             if !seen_before {
                 tracing::warn!("{warning}");
             }
@@ -524,7 +683,15 @@ impl Engine {
     fn on_control(&mut self, c: Control) -> Result<String, ControlError> {
         match c {
             Control::SetMode(mode) => {
-                self.machine.set_mode(mode);
+                let was = self.mode;
+                self.mode = mode;
+                for m in &mut self.machines {
+                    m.set_mode(mode);
+                }
+                if mode == Mode::Fixed && was != Mode::Fixed {
+                    // 從智慧回到固定：E 在 W 下一次回到時相 0 綠燈起點時對齊相位差
+                    self.align_e_pending = true;
+                }
                 let text = format!("切換為{}", mode.label());
                 self.emit(EventKind::Mode, &text);
                 Ok(text)
@@ -544,29 +711,22 @@ impl Engine {
                 }
                 self.check_cooldown(self.last_ambulance_at)?;
                 self.last_ambulance_at = Some(Instant::now());
-                // 車由感知層的模擬核心產生：排進該方向隊首，通過時回報
+                // 車由感知層的模擬核心產生：排進起點車道隊首，通過時逐路口回報
                 self.push_command(CommandKind::SpawnAmbulance(direction));
                 Ok(self.start_ambulance(direction))
             }
-            Control::Pedestrian => {
-                let text = if self.machine.request_pedestrian() {
-                    "行人按鈕：已排入，下一次時相切換後插入行人時相"
-                } else {
-                    "行人按鈕：已在排隊或正在通行，不重複排入"
-                };
-                self.emit(EventKind::Pedestrian, text);
-                Ok(text.to_owned())
-            }
+            Control::Pedestrian => Ok(self.press_pedestrian("行人按鈕")),
             Control::Reset => {
                 // 重置本身也受全站冷卻，且不清掉救護車與情境的冷卻時間戳，
                 // 否則公開展示時可以先 reset 再繞過冷卻，或連續 reset 一直清空模擬
                 self.check_cooldown(self.last_reset_at)?;
                 self.last_reset_at = Some(Instant::now());
-                // 車流與配時設定也恢復成設定檔的預設值（先改設定再重置狀態機，初始綠燈才用預設秒數）
+                // 車流（含車道配置）與配時設定也恢復成設定檔的預設值
+                // （先改設定再重建狀態機，初始綠燈才用預設秒數與預設的時相表）
                 self.timing = self.timing_default;
-                self.machine
-                    .set_green_limits(self.timing.fixed_green_s, self.timing.smart_max_green_s);
-                self.machine.reset();
+                self.machine_cfg = self.machine_cfg_default.clone();
+                self.layout = self.traffic_default.layout;
+                self.rebuild_machines();
                 self.pending.clear();
                 self.push_command(CommandKind::Reset);
                 self.traffic_desired = self.traffic_default;
@@ -578,7 +738,7 @@ impl Engine {
                 self.ambulance = None;
                 self.last_ambulance_transit_s = None;
                 self.history.clear();
-                let text = "已重置：號誌回到初始狀態，模擬從種子重新開始，車流與配時設定恢復預設";
+                let text = "已重置：號誌回到初始狀態，模擬從種子重新開始，車流、車道配置與配時設定恢復預設";
                 self.emit(EventKind::System, text);
                 Ok(text.to_owned())
             }
@@ -592,22 +752,30 @@ impl Engine {
                 self.traffic_desired = t;
                 self.traffic_touched = true;
                 // 使用者要的設定就是新的期望值，不要因此誤報「與 controller 設定不同」
-                self.expected_sim.lanes = t.lanes_per_approach;
-                self.expected_sim.turn_left_pm = u16::from(t.turn_left_pct) * 10;
-                self.expected_sim.turn_right_pm = u16::from(t.turn_right_pct) * 10;
+                self.expected_sim.layout = t.layout;
+                self.set_layout(t.layout);
                 self.push_command(CommandKind::SetTraffic(t));
                 let text = format!("車流設定：{}", t.describe());
                 self.emit(EventKind::Scenario, &text);
                 Ok(text)
             }
             Control::SetTiming(t) => {
-                t.validate(self.machine.config().min_green_s)
+                t.validate(self.machine_cfg.min_green_s)
                     .map_err(ControlError::Invalid)?;
                 self.check_cooldown_for(self.last_timing_at, self.timing_cooldown)?;
                 self.last_timing_at = Some(Instant::now());
+                let schedule_changed = t.fixed_green_s != self.timing.fixed_green_s
+                    || t.fixed_offset_s != self.timing.fixed_offset_s;
                 self.timing = t;
-                self.machine
-                    .set_green_limits(t.fixed_green_s, t.smart_max_green_s);
+                self.machine_cfg.fixed_green_s = t.fixed_green_s;
+                self.machine_cfg.smart_max_green_s = t.smart_max_green_s;
+                self.machine_cfg.fixed_offset_s = t.fixed_offset_s;
+                for m in &mut self.machines {
+                    m.set_timing(t.fixed_green_s, t.smart_max_green_s, t.fixed_offset_s);
+                }
+                if schedule_changed {
+                    self.align_e_pending = true;
+                }
                 let text = format!("配時設定：{}（從下一個時相開始）", t.describe());
                 self.emit(EventKind::Mode, &text);
                 Ok(text)
@@ -632,6 +800,24 @@ impl Engine {
         }
     }
 
+    /// 行人按鈕（儀表板或感知層隨機事件）：只有 W 路口處理。
+    fn press_pedestrian(&mut self, who: &str) -> String {
+        let hold_s = self.machine_cfg.ped_hold_s;
+        let text = match self.machines[Junction::W.index()].request_pedestrian() {
+            PedestrianDecision::Queued => {
+                format!("{who}：已排入，下一次時相切換後插入行人時相（西側路口全紅）")
+            }
+            PedestrianDecision::HoldStarted => {
+                format!("{who}：西側路口的兩條右轉動線立刻停止 {hold_s} 秒，其他動線照常")
+            }
+            PedestrianDecision::AlreadyActive => {
+                format!("{who}：已受理（正在排隊、通行或停止中），不重複")
+            }
+        };
+        self.emit_at(EventKind::Pedestrian, &text, Some(Junction::W));
+        text
+    }
+
     /// 模擬斷線還剩幾秒（無條件進位）；沒有在斷線為 `None`。
     fn outage_left_s(&self) -> Option<u32> {
         let until = self.outage_until?;
@@ -647,11 +833,13 @@ impl Engine {
         self.emit(EventKind::Sensor, "模擬斷線結束：恢復接收感知層封包");
     }
 
-    /// 感知層是否認得車流設定指令：還沒收過上報（不知道）或上報帶了 `traffic_applied` 就是認得。
+    /// 感知層是否認得車流設定指令：最近一次丟棄版本不符的封包比最近一筆合法上報還新，就是舊版。
     fn sensor_supports_traffic(&self) -> bool {
-        self.last_report
-            .as_ref()
-            .is_none_or(|(_, r)| r.traffic_applied.is_some())
+        match (self.last_version_reject, &self.last_report) {
+            (None, _) => true,
+            (Some(_), None) => false,
+            (Some(rejected), Some((accepted, _))) => *accepted >= rejected,
+        }
     }
 
     fn check_cooldown(&self, last: Option<Instant>) -> Result<(), ControlError> {
@@ -679,40 +867,61 @@ impl Engine {
             .unwrap_or(0)
     }
 
-    /// 救護車出現（儀表板按鈕或感知層隨機事件）：依模式決定要不要讓路。
+    /// 救護車路線的起點時相（W 路口）：南向下匝道 ＝ 下匝道所在的時相；中正一路東行 ＝ 時相 0。
+    fn ambulance_phase_w(&self, direction: Direction) -> usize {
+        coord::ambulance_phase_w(self.layout, direction)
+    }
+
+    /// 救護車出現（儀表板按鈕或感知層隨機事件）：W 路口依模式決定要不要讓路。
+    /// 東行路線在車進連接段後，才對 E 路口發請求（見 [`Self::on_sensor_event`]）。
     fn start_ambulance(&mut self, direction: Direction) -> String {
-        let (decision, fx) = self.machine.request_ambulance(direction);
-        self.apply_effects(&fx);
+        let phase = self.ambulance_phase_w(direction);
+        let (decision, fx) = self.machines[Junction::W.index()].request_ambulance(phase);
+        self.apply_effects(Junction::W, &fx);
         let prioritized = decision != AmbulanceDecision::NotPrioritized;
         self.ambulance = Some(ActiveAmbulance {
             direction,
             prioritized,
             since: Instant::now(),
             waited_s: 0,
+            waited_at_lights_s: 0,
         });
+        let label = self.phase_label(Junction::W, phase);
         let text = match decision {
-            AmbulanceDecision::Extended => {
-                format!("救護車優先：{}向已是綠燈，延長放行", direction.label())
-            }
+            AmbulanceDecision::Extended => format!(
+                "救護車優先（{}）：西側路口「{label}」已是綠燈，延長放行",
+                direction.label()
+            ),
             AmbulanceDecision::Preempting => format!(
-                "救護車優先：{}向，黃燈與全紅過渡後給綠燈",
+                "救護車優先（{}）：西側路口黃燈與全紅過渡後給「{label}」綠燈",
                 direction.label()
             ),
             AmbulanceDecision::NotPrioritized => format!(
-                "救護車抵達{}向：固定配時不提供優先，等候綠燈",
+                "救護車抵達（{}）：固定配時不提供優先，等候綠燈",
                 direction.label()
             ),
         };
-        self.emit(EventKind::Ambulance, &text);
+        self.emit_at(EventKind::Ambulance, &text, Some(Junction::W));
         text
+    }
+
+    /// 救護車進連接段後，對 E 路口的時相 0 發同樣的優先請求，讓它到時已是綠燈。
+    fn request_ambulance_at_e(&mut self) {
+        let phase = coord::ambulance_phase_e(self.layout);
+        let (decision, fx) = self.machines[Junction::E.index()].request_ambulance(phase);
+        self.apply_effects(Junction::E, &fx);
+        let text = match decision {
+            AmbulanceDecision::Extended => "救護車優先：東側路口已是綠燈，延長放行",
+            AmbulanceDecision::Preempting => "救護車優先：東側路口黃燈與全紅過渡後給綠燈",
+            AmbulanceDecision::NotPrioritized => return,
+        };
+        self.emit_at(EventKind::Ambulance, text, Some(Junction::E));
     }
 
     fn on_sensor_event(&mut self, event: SensorEvent) {
         match event {
             SensorEvent::PedestrianButton => {
-                if self.machine.request_pedestrian() {
-                    self.emit(EventKind::Pedestrian, "行人按鈕（感知層）：已排入");
-                }
+                self.press_pedestrian("行人按鈕（感知層）");
             }
             SensorEvent::AmbulanceApproaching { direction } => {
                 if self.ambulance.is_none() {
@@ -721,16 +930,47 @@ impl Engine {
             }
             SensorEvent::AmbulancePassed {
                 direction,
+                junction,
                 waited_s,
+                is_final,
             } => {
-                let fx = self.machine.ambulance_passed();
-                self.apply_effects(&fx);
-                self.ambulance = None;
-                self.last_ambulance_transit_s = Some(waited_s);
-                self.emit(
-                    EventKind::Ambulance,
-                    &format!("救護車已通過{}向，等待 {waited_s} 秒", direction.label()),
-                );
+                let fx = self.machines[junction.index()].ambulance_passed();
+                self.apply_effects(junction, &fx);
+                // 感知層回報的 waited_s 是在這個路口停止線前等的秒數；整趟的等燈時間是各路口加總
+                let total = self.ambulance.as_mut().map_or(waited_s, |a| {
+                    a.waited_at_lights_s += waited_s;
+                    a.waited_at_lights_s
+                });
+                if is_final {
+                    self.e_ambulance_in = None;
+                    self.ambulance = None;
+                    self.last_ambulance_transit_s = Some(total);
+                    self.emit_at(
+                        EventKind::Ambulance,
+                        &format!(
+                            "救護車已通過{}（{}），全程等燈 {total} 秒",
+                            junction.label(),
+                            direction.label()
+                        ),
+                        Some(junction),
+                    );
+                } else {
+                    let prioritized = self.ambulance.as_ref().is_some_and(|a| a.prioritized);
+                    if prioritized && junction == Junction::W && direction == Direction::EastWest {
+                        // 車駛進連接段：提前 4 秒讓下游路口轉綠
+                        let delay = coord::ambulance_e_delay_s(self.link_travel_s());
+                        if delay == 0 {
+                            self.request_ambulance_at_e();
+                        } else {
+                            self.e_ambulance_in = Some(delay);
+                        }
+                    }
+                    self.emit_at(
+                        EventKind::Ambulance,
+                        &format!("救護車已通過{}，駛進連接段", junction.label()),
+                        Some(junction),
+                    );
+                }
             }
         }
     }
@@ -744,16 +984,16 @@ impl Engine {
             if report.scenario_applied != self.scenario_desired {
                 self.push_command(CommandKind::SetScenario(self.scenario_desired));
             }
-            if let Some(applied) = report.traffic_applied {
-                if self.traffic_touched {
-                    // 使用者調過的車流設定：感知層重啟後補送
-                    if applied != self.traffic_desired {
-                        self.push_command(CommandKind::SetTraffic(self.traffic_desired));
-                    }
-                } else {
-                    // 沒調過：以感知層自己的設定為準
-                    self.traffic_desired = applied;
+            let applied = report.traffic_applied;
+            if self.traffic_touched {
+                // 使用者調過的車流設定：感知層重啟後補送
+                if applied != self.traffic_desired {
+                    self.push_command(CommandKind::SetTraffic(self.traffic_desired));
                 }
+            } else {
+                // 沒調過：以感知層自己的設定為準（車道配置不同就跟著它重建號誌）
+                self.traffic_desired = applied;
+                self.set_layout(applied.layout);
             }
         }
 
@@ -777,9 +1017,18 @@ impl Engine {
             controller_boot_id: self.boot_id,
             ack_seq: report.seq,
             server_ms: now_ms(),
-            signal: self.machine.state(),
+            signals: self.signals(),
             commands: self.pending.clone(),
+            proto_ver: PROTO_VER,
         }
+    }
+
+    /// 兩個路口目前的燈號（下行給感知層）；`release` 由時相表算好，行人停止秒數只有 W 有。
+    fn signals(&self) -> [JunctionSignal; 2] {
+        Junction::ALL.map(|j| {
+            let m = &self.machines[j.index()];
+            JunctionSignal::new(j, self.layout, m.state(), m.ped_hold_left_s())
+        })
     }
 
     fn push_command(&mut self, kind: CommandKind) {
@@ -805,71 +1054,98 @@ impl Engine {
             .is_some_and(|(at, _)| at.elapsed() <= SENSOR_OFFLINE_AFTER)
     }
 
-    fn apply_effects(&mut self, fx: &[Effect]) {
+    fn phase_label(&self, junction: Junction, phase: usize) -> &'static str {
+        geo::phases(junction, self.layout)
+            .get(phase)
+            .map_or("（未知時相）", |p| p.label)
+    }
+
+    fn apply_effects(&mut self, junction: Junction, fx: &[Effect]) {
+        let who = junction.label();
         for effect in fx {
             let (kind, text) = match *effect {
                 Effect::Entered(state) => match state {
-                    SignalState::NorthSouthGreen { remaining } => {
-                        (EventKind::Phase, format!("南北綠燈 {remaining} 秒"))
-                    }
-                    SignalState::EastWestGreen { remaining } => {
-                        (EventKind::Phase, format!("東西綠燈 {remaining} 秒"))
-                    }
-                    SignalState::PedestrianPhase { remaining } => (
-                        EventKind::Pedestrian,
-                        format!("行人時相 {remaining} 秒，兩向紅燈"),
+                    SignalState::Green { phase, remaining } => (
+                        EventKind::Phase,
+                        format!(
+                            "{who}：{}綠燈 {remaining} 秒",
+                            self.phase_label(junction, usize::from(phase))
+                        ),
                     ),
-                    SignalState::AmbulancePriority {
-                        direction,
-                        remaining,
-                    } => (
+                    SignalState::Pedestrian { remaining } => (
+                        EventKind::Pedestrian,
+                        format!("{who}：行人時相 {remaining} 秒，整個路口紅燈"),
+                    ),
+                    SignalState::Ambulance { phase, remaining } => (
                         EventKind::Ambulance,
                         format!(
-                            "救護車優先綠燈：{}向，最長 {remaining} 秒",
-                            direction.label()
+                            "{who}：救護車優先綠燈（{}），最長 {remaining} 秒",
+                            self.phase_label(junction, usize::from(phase))
                         ),
                     ),
                     // 黃燈與全紅每個週期都有，不逐筆記錄
-                    SignalState::NorthSouthYellow { .. }
-                    | SignalState::EastWestYellow { .. }
-                    | SignalState::AllRed { .. } => continue,
+                    SignalState::Yellow { .. } | SignalState::AllRed { .. } => continue,
                 },
                 Effect::EarlySwitch { from, cross_queue } => (
                     EventKind::Phase,
                     format!(
-                        "{}向關鍵車道排隊 {cross_queue} 輛，{}向提前切換",
-                        from.other().label(),
-                        from.label()
+                        "{who}：別的時相排隊 {cross_queue} 輛，「{}」提前切換",
+                        self.phase_label(junction, from)
                     ),
                 ),
-                Effect::EarlyEnd { direction } => (
+                Effect::EarlyEnd { phase } => (
                     EventKind::Phase,
-                    format!("{}向已清空，提早結束綠燈", direction.label()),
+                    format!(
+                        "{who}：「{}」已清空，提早結束綠燈",
+                        self.phase_label(junction, phase)
+                    ),
                 ),
-                Effect::AmbulanceEnded { direction, passed } => (
+                Effect::Skipped { phase } => (
+                    EventKind::Phase,
+                    format!(
+                        "{who}：「{}」沒有車，跳過",
+                        self.phase_label(junction, phase)
+                    ),
+                ),
+                Effect::LinkPriority { phase } => (
+                    EventKind::Phase,
+                    format!(
+                        "{who}：連接段車多，下一個綠燈優先給「{}」",
+                        self.phase_label(junction, phase)
+                    ),
+                ),
+                Effect::AmbulanceEnded { phase, passed } => (
                     EventKind::Ambulance,
                     format!(
-                        "{}向救護車優先結束（{}）",
-                        direction.label(),
+                        "{who}：救護車優先結束（{}，{}）",
+                        self.phase_label(junction, phase),
                         if passed { "已通過" } else { "時間到" }
                     ),
                 ),
-                Effect::Compensated { direction, green_s } => (
+                Effect::Compensated { phase, green_s } => (
                     EventKind::Phase,
-                    format!("補償被中斷的{}向：綠燈 {green_s} 秒", direction.label()),
+                    format!(
+                        "{who}：補償被中斷的「{}」：綠燈 {green_s} 秒",
+                        self.phase_label(junction, phase)
+                    ),
                 ),
             };
-            self.emit(kind, &text);
+            self.emit_at(kind, &text, Some(junction));
         }
     }
 
     fn emit(&mut self, kind: EventKind, text: &str) {
+        self.emit_at(kind, text, None);
+    }
+
+    fn emit_at(&mut self, kind: EventKind, text: &str, junction: Option<Junction>) {
         tracing::info!(?kind, "{text}");
         let event = LiveEvent {
             id: self.next_event_id,
             server_ms: now_ms(),
             kind,
             text: text.to_owned(),
+            junction,
         };
         self.next_event_id += 1;
         let _ = self.events_tx.send(Arc::new(event));
@@ -883,16 +1159,53 @@ impl Engine {
         self.health_tx.send_replace(Arc::new(self.build_health()));
     }
 
+    fn intersection_state(&self, junction: Junction) -> IntersectionState {
+        let report = self.last_report.as_ref().map(|(_, r)| r);
+        let m = &self.machines[junction.index()];
+        let arms = Arm::ALL.map(|arm| arm_state(report, junction, arm));
+        let jr = report.map(|r| &r.junctions[junction.index()]);
+        IntersectionState {
+            junction,
+            phases: phase_views(junction, self.layout),
+            phase_index: m.state().phase().map(usize::from),
+            signal: m.state(),
+            total_s: m.phase_total_s(),
+            arms,
+            arrived: jr.map_or(0, |r| r.arrived),
+            passed: jr.map_or(0, |r| r.passed),
+            total_wait_s: jr.map_or(0, |r| r.total_wait_s),
+            max_queue: jr.map_or(0, |r| r.max_queue),
+            release: geo::release_mask(junction, self.layout, &m.state()),
+            ped_hold_s: m.ped_hold_left_s(),
+        }
+    }
+
+    fn link_state(&self) -> LinkState {
+        let report = self.last_report.as_ref().map(|(_, r)| r);
+        let capacity = self.link_capacity();
+        let dir = |link: Link| {
+            let r = report.map(|r| r.link(link));
+            LinkDirState {
+                link,
+                in_transit: r.map_or(0, |l| u32::from(l.in_transit)),
+                occupancy: r.map_or(0, |l| u32::from(l.occupancy)),
+                capacity,
+                full_s: r.map_or(0, |l| l.full_s),
+            }
+        };
+        LinkState {
+            eastbound: dir(Link::Eastbound),
+            westbound: dir(Link::Westbound),
+        }
+    }
+
     fn build_state(&self) -> LiveState {
         let report = self.last_report.as_ref().map(|(_, r)| r);
-        let zero64 = PerDir::new(0u64, 0u64);
-        let zero32 = PerDir::new(0u32, 0u32);
         LiveState {
             tick: self.tick,
             server_ms: now_ms(),
-            signal: self.machine.state(),
-            phase_total_s: self.machine.phase_total_s(),
-            mode: self.machine.mode(),
+            mode: self.mode,
+            layout: self.layout,
             scenario_desired: self.scenario_desired,
             sensor: SensorView {
                 online: self.sensor_online(),
@@ -903,16 +1216,17 @@ impl Engine {
                 scenario_applied: report.map(|r| r.scenario_applied),
                 surge_left_s: report.map_or(0, |r| r.surge_left_s),
             },
-            queues: report.map_or(zero32, |r| r.queues),
-            arrived: report.map_or(zero64, |r| r.arrived),
-            passed: report.map_or(zero64, |r| r.passed),
-            total_wait_s: report.map_or(zero64, |r| r.total_wait_s),
-            max_queue: report.map_or(zero32, |r| r.max_queue),
-            pedestrian_pending: self.machine.pedestrian_pending(),
+            intersections: Junction::ALL.map(|j| self.intersection_state(j)),
+            link: self.link_state(),
+            weaving_conflicts: report.map_or(0, |r| r.weaving_conflicts),
+            pedestrian_pending: self.machines[Junction::W.index()].pedestrian_pending(),
             ambulance: self.ambulance.as_ref().map(|a| AmbulanceView {
                 direction: a.direction,
                 prioritized: a.prioritized,
                 waited_s: a.waited_s,
+                junction: report
+                    .and_then(|r| r.ambulance.as_ref())
+                    .and_then(|w| w.junction),
             }),
             last_ambulance_transit_s: self.last_ambulance_transit_s,
             cooldown: Cooldowns {
@@ -923,23 +1237,16 @@ impl Engine {
                 outage_s: Self::cooldown_left_for(self.last_outage_at, self.outage_cooldown),
                 reset_s: self.cooldown_left(self.last_reset_at),
             },
-            // 車道數以感知層回報的為準；還沒收過上報（或舊格式）時用自己的設定
-            lanes_per_approach: report
-                .map(|r| r.lanes_per_approach)
-                .filter(|&n| n > 0)
-                .unwrap_or(self.expected_sim.lanes),
-            lanes: report.map_or_else(Vec::new, lane_views),
-            critical_queues: report.map_or(zero32, QueueReport::critical_lane_queues),
-            departed: report.map_or_else(Vec::new, |r| r.departed.clone()),
             report_seq: report.map_or(0, |r| r.seq),
             traffic_desired: self.traffic_desired,
-            traffic_applied: report.and_then(|r| r.traffic_applied),
+            traffic_applied: report.map(|r| r.traffic_applied),
             timing: self.timing,
             outage_left_s: self.outage_left_s().unwrap_or(0),
         }
     }
 
     fn build_health(&self) -> Health {
+        let sh = self.sensor_health.as_ref();
         Health {
             server_ms: now_ms(),
             controller: ControllerHealth {
@@ -955,20 +1262,19 @@ impl Engine {
                     .as_ref()
                     .map(|(at, _)| at.elapsed().as_millis() as u64),
                 link: self.link.clone(),
-                version: self.sensor_health.as_ref().map(|h| h.version.clone()),
-                uptime_s: self.sensor_health.as_ref().map(|h| h.uptime_s),
+                version: sh.map(|h| h.version.clone()),
+                uptime_s: sh.map(|h| h.uptime_s),
                 reports_received: self.reports_received,
                 reports_stale: self.reports_stale,
-                lanes_per_approach: self
-                    .sensor_health
-                    .as_ref()
-                    .and_then(|h| h.lanes_per_approach),
-                turn_left_pm: self.sensor_health.as_ref().and_then(|h| h.turn_left_pm),
-                turn_right_pm: self.sensor_health.as_ref().and_then(|h| h.turn_right_pm),
-                left_turn_headway_s: self
-                    .sensor_health
-                    .as_ref()
-                    .and_then(|h| h.left_turn_headway_s),
+                reports_version_rejected: self.reports_version_rejected,
+                layout: sh.map(|h| h.layout),
+                link_travel_s: sh.map(|h| u32::from(h.link_travel_s)),
+                link_storage_per_lane: sh.map(|h| u32::from(h.link_storage_per_lane)),
+                discharge_headway_s: sh.map(|h| h.discharge_headway_s),
+                right_merge_headway_before_s: sh.map(|h| h.right_merge_headway_before_s),
+                right_merge_headway_after_s: sh.map(|h| h.right_merge_headway_after_s),
+                weave_headway_s: sh.map(|h| h.weave_headway_s),
+                ped_hold_s: sh.map(|h| h.ped_hold_s),
                 transport: self.transport.as_ref().map(|t| TransportInfo {
                     protocol: self.link.clone(),
                     dtls_version: t.handshake.dtls_version.clone(),
@@ -986,36 +1292,72 @@ impl Engine {
     }
 }
 
-/// 把上報裡的車道資訊轉成給儀表板的格式；資訊不完整（舊格式、長度對不上）就是空的。
-fn lane_views(r: &QueueReport) -> Vec<LaneView> {
-    if !r.has_lane_detail() {
-        return Vec::new();
-    }
-    let n = usize::from(r.lanes_per_approach);
-    Approach::ALL
-        .into_iter()
-        .flat_map(|approach| {
-            (0..n).map(move |lane| {
-                let i = approach.index() * n + lane;
-                let queue = u32::from(r.lane_queues[i]);
-                LaneView {
-                    approach,
-                    lane: lane as u8,
-                    queue,
-                    head: Turn::unpack(r.lane_heads[i], queue as usize),
-                }
+/// 一個來向的即時狀態：有上報就用上報的車道資訊，沒有就是依幾何表的全空車道。
+fn arm_state(report: Option<&QueueReport>, junction: Junction, arm: Arm) -> ArmState {
+    let n = geo::lane_count(junction, arm);
+    let Some(r) = report else {
+        return ArmState {
+            arm,
+            queue: 0,
+            lanes: vec![
+                LaneState {
+                    queue: 0,
+                    head: Vec::new()
+                };
+                n
+            ],
+            departed: Vec::new(),
+        };
+    };
+    let queues = r.arm_lane_queues(junction, arm);
+    let heads = r.arm_lane_heads(junction, arm);
+    ArmState {
+        arm,
+        queue: queues.iter().sum(),
+        lanes: queues
+            .iter()
+            .zip(heads)
+            .map(|(&queue, head)| LaneState { queue, head })
+            .collect(),
+        departed: r.junctions[junction.index()]
+            .departed
+            .iter()
+            .filter(|d| d.arm == arm)
+            .map(|d| ArmDeparture {
+                lane: d.lane,
+                dest: d.dest,
             })
-        })
-        .collect()
+            .collect(),
+    }
 }
 
-fn placeholder_state() -> LiveState {
+fn placeholder_state(layout: Layout) -> LiveState {
+    let inter = |junction: Junction| IntersectionState {
+        junction,
+        phases: phase_views(junction, layout),
+        phase_index: None,
+        signal: SignalState::AllRed { remaining: 0 },
+        total_s: 0,
+        arms: Arm::ALL.map(|arm| arm_state(None, junction, arm)),
+        arrived: 0,
+        passed: 0,
+        total_wait_s: 0,
+        max_queue: 0,
+        release: geo::ArmSet::EMPTY,
+        ped_hold_s: 0,
+    };
+    let link = |link: Link| LinkDirState {
+        link,
+        in_transit: 0,
+        occupancy: 0,
+        capacity: 0,
+        full_s: 0,
+    };
     LiveState {
         tick: 0,
         server_ms: 0,
-        signal: SignalState::AllRed { remaining: 0 },
-        phase_total_s: 0,
         mode: Mode::Smart,
+        layout,
         scenario_desired: Scenario::PeakAsymmetric,
         sensor: SensorView {
             online: false,
@@ -1023,19 +1365,16 @@ fn placeholder_state() -> LiveState {
             scenario_applied: None,
             surge_left_s: 0,
         },
-        queues: PerDir::new(0, 0),
-        arrived: PerDir::new(0, 0),
-        passed: PerDir::new(0, 0),
-        total_wait_s: PerDir::new(0, 0),
-        max_queue: PerDir::new(0, 0),
+        intersections: Junction::ALL.map(inter),
+        link: LinkState {
+            eastbound: link(Link::Eastbound),
+            westbound: link(Link::Westbound),
+        },
+        weaving_conflicts: 0,
         pedestrian_pending: false,
         ambulance: None,
         last_ambulance_transit_s: None,
         cooldown: Cooldowns::default(),
-        lanes_per_approach: 0,
-        lanes: Vec::new(),
-        critical_queues: PerDir::new(0, 0),
-        departed: Vec::new(),
         report_seq: 0,
         traffic_desired: TrafficSettings::default(),
         traffic_applied: None,
@@ -1061,289 +1400,32 @@ fn placeholder_health() -> Health {
             uptime_s: None,
             reports_received: 0,
             reports_stale: 0,
-            lanes_per_approach: None,
-            turn_left_pm: None,
-            turn_right_pm: None,
-            left_turn_headway_s: None,
+            reports_version_rejected: 0,
             transport: None,
+            layout: None,
+            link_travel_s: None,
+            link_storage_per_lane: None,
+            discharge_headway_s: None,
+            right_merge_headway_before_s: None,
+            right_merge_headway_after_s: None,
+            weave_headway_s: None,
+            ped_hold_s: None,
         },
     }
 }
 
 #[cfg(test)]
 mod tests {
+    //! 引擎測試：全部用暫停的虛擬時間（`start_paused`），一秒一秒推進，結果可重現。
+    //! 假感知層就是真的 `SensorNode`，每秒上報一次並套用回應（跟模擬器主迴圈做的事一樣）。
+
     use super::*;
+    use signalforge_shared::api::EventKind;
     use signalforge_shared::node::SensorNode;
     use signalforge_shared::sim::SimConfig;
 
     fn start() -> EngineHandle {
-        let (engine, handle) = Engine::new(&Config::default(), "test");
-        tokio::spawn(engine.run());
-        handle
-    }
-
-    fn node() -> SensorNode {
-        SensorNode::new(SimConfig::default(), 1, 100, Scenario::PeakAsymmetric)
-    }
-
-    async fn secs(n: u64) {
-        tokio::time::sleep(Duration::from_secs(n)).await;
-    }
-
-    /// 感知節點跑 n 秒，每秒上報一次並套用回應（就是階段 2 CoAP 要做的事）。
-    async fn drive(h: &EngineHandle, node: &mut SensorNode, n: u64) {
-        for _ in 0..n {
-            let out = node.tick(now_ms());
-            for event in out.events {
-                h.sensor_event(EventReport {
-                    boot_id: 100,
-                    sent_ms: now_ms(),
-                    event,
-                })
-                .await;
-            }
-            let ack = h.report(out.report).await.unwrap();
-            node.apply_ack(&ack);
-            secs(1).await;
-        }
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn 五秒沒上報判定感知離線_恢復後回到線上() {
-        let h = start();
-        let mut n = node();
-        assert!(
-            !h.snapshot().await.unwrap().state.sensor.online,
-            "還沒收過上報"
-        );
-
-        drive(&h, &mut n, 3).await;
-        let s = h.snapshot().await.unwrap().state;
-        assert!(s.sensor.online);
-        assert_eq!(s.sensor.scenario_applied, Some(Scenario::PeakAsymmetric));
-
-        secs(4).await; // 距離上一筆約 5 秒，還在線
-        assert!(h.snapshot().await.unwrap().state.sensor.online);
-        secs(2).await;
-        let s = h.snapshot().await.unwrap().state;
-        assert!(!s.sensor.online, "超過 5 秒應判定離線");
-        assert!(s.sensor.last_report_age_ms.unwrap() > 5000);
-
-        drive(&h, &mut n, 1).await;
-        assert!(h.snapshot().await.unwrap().state.sensor.online);
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn 遲到的舊封包被丟棄_排隊數字不倒退() {
-        let h = start();
-        let mut n = node();
-        let old = n.tick(now_ms()).report; // seq 1
-        for _ in 0..20 {
-            n.tick(now_ms());
-        }
-        let newer = n.tick(now_ms()).report; // seq 22
-        assert!(newer.arrived.ns > old.arrived.ns);
-        h.report(newer.clone()).await.unwrap();
-        let ack = h.report(old).await.unwrap();
-        assert_eq!(ack.ack_seq, 1, "舊封包仍會收到回應");
-        secs(1).await;
-        let s = h.snapshot().await.unwrap().state;
-        assert_eq!(s.arrived, newer.arrived);
-        let health = h.watch_health();
-        secs(5).await;
-        assert_eq!(health.borrow().sensor.reports_stale, 1);
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn 情境切換經下行指令到感知層_儀表板顯示實際套用的() {
-        let h = start();
-        let mut n = node();
-        drive(&h, &mut n, 2).await;
-
-        h.control(Control::SetScenario(Scenario::OffPeakBalanced))
-            .await
-            .unwrap()
-            .unwrap();
-        let s = h.snapshot().await.unwrap().state;
-        assert_eq!(s.scenario_desired, Scenario::OffPeakBalanced);
-        assert_eq!(
-            s.sensor.scenario_applied,
-            Some(Scenario::PeakAsymmetric),
-            "感知層還沒套用，不能顯示按下去的"
-        );
-
-        // 下一筆上報的回應帶指令 → 感知層套用 → 再下一筆上報回報已套用
-        drive(&h, &mut n, 2).await;
-        let s = h.snapshot().await.unwrap().state;
-        assert_eq!(s.sensor.scenario_applied, Some(Scenario::OffPeakBalanced));
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn 救護車與情境有二十秒全站冷卻() {
-        let h = start();
-        let mut n = node();
-        drive(&h, &mut n, 2).await;
-
-        h.control(Control::SetScenario(Scenario::Surge))
-            .await
-            .unwrap()
-            .unwrap();
-        let err = h
-            .control(Control::SetScenario(Scenario::PeakAsymmetric))
-            .await
-            .unwrap()
-            .unwrap_err();
-        assert_eq!(err, ControlError::Cooldown { retry_after_s: 20 });
-        assert_eq!(h.snapshot().await.unwrap().state.cooldown.scenario_s, 20);
-
-        // 冷卻各算各的：情境在冷卻不影響救護車
-        h.control(Control::Ambulance(Direction::EastWest))
-            .await
-            .unwrap()
-            .unwrap();
-
-        drive(&h, &mut n, 21).await;
-        h.control(Control::SetScenario(Scenario::PeakAsymmetric))
-            .await
-            .unwrap()
-            .unwrap();
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn 救護車完整流程_過渡_優先_通過_紀錄耗時() {
-        let h = start();
-        let mut n = node();
-        drive(&h, &mut n, 3).await;
-        assert_eq!(
-            h.snapshot().await.unwrap().state.signal.green_direction(),
-            Some(Direction::NorthSouth)
-        );
-
-        h.control(Control::Ambulance(Direction::EastWest))
-            .await
-            .unwrap()
-            .unwrap();
-        let s = h.snapshot().await.unwrap().state;
-        assert!(matches!(
-            s.signal,
-            SignalState::NorthSouthYellow { remaining: 3 }
-        ));
-        assert_eq!(
-            s.ambulance,
-            Some(AmbulanceView {
-                direction: Direction::EastWest,
-                prioritized: true,
-                waited_s: 0
-            })
-        );
-        let busy = h
-            .control(Control::Ambulance(Direction::NorthSouth))
-            .await
-            .unwrap();
-        assert_eq!(busy, Err(ControlError::AmbulanceBusy));
-
-        // 黃 3 + 全紅 1 之後東西綠燈，救護車通過，優先時相提前結束
-        let mut seen_priority = false;
-        for _ in 0..12 {
-            drive(&h, &mut n, 1).await;
-            let s = h.snapshot().await.unwrap().state;
-            seen_priority |= matches!(
-                s.signal,
-                SignalState::AmbulancePriority {
-                    direction: Direction::EastWest,
-                    ..
-                }
-            );
-        }
-        assert!(seen_priority);
-        let s = h.snapshot().await.unwrap().state;
-        assert_eq!(s.ambulance, None, "通過後事件結束");
-        let transit = s.last_ambulance_transit_s.expect("應記錄通過時間");
-        assert!((4..=8).contains(&transit), "實際 {transit} 秒");
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn 固定配時救護車不優先_仍記錄通過時間() {
-        let h = start();
-        let mut n = node();
-        h.control(Control::SetMode(Mode::Fixed))
-            .await
-            .unwrap()
-            .unwrap();
-        drive(&h, &mut n, 3).await;
-        h.control(Control::Ambulance(Direction::EastWest))
-            .await
-            .unwrap()
-            .unwrap();
-        let s = h.snapshot().await.unwrap().state;
-        assert_eq!(s.ambulance.map(|a| a.prioritized), Some(false));
-        assert!(
-            matches!(s.signal, SignalState::NorthSouthGreen { .. }),
-            "號誌不讓路"
-        );
-
-        // 南北綠還剩約 27 秒 + 黃 3 + 全紅 1，救護車才等到東西綠燈
-        drive(&h, &mut n, 36).await;
-        let s = h.snapshot().await.unwrap().state;
-        assert_eq!(s.ambulance, None);
-        let transit = s.last_ambulance_transit_s.unwrap();
-        assert!((28..=34).contains(&transit), "實際 {transit} 秒");
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn reset_清空並讓感知層從種子重跑() {
-        let h = start();
-        let mut n = node();
-        drive(&h, &mut n, 30).await;
-        let before = h.snapshot().await.unwrap();
-        assert!(before.state.arrived.ns > 0);
-        assert!(!before.history.is_empty());
-
-        h.control(Control::Reset).await.unwrap().unwrap();
-        assert!(h.snapshot().await.unwrap().history.is_empty());
-        drive(&h, &mut n, 2).await;
-        let after = h.snapshot().await.unwrap().state;
-        assert!(after.arrived.ns < before.state.arrived.ns, "累計值歸零重算");
-        assert!(matches!(after.signal, SignalState::NorthSouthGreen { .. }));
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn reset_不清救護車冷卻_不能用來繞過() {
-        let h = start();
-        let mut n = node();
-        drive(&h, &mut n, 2).await;
-
-        h.control(Control::Ambulance(Direction::EastWest))
-            .await
-            .unwrap()
-            .unwrap();
-        h.control(Control::Reset).await.unwrap().unwrap();
-        let err = h
-            .control(Control::Ambulance(Direction::NorthSouth))
-            .await
-            .unwrap()
-            .unwrap_err();
-        assert!(
-            matches!(err, ControlError::Cooldown { .. }),
-            "reset 後救護車仍在冷卻，實際 {err:?}"
-        );
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn reset_自己也有全站冷卻() {
-        let h = start();
-        let mut n = node();
-        drive(&h, &mut n, 2).await;
-
-        h.control(Control::Reset).await.unwrap().unwrap();
-        let err = h.control(Control::Reset).await.unwrap().unwrap_err();
-        assert!(
-            matches!(err, ControlError::Cooldown { .. }),
-            "連續 reset 第二次應在冷卻，實際 {err:?}"
-        );
-
-        drive(&h, &mut n, 21).await;
-        h.control(Control::Reset).await.unwrap().unwrap();
+        start_with(&Config::default())
     }
 
     fn start_with(cfg: &Config) -> EngineHandle {
@@ -1351,6 +1433,538 @@ mod tests {
         tokio::spawn(engine.run());
         handle
     }
+
+    fn node() -> SensorNode {
+        node_with(SimConfig::default(), 100)
+    }
+
+    fn node_with(cfg: SimConfig, boot_id: u32) -> SensorNode {
+        SensorNode::new(cfg, 1, boot_id, Scenario::PeakAsymmetric)
+    }
+
+    async fn secs(n: u64) {
+        tokio::time::sleep(Duration::from_secs(n)).await;
+    }
+
+    fn event_report(node: &SensorNode, event: SensorEvent) -> EventReport {
+        let _ = node;
+        EventReport {
+            boot_id: 100,
+            sent_ms: now_ms(),
+            proto_ver: PROTO_VER,
+            event,
+        }
+    }
+
+    /// 感知節點跑 n 秒，每秒上報一次並套用回應。
+    async fn drive(h: &EngineHandle, node: &mut SensorNode, n: u64) {
+        for _ in 0..n {
+            drive_one(h, node).await;
+        }
+    }
+
+    async fn drive_one(h: &EngineHandle, node: &mut SensorNode) -> ReportAck {
+        let out = node.tick(now_ms());
+        for event in out.events {
+            h.sensor_event(event_report(node, event)).await;
+        }
+        let ack = h.report(out.report).await.unwrap();
+        node.apply_ack(&ack);
+        secs(1).await;
+        ack
+    }
+
+    async fn state(h: &EngineHandle) -> LiveState {
+        h.snapshot().await.unwrap().state
+    }
+
+    /// 收集目前為止廣播的事件。
+    fn drain(rx: &mut broadcast::Receiver<Arc<LiveEvent>>) -> Vec<Arc<LiveEvent>> {
+        let mut v = Vec::new();
+        while let Ok(e) = rx.try_recv() {
+            v.push(e);
+        }
+        v
+    }
+
+    fn is_green(signal: SignalState, phase: u8) -> bool {
+        matches!(signal, SignalState::Green { phase: p, .. } if p == phase)
+    }
+
+    fn traffic_150() -> TrafficSettings {
+        TrafficSettings {
+            volume_pct: 150,
+            offramp_right_pct: 40,
+            frontage_onramp_pct: 90,
+            layout: Layout::After,
+            random_pedestrians: false,
+            random_ambulances: false,
+        }
+    }
+
+    fn fixed_cfg() -> Config {
+        let mut cfg = Config::default();
+        cfg.sim.mode = Mode::Fixed;
+        cfg
+    }
+
+    // ───────────── 連線與上報 ─────────────
+
+    #[tokio::test(start_paused = true)]
+    async fn 五秒沒上報判定感知離線_恢復後回到線上() {
+        let h = start();
+        let mut n = node();
+        assert!(!state(&h).await.sensor.online, "還沒收過上報");
+
+        drive(&h, &mut n, 3).await;
+        let s = state(&h).await;
+        assert!(s.sensor.online);
+        assert_eq!(s.sensor.scenario_applied, Some(Scenario::PeakAsymmetric));
+
+        secs(4).await; // 距離上一筆約 5 秒，還在線
+        assert!(state(&h).await.sensor.online);
+        secs(2).await;
+        let s = state(&h).await;
+        assert!(!s.sensor.online, "超過 5 秒應判定離線");
+        assert!(s.sensor.last_report_age_ms.unwrap() > 5000);
+
+        drive(&h, &mut n, 1).await;
+        assert!(state(&h).await.sensor.online);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn 遲到的舊封包被丟棄_排隊數字不倒退() {
+        let h = start();
+        let mut n = node();
+        let old = n.tick(now_ms()).report; // seq 1
+        for _ in 0..30 {
+            n.tick(now_ms());
+        }
+        let newer = n.tick(now_ms()).report;
+        let arrived = |r: &QueueReport| r.junctions.iter().map(|j| j.arrived).sum::<u64>();
+        assert!(arrived(&newer) > arrived(&old));
+        h.report(newer.clone()).await.unwrap();
+        let ack = h.report(old).await.unwrap();
+        assert_eq!(ack.ack_seq, 1, "舊封包仍會收到回應");
+        secs(1).await;
+        let s = state(&h).await;
+        assert_eq!(
+            s.intersections.iter().map(|i| i.arrived).sum::<u64>(),
+            arrived(&newer)
+        );
+        let health = h.watch_health();
+        secs(5).await;
+        assert_eq!(health.borrow().sensor.reports_stale, 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn 感知層重啟後序號重新算_不會被當成舊封包() {
+        let h = start();
+        let mut n = node();
+        drive(&h, &mut n, 10).await;
+        let mut restarted = node_with(SimConfig::default(), 101);
+        let report = restarted.tick(now_ms()).report;
+        assert_eq!(report.seq, 1);
+        h.report(report).await.unwrap();
+        secs(1).await;
+        assert!(state(&h).await.sensor.online);
+        let health = h.watch_health();
+        secs(5).await;
+        assert_eq!(health.borrow().sensor.reports_stale, 0);
+        assert_eq!(health.borrow().sensor.reports_received, 11);
+    }
+
+    // ───────────── 兩個路口的每秒迴圈 ─────────────
+
+    #[tokio::test(start_paused = true)]
+    async fn 智慧模式_兩個路口每秒推進_回應帶兩個路口的燈號與放行集合() {
+        let h = start();
+        let mut n = node();
+        let mut cycles_seen = [false; 2];
+        let mut greens: [Vec<u8>; 2] = [Vec::new(), Vec::new()];
+        for _ in 0..150 {
+            let ack = drive_one(&h, &mut n).await;
+            // 回應的兩個路口依 W、E 排列；放行集合與幾何表一致
+            for j in Junction::ALL {
+                let sig = &ack.signals[j.index()];
+                assert_eq!(sig.release, geo::release_mask(j, Layout::After, &sig.state));
+            }
+            assert_eq!(ack.proto_ver, PROTO_VER);
+            let s = state(&h).await;
+            for j in Junction::ALL {
+                let i = &s.intersections[j.index()];
+                assert_eq!(i.junction, j);
+                assert_eq!(i.phases.len(), 3, "改善後三個時相");
+                assert_eq!(
+                    i.release,
+                    geo::release_mask(j, Layout::After, &i.signal),
+                    "{j:?} 的放行集合要由時相表算出"
+                );
+                if let SignalState::Green { phase, .. } = i.signal {
+                    cycles_seen[j.index()] = true;
+                    if greens[j.index()].last() != Some(&phase) {
+                        greens[j.index()].push(phase);
+                    }
+                }
+            }
+        }
+        assert!(cycles_seen[0] && cycles_seen[1]);
+        // 兩個路口都輪過多個時相
+        for g in &greens {
+            assert!(g.len() >= 3, "{g:?}");
+        }
+        let s = state(&h).await;
+        assert!(s.intersections.iter().all(|i| i.arrived > 0));
+        assert!(!s.intersections[0].arms[0].lanes.is_empty());
+        assert!(s.tick >= 150);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn 固定模式_東側路口比西側晚相位差秒() {
+        let h = start_with(&fixed_cfg());
+        let mut n = node();
+        let mut entered: [Vec<u32>; 2] = [Vec::new(), Vec::new()];
+        let mut prev = [false; 2];
+        for t in 0..230u32 {
+            drive_one(&h, &mut n).await;
+            let s = state(&h).await;
+            for j in Junction::ALL {
+                let now = is_green(s.intersections[j.index()].signal, 0);
+                if now && !prev[j.index()] {
+                    entered[j.index()].push(t);
+                }
+                prev[j.index()] = now;
+            }
+        }
+        assert!(entered[0].len() >= 2, "{entered:?}");
+        // 週期 = 3 × (30 + 3 + 1) = 102 秒；東側每次都比西側晚 10 秒進主線綠燈
+        for (i, w) in entered[0].iter().enumerate().skip(1) {
+            let e = entered[1].iter().find(|&&e| e >= *w).copied();
+            assert_eq!(e, Some(w + 10), "第 {i} 次：W {w}，E {e:?}（{entered:?}）");
+        }
+        assert_eq!(entered[0][2] - entered[0][1], 102);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn 感知離線時兩個路口都改用固定秒數() {
+        let h = start();
+        let mut n = node();
+        drive(&h, &mut n, 5).await;
+        assert!(state(&h).await.sensor.online);
+        // 之後都不上報：6 秒後判定離線，號誌照樣走，而且每個綠燈都是固定的 30 秒
+        secs(8).await;
+        assert!(!state(&h).await.sensor.online);
+        let t0 = state(&h).await.tick;
+        let mut totals = Vec::new();
+        for _ in 0..140 {
+            secs(1).await;
+            let s = state(&h).await;
+            for i in &s.intersections {
+                if matches!(i.signal, SignalState::Green { .. }) {
+                    totals.push(i.total_s);
+                }
+            }
+        }
+        assert!(state(&h).await.tick >= t0 + 140, "離線時號誌仍每秒推進");
+        assert!(totals.len() > 100);
+        // 剛離線時正在跑的那一個時相可能是智慧長度，之後的時相一定是固定秒數
+        let tail = &totals[totals.len() / 2..];
+        assert!(tail.iter().all(|&t| t == 30), "{tail:?}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn 相同種子的兩次即時模擬結果完全相同() {
+        async fn run_once() -> String {
+            let h = start();
+            let mut n = node();
+            drive(&h, &mut n, 90).await;
+            let s = state(&h).await;
+            assert!(s.intersections.iter().all(|i| i.arrived > 0));
+            serde_json::to_string(&(s.intersections, s.link, s.weaving_conflicts)).unwrap()
+        }
+        let a = run_once().await;
+        let b = run_once().await;
+        assert_eq!(a, b);
+    }
+
+    // ───────────── 行人 ─────────────
+
+    #[tokio::test(start_paused = true)]
+    async fn 行人_改善後西側右轉動線立刻停止_重複按視為受理() {
+        let h = start();
+        let mut n = node();
+        drive(&h, &mut n, 3).await;
+        let msg = h.control(Control::Pedestrian).await.unwrap().unwrap();
+        assert!(msg.contains("立刻停止 12 秒"), "{msg}");
+        let s = state(&h).await;
+        assert_eq!(s.intersections[0].ped_hold_s, 12);
+        assert_eq!(s.intersections[1].ped_hold_s, 0, "只有西側路口有行人");
+        assert!(!s.pedestrian_pending);
+        let msg = h.control(Control::Pedestrian).await.unwrap().unwrap();
+        assert!(msg.contains("不重複"), "{msg}");
+        // 回應給 Pi 的 release 在停止期間少了兩條右轉動線
+        let ack = drive_one(&h, &mut n).await;
+        assert!(ack.signals[0].ped_hold_s > 0);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn 行人_現況排進行人時相_全路口紅燈() {
+        let mut cfg = Config::default();
+        cfg.sim.layout = Layout::Before;
+        let h = start_with(&cfg);
+        let mut n = node_with(
+            SimConfig {
+                layout: Layout::Before,
+                ..SimConfig::default()
+            },
+            100,
+        );
+        drive(&h, &mut n, 3).await;
+        let msg = h.control(Control::Pedestrian).await.unwrap().unwrap();
+        assert!(msg.contains("已排入"), "{msg}");
+        assert!(state(&h).await.pedestrian_pending);
+        let mut seen = false;
+        for _ in 0..90 {
+            drive_one(&h, &mut n).await;
+            let s = state(&h).await;
+            if let SignalState::Pedestrian { .. } = s.intersections[0].signal {
+                seen = true;
+                assert!(s.intersections[0].release.is_empty(), "行人時相全紅");
+                assert!(!s.pedestrian_pending);
+                break;
+            }
+        }
+        assert!(seen, "90 秒內應輪到行人時相");
+    }
+
+    // ───────────── 救護車（兩條路線） ─────────────
+
+    #[tokio::test(start_paused = true)]
+    async fn 救護車南向下匝道_只讓西側路口讓路_並記錄通過時間() {
+        let h = start();
+        let mut events = h.subscribe_events();
+        let mut n = node();
+        drive(&h, &mut n, 3).await;
+        let msg = h
+            .control(Control::Ambulance(Direction::NorthSouth))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(msg.contains("西側路口"), "{msg}");
+        let s = state(&h).await;
+        let a = s.ambulance.unwrap();
+        assert_eq!((a.direction, a.prioritized), (Direction::NorthSouth, true));
+        assert_eq!(
+            h.control(Control::Ambulance(Direction::EastWest))
+                .await
+                .unwrap(),
+            Err(ControlError::AmbulanceBusy)
+        );
+        let mut saw_priority = false;
+        for _ in 0..40 {
+            drive_one(&h, &mut n).await;
+            let s = state(&h).await;
+            saw_priority |= matches!(s.intersections[0].signal, SignalState::Ambulance { .. });
+            if s.ambulance.is_none() {
+                break;
+            }
+        }
+        let s = state(&h).await;
+        assert!(s.ambulance.is_none(), "通過後事件結束");
+        assert!(saw_priority, "西側路口應給救護車優先綠燈");
+        assert!(s.last_ambulance_transit_s.is_some());
+        let evs = drain(&mut events);
+        assert!(
+            evs.iter()
+                .all(|e| !(e.kind == EventKind::Ambulance && e.junction == Some(Junction::E))),
+            "南向下匝道不經過東側路口"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn 救護車中正一路東行_東側路口在進連接段後延遲_行駛時間減四秒_才請求() {
+        let h = start();
+        let mut events = h.subscribe_events();
+        let mut n = node();
+        drive(&h, &mut n, 3).await;
+        let _ = drain(&mut events);
+        h.control(Control::Ambulance(Direction::EastWest))
+            .await
+            .unwrap()
+            .unwrap();
+
+        let mut t_w_passed = None;
+        let mut t_e_request = None;
+        let mut e_amb_state = false;
+        for t in 0..80u32 {
+            drive_one(&h, &mut n).await;
+            for e in drain(&mut events) {
+                if e.kind == EventKind::Ambulance {
+                    if e.junction == Some(Junction::W) && e.text.contains("駛進連接段") {
+                        t_w_passed = Some(t);
+                    }
+                    if e.junction == Some(Junction::E)
+                        && t_e_request.is_none()
+                        && !e.text.contains("已通過")
+                    {
+                        t_e_request = Some(t);
+                    }
+                }
+            }
+            let s = state(&h).await;
+            e_amb_state |= matches!(s.intersections[1].signal, SignalState::Ambulance { .. });
+            if s.ambulance.is_none() {
+                break;
+            }
+        }
+        let (w, e) = (
+            t_w_passed.expect("W 通過"),
+            t_e_request.expect("E 收到請求"),
+        );
+        let link_travel = Config::default().sim.link_travel_s;
+        let delay = e - w;
+        // 引擎在連接段行駛時間減四秒後發請求；事件以每秒取樣，容許一秒誤差
+        assert!(
+            (link_travel - 4..=link_travel - 3).contains(&delay),
+            "W 通過後 {delay} 秒 E 才請求（行駛 {link_travel} 秒）"
+        );
+        assert!(e_amb_state || t_e_request.is_some());
+        let s = state(&h).await;
+        assert!(s.ambulance.is_none());
+        assert!(s.last_ambulance_transit_s.is_some());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn 固定配時救護車不優先_仍記錄通過時間() {
+        let h = start_with(&fixed_cfg());
+        let mut n = node();
+        drive(&h, &mut n, 3).await;
+        let msg = h
+            .control(Control::Ambulance(Direction::EastWest))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(msg.contains("固定配時不提供優先"), "{msg}");
+        assert_eq!(
+            state(&h).await.ambulance.map(|a| a.prioritized),
+            Some(false)
+        );
+        let mut saw_amb_state = false;
+        for _ in 0..160 {
+            drive_one(&h, &mut n).await;
+            let s = state(&h).await;
+            saw_amb_state |= s
+                .intersections
+                .iter()
+                .any(|i| matches!(i.signal, SignalState::Ambulance { .. }));
+            if s.ambulance.is_none() {
+                break;
+            }
+        }
+        let s = state(&h).await;
+        assert!(!saw_amb_state, "固定配時不會出現救護車優先時相");
+        assert!(s.ambulance.is_none(), "最後仍會通過");
+        assert!(s.last_ambulance_transit_s.is_some());
+    }
+
+    // ───────────── 車道配置切換 ─────────────
+
+    #[tokio::test(start_paused = true)]
+    async fn 切換車道配置_兩台狀態機依新時相表重建() {
+        let h = start();
+        let mut n = node();
+        drive(&h, &mut n, 40).await;
+        let mut events = h.subscribe_events();
+        let before = state(&h).await;
+        assert_eq!(before.layout, Layout::After);
+        assert_eq!(before.intersections[0].phases.len(), 3);
+
+        let t = TrafficSettings {
+            layout: Layout::Before,
+            ..traffic_150()
+        };
+        h.control(Control::SetTraffic(t)).await.unwrap().unwrap();
+        let s = state(&h).await;
+        assert_eq!(s.layout, Layout::Before);
+        assert_eq!(s.traffic_desired, t);
+        for i in &s.intersections {
+            assert_eq!(i.phases.len(), 2, "現況只有兩個時相");
+            assert!(is_green(i.signal, 0) || matches!(i.signal, SignalState::Green { .. }));
+        }
+        assert!(
+            is_green(s.intersections[0].signal, 0),
+            "重建後從主線綠燈開始"
+        );
+        let evs = drain(&mut events);
+        assert!(evs.iter().any(|e| e.kind == EventKind::Layout), "{evs:?}");
+
+        // 感知層下一筆上報之後套用新配置，回報的 traffic_applied 跟著變
+        drive(&h, &mut n, 3).await;
+        let s = state(&h).await;
+        assert_eq!(s.traffic_applied, Some(t));
+        // 之後的燈號與放行集合都用現況的時相表
+        for i in &s.intersections {
+            assert_eq!(
+                i.release,
+                geo::release_mask(i.junction, Layout::Before, &i.signal)
+            );
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn 感知層重啟時沒調過設定就採用感知層的車道配置() {
+        let h = start();
+        let mut n = node();
+        drive(&h, &mut n, 2).await;
+        assert_eq!(state(&h).await.layout, Layout::After);
+        // 使用者沒調過任何車流設定；新的感知層以現況啟動
+        let mut restarted = node_with(
+            SimConfig {
+                layout: Layout::Before,
+                ..SimConfig::default()
+            },
+            101,
+        );
+        let ack = h.report(restarted.tick(now_ms()).report).await.unwrap();
+        assert!(
+            ack.commands
+                .iter()
+                .all(|c| !matches!(c.kind, CommandKind::SetTraffic(_))),
+            "沒調過就不補送車流設定：{:?}",
+            ack.commands
+        );
+        secs(1).await;
+        let s = state(&h).await;
+        assert_eq!(s.layout, Layout::Before, "跟著感知層");
+        assert_eq!(s.intersections[0].phases.len(), 2);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn 感知層重啟後補送使用者調過的車流設定() {
+        let h = start();
+        let mut n = node();
+        drive(&h, &mut n, 2).await;
+        h.control(Control::SetTraffic(traffic_150()))
+            .await
+            .unwrap()
+            .unwrap();
+        drive(&h, &mut n, 3).await;
+        assert_eq!(n.sim().traffic_settings(), traffic_150());
+
+        let mut restarted = node_with(SimConfig::default(), 102);
+        let ack = h.report(restarted.tick(now_ms()).report).await.unwrap();
+        let sent: Vec<_> = ack
+            .commands
+            .iter()
+            .filter_map(|c| match c.kind {
+                CommandKind::SetTraffic(t) => Some(t),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(sent, [traffic_150()]);
+    }
+
+    // ───────────── 情境、冷卻、重置 ─────────────
 
     fn set_scenario_cmds(ack: &ReportAck) -> Vec<Scenario> {
         ack.commands
@@ -1364,308 +1978,109 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn 感知層連上時情境與期望不同_經下行指令改過來() {
-        // controller 是情境的權威：期望離峰，模擬器以預設的尖峰啟動
         let mut cfg = Config::default();
         cfg.sim.scenario = Scenario::OffPeakBalanced;
         let h = start_with(&cfg);
         let mut n = node();
         assert_eq!(n.sim().scenario(), Scenario::PeakAsymmetric);
-
         let ack = h.report(n.tick(now_ms()).report).await.unwrap();
         assert_eq!(set_scenario_cmds(&ack), [Scenario::OffPeakBalanced]);
         n.apply_ack(&ack);
         assert_eq!(n.sim().scenario(), Scenario::OffPeakBalanced);
-
-        // 下一筆上報確認已套用 → 指令不再重送，儀表板顯示的是感知層實際套用的
         let ack = h.report(n.tick(now_ms()).report).await.unwrap();
         assert!(ack.commands.is_empty(), "{:?}", ack.commands);
         secs(1).await;
-        let s = h.snapshot().await.unwrap().state;
-        assert_eq!(s.sensor.scenario_applied, Some(Scenario::OffPeakBalanced));
+        assert_eq!(
+            state(&h).await.sensor.scenario_applied,
+            Some(Scenario::OffPeakBalanced)
+        );
     }
 
     #[tokio::test(start_paused = true)]
-    async fn 感知層重連時情境與期望不同_補送情境指令() {
+    async fn 救護車與情境有二十秒全站冷卻_各算各的() {
         let h = start();
         let mut n = node();
         drive(&h, &mut n, 2).await;
-
-        // 使用者切到離峰，但感知層還沒套用就重啟了（新的 boot_id、情境回到尖峰）
-        h.control(Control::SetScenario(Scenario::OffPeakBalanced))
+        h.control(Control::SetScenario(Scenario::Surge))
             .await
             .unwrap()
             .unwrap();
-        let mut restarted = SensorNode::new(SimConfig::default(), 1, 101, Scenario::PeakAsymmetric);
-        let ack = h.report(restarted.tick(now_ms()).report).await.unwrap();
-        assert_eq!(
-            set_scenario_cmds(&ack),
-            [Scenario::OffPeakBalanced],
-            "重連的感知層要被拉回期望的情境，而且只補一筆"
-        );
-        restarted.apply_ack(&ack);
-        assert_eq!(restarted.sim().scenario(), Scenario::OffPeakBalanced);
+        let err = h
+            .control(Control::SetScenario(Scenario::PeakAsymmetric))
+            .await
+            .unwrap()
+            .unwrap_err();
+        assert_eq!(err, ControlError::Cooldown { retry_after_s: 20 });
+        assert_eq!(state(&h).await.cooldown.scenario_s, 20);
+        h.control(Control::Ambulance(Direction::NorthSouth))
+            .await
+            .unwrap()
+            .unwrap();
+        drive(&h, &mut n, 21).await;
+        h.control(Control::SetScenario(Scenario::PeakAsymmetric))
+            .await
+            .unwrap()
+            .unwrap();
     }
 
     #[tokio::test(start_paused = true)]
-    async fn 連線實測資訊進健康狀態_離線後保留最後一筆() {
-        let h = start();
-        let health = h.watch_health();
-        assert!(health.borrow().sensor.transport.is_none(), "還沒連上過");
-
-        let peer: SocketAddr = "127.0.0.1:40000".parse().unwrap();
-        h.handshake(Handshake {
-            peer,
-            peer_sha256: "ab".repeat(32),
-            dtls_version: "DTLS 1.3".to_owned(),
-        })
-        .await;
-        secs(1).await;
-        let t = health
-            .borrow()
-            .sensor
-            .transport
-            .clone()
-            .expect("握手後就有");
-        assert_eq!(t.handshakes, 1);
-        assert_eq!(t.peer, "127.0.0.1:40000");
-        assert_eq!(t.dtls_version, "DTLS 1.3");
-        assert_eq!(t.report_cbor_bytes, 0, "還沒收到上報");
-        assert_eq!(t.rtt_us, None);
-        assert_eq!(health.borrow().sensor.link, "test");
-
-        // 一筆上報（帶感知層量到的往返時間）與它的位元組數
-        let mut n = node();
-        let mut report = n.tick(now_ms()).report;
-        report.last_rtt_us = Some(777);
-        h.report(report).await.unwrap();
-        h.wire_sample(WireSample {
-            report_cbor_bytes: 120,
-            report_json_bytes: 380,
-            ack_cbor_bytes: 40,
-        })
-        .await;
-        secs(1).await;
-        let t = health.borrow().sensor.transport.clone().unwrap();
-        assert_eq!(
-            (t.report_cbor_bytes, t.report_json_bytes, t.ack_cbor_bytes),
-            (120, 380, 40)
-        );
-        assert_eq!(t.rtt_us, Some(777));
-        assert!(health.borrow().sensor.online);
-
-        // 重新握手：次數加一，位元組數沿用到下一筆上報
-        h.handshake(Handshake {
-            peer,
-            peer_sha256: "ab".repeat(32),
-            dtls_version: "DTLS 1.3".to_owned(),
-        })
-        .await;
-        secs(1).await;
-        assert_eq!(
-            health
-                .borrow()
-                .sensor
-                .transport
-                .as_ref()
-                .unwrap()
-                .handshakes,
-            2
-        );
-
-        // 停止上報：5 秒後離線，最後一筆連線資訊還在
-        secs(8).await;
-        let sensor = health.borrow().sensor.clone();
-        assert!(!sensor.online);
-        let t = sensor.transport.unwrap();
-        assert_eq!(t.report_cbor_bytes, 120);
-        assert_eq!(t.rtt_us, Some(777));
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn 車道資訊進狀態_智慧配時吃關鍵車道() {
+    async fn reset_恢復預設_不清救護車冷卻_自己也有冷卻() {
         let h = start();
         let mut n = node();
-        // 跑 20 秒，讓兩向都累積一些車
-        drive(&h, &mut n, 20).await;
-        let s = h.snapshot().await.unwrap().state;
-        assert_eq!(s.lanes_per_approach, 2);
-        assert_eq!(s.lanes.len(), 8);
-        let total: u32 = s.lanes.iter().map(|l| l.queue).sum();
-        assert_eq!(total, s.queues.ns + s.queues.ew);
-        for lane in &s.lanes {
-            assert!(lane.head.len() <= 8 && lane.head.len() <= lane.queue as usize);
-        }
-        assert_eq!(s.critical_queues, n.sim().critical_queues());
-        assert!(
-            s.critical_queues.ns < s.queues.ns || s.queues.ns <= 1,
-            "關鍵車道（{}）應小於整軸總和（{}）",
-            s.critical_queues.ns,
-            s.queues.ns
-        );
-        assert_eq!(s.report_seq, 20);
-    }
+        drive(&h, &mut n, 30).await;
+        h.control(Control::SetTraffic(TrafficSettings {
+            layout: Layout::Before,
+            ..traffic_150()
+        }))
+        .await
+        .unwrap()
+        .unwrap();
+        h.control(Control::SetTiming(TimingSetting {
+            fixed_green_s: 45,
+            smart_max_green_s: 80,
+            fixed_offset_s: 20,
+        }))
+        .await
+        .unwrap()
+        .unwrap();
+        h.control(Control::Ambulance(Direction::NorthSouth))
+            .await
+            .unwrap()
+            .unwrap();
+        drive(&h, &mut n, 3).await;
+        assert_eq!(state(&h).await.layout, Layout::Before);
 
-    #[test]
-    fn 關鍵車道決定智慧配時的輸入() {
-        // 北 [3, 9]、南 [4, 1]、東 [0, 2]、西 [6, 0]：整軸 17 與 8，關鍵車道 9 與 6
-        let mut r = node().tick(0).report;
-        r.lanes_per_approach = 2;
-        r.lane_queues = vec![3, 9, 4, 1, 0, 2, 6, 0];
-        r.lane_heads = vec![0; 8];
-        r.queues = PerDir::new(17, 8);
-        assert_eq!(r.critical_lane_queues(), PerDir::new(9, 6));
-
-        // 餵給狀態機：南北綠燈 green = clamp(10 + 9 × 2) = 28，不是 clamp(10 + 17 × 2) = 44
-        let mut m = Machine::new(Config::default().timing, Mode::Smart);
-        let crit = r.critical_lane_queues();
-        // 跑到東西綠燈：南北先因對向（東西）關鍵車道 6 ≤ 15 不提前切換，南北在 30 秒固定綠燈結束
-        let mut first_ew_green = None;
-        for _ in 0..80 {
-            m.tick(Some(crit));
-            if let SignalState::EastWestGreen { remaining } = m.state() {
-                first_ew_green = Some(remaining);
-                break;
-            }
-        }
-        // 東西綠燈秒數 = clamp(10 + 東西關鍵車道 6 × 2) = 22
-        assert_eq!(first_ew_green, Some(22));
-        // 若誤用整軸總和：clamp(10 + 8 × 2) = 26
-        assert_ne!(first_ew_green, Some(26));
-    }
-
-    #[test]
-    fn 感知層與_controller_的車道設定不同時才有警告() {
-        let expected = ExpectedSim::from_config(&Config::default());
-        let health = node().health(0, 0, "x");
-        assert_eq!(expected.mismatch(&health), None, "預設值一致");
-
-        let mut other = health.clone();
-        other.lanes_per_approach = Some(3);
-        let w = expected.mismatch(&other).expect("車道數不同要警告");
-        assert!(w.contains("車道 3") && w.contains("車道 2"), "{w}");
-        let mut other = health.clone();
-        other.turn_left_pm = Some(300);
-        assert!(expected.mismatch(&other).is_some());
-        // 舊格式（沒有車道設定）不警告
-        let mut old = health;
-        old.lanes_per_approach = None;
-        old.turn_left_pm = None;
-        assert_eq!(expected.mismatch(&old), None);
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn 感知層的車道設定進健康狀態() {
-        let h = start();
-        let mut n = node();
-        h.report(n.tick(now_ms()).report).await.unwrap();
-        h.sensor_health(n.health(now_ms(), 5, "1.0")).await;
-        secs(1).await;
-        let health = h.watch_health();
-        let sensor = health.borrow().sensor.clone();
-        assert_eq!(sensor.lanes_per_approach, Some(2));
-        assert_eq!(sensor.turn_left_pm, Some(200));
-        assert_eq!(sensor.left_turn_headway_s, Some(4));
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn 感知層重啟後序號重新算_不會被當成舊封包() {
-        let h = start();
-        let mut n = node();
-        drive(&h, &mut n, 10).await;
-        // 重啟：新的 boot_id，序號從 1 開始
-        let mut restarted = SensorNode::new(SimConfig::default(), 1, 101, Scenario::PeakAsymmetric);
-        let report = restarted.tick(now_ms()).report;
-        assert_eq!(report.seq, 1);
-        h.report(report).await.unwrap();
-        secs(1).await;
-        assert!(h.snapshot().await.unwrap().state.sensor.online);
-        // 健康狀態每 5 秒發布一次，等它更新後確認沒有被算成遲到封包
-        let health = h.watch_health();
-        secs(5).await;
-        assert_eq!(health.borrow().sensor.reports_stale, 0);
-        assert_eq!(health.borrow().sensor.reports_received, 11);
-    }
-
-    // ───────────── 即時車流設定、配時設定、模擬斷線 ─────────────
-
-    fn traffic_150() -> TrafficSettings {
-        TrafficSettings {
-            volume_pct: 150,
-            turn_left_pct: 25,
-            turn_right_pct: 15,
-            lanes_per_approach: 3,
-            random_pedestrians: false,
-            random_ambulances: false,
-        }
-    }
-
-    /// 收集目前為止廣播的事件文字。
-    fn drain_events(rx: &mut broadcast::Receiver<Arc<LiveEvent>>) -> Vec<String> {
-        let mut v = Vec::new();
-        while let Ok(e) = rx.try_recv() {
-            v.push(e.text.clone());
-        }
-        v
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn 車流設定經下行指令到感知層_回報實際套用中的_執行中改車道數排隊不變() {
-        let h = start();
-        let mut events = h.subscribe_events();
-        let mut n = node();
-        drive(&h, &mut n, 15).await;
-        let s = h.snapshot().await.unwrap().state;
+        // 先過 reset 自己的冷卻（沒按過，所以直接可以按）
+        h.control(Control::Reset).await.unwrap().unwrap();
+        let s = state(&h).await;
         assert_eq!(s.traffic_desired, TrafficSettings::default());
-        assert_eq!(s.traffic_applied, Some(TrafficSettings::default()));
-        assert_eq!(s.lanes_per_approach, 2);
-        let queues_before = n.sim().queues();
-        let arrived_before = s.arrived;
-        let _ = drain_events(&mut events);
-
-        let msg = h
-            .control(Control::SetTraffic(traffic_150()))
+        assert_eq!(s.timing, TimingSetting::default());
+        assert_eq!(s.layout, Layout::After, "車道配置也恢復預設");
+        assert_eq!(s.intersections[0].phases.len(), 3);
+        assert!(s.ambulance.is_none());
+        assert_eq!(s.cooldown.reset_s, 20);
+        assert!(s.cooldown.ambulance_s > 0, "reset 不清救護車冷卻");
+        assert!(s.cooldown.traffic_s > 0 && s.cooldown.timing_s > 0);
+        assert!(h.snapshot().await.unwrap().history.is_empty());
+        let err = h.control(Control::Reset).await.unwrap().unwrap_err();
+        assert!(matches!(err, ControlError::Cooldown { .. }), "{err:?}");
+        let err = h
+            .control(Control::Ambulance(Direction::EastWest))
             .await
             .unwrap()
-            .unwrap();
-        assert_eq!(msg, "車流設定：流量 150%、左轉 25%、右轉 15%、每向 3 車道");
-        assert_eq!(drain_events(&mut events), [msg]);
-        let s = h.snapshot().await.unwrap().state;
-        assert_eq!(s.traffic_desired, traffic_150());
-        assert_eq!(
-            s.traffic_applied,
-            Some(TrafficSettings::default()),
-            "感知層還沒套用，不能顯示按下去的"
-        );
-        assert_eq!(s.cooldown.traffic_s, 20);
+            .unwrap_err();
+        assert!(matches!(err, ControlError::Cooldown { .. }), "{err:?}");
 
-        // 下一筆上報的回應帶指令 → 感知層套用（同一個 tick 內）→ 再下一筆上報回報已套用
-        let out = n.tick(now_ms());
-        let ack = h.report(out.report).await.unwrap();
-        assert!(
-            ack.commands
-                .iter()
-                .any(|c| c.kind == CommandKind::SetTraffic(traffic_150()))
-        );
-        let q_before_apply = n.sim().queues();
-        n.apply_ack(&ack);
-        assert_eq!(n.sim().lanes_per_approach(), 3);
+        // 感知層收到 Reset 與預設車流設定，下一筆起累計值從頭算
+        drive(&h, &mut n, 3).await;
+        assert_eq!(n.sim().traffic_settings(), TrafficSettings::default());
         assert_eq!(
-            n.sim().queues(),
-            q_before_apply,
-            "執行中改車道數，排隊台數不變"
+            state(&h).await.traffic_applied,
+            Some(TrafficSettings::default())
         );
-        assert!(q_before_apply.ns + q_before_apply.ew > 0 || queues_before.ns == 0);
-        secs(1).await;
-        drive(&h, &mut n, 2).await;
-        let s = h.snapshot().await.unwrap().state;
-        assert_eq!(s.traffic_applied, Some(traffic_150()));
-        assert_eq!(s.lanes_per_approach, 3, "狀態的車道數跟著感知層");
-        assert_eq!(s.lanes.len(), 12);
-        assert!(s.arrived.ns >= arrived_before.ns, "累計統計不歸零");
-        // 已確認套用，指令不再重送
-        let ack = h.report(n.tick(now_ms()).report).await.unwrap();
-        assert!(ack.commands.is_empty(), "{:?}", ack.commands);
     }
+
+    // ───────────── 車流、配時、斷線 ─────────────
 
     #[tokio::test(start_paused = true)]
     async fn 車流設定不合法回錯誤_不吃冷卻_冷卻中回_retry_after() {
@@ -1673,8 +2088,7 @@ mod tests {
         let mut n = node();
         drive(&h, &mut n, 2).await;
         let bad = TrafficSettings {
-            turn_left_pct: 40,
-            turn_right_pct: 40,
+            volume_pct: 130,
             ..traffic_150()
         };
         let err = h
@@ -1682,173 +2096,106 @@ mod tests {
             .await
             .unwrap()
             .unwrap_err();
-        assert_eq!(
-            err,
-            ControlError::Invalid("左轉＋右轉不可超過 70%（目前 80%）".to_owned())
-        );
-        // 不合法的請求不會啟動冷卻
+        assert!(matches!(err, ControlError::Invalid(m) if m.contains("25%")));
+        assert_eq!(state(&h).await.cooldown.traffic_s, 0, "不合法不吃冷卻");
+
         h.control(Control::SetTraffic(traffic_150()))
             .await
             .unwrap()
             .unwrap();
         let err = h
-            .control(Control::SetTraffic(TrafficSettings::default()))
+            .control(Control::SetTraffic(traffic_150()))
             .await
             .unwrap()
             .unwrap_err();
         assert_eq!(err, ControlError::Cooldown { retry_after_s: 20 });
-        // 冷卻各算各的：配時與情境不受影響
-        h.control(Control::SetTiming(TimingSetting::default()))
-            .await
-            .unwrap()
-            .unwrap();
         drive(&h, &mut n, 21).await;
-        h.control(Control::SetTraffic(TrafficSettings::default()))
+        h.control(Control::SetTraffic(traffic_150()))
             .await
             .unwrap()
             .unwrap();
     }
 
     #[tokio::test(start_paused = true)]
-    async fn 舊版感知層不認得車流設定_回_sensor_outdated() {
+    async fn 舊版感知層不認得車流設定_回_sensor_outdated_之後有合法上報就恢復() {
         let h = start();
         let mut n = node();
-        let mut report = n.tick(now_ms()).report;
-        report.traffic_applied = None; // 舊版感知層沒有這個欄位
-        h.report(report).await.unwrap();
+        drive(&h, &mut n, 2).await;
+        h.version_rejected().await;
         let err = h
             .control(Control::SetTraffic(traffic_150()))
             .await
             .unwrap()
             .unwrap_err();
         assert_eq!(err, ControlError::SensorOutdated);
-        assert_eq!(
-            h.snapshot().await.unwrap().state.traffic_applied,
-            None,
-            "舊感知層沒有就是 None"
-        );
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn 感知層重啟後補送使用者調過的車流設定_沒調過就採用感知層的() {
-        let h = start();
-        let mut n = node();
-        drive(&h, &mut n, 2).await;
+        assert_eq!(state(&h).await.cooldown.traffic_s, 0);
+        assert_eq!(state(&h).await.layout, Layout::After, "擋下時不重建號誌");
+        drive(&h, &mut n, 1).await;
         h.control(Control::SetTraffic(traffic_150()))
             .await
             .unwrap()
             .unwrap();
-        drive(&h, &mut n, 2).await;
-
-        // 感知層重啟（新的 boot_id，回到預設車道）
-        let mut restarted = SensorNode::new(SimConfig::default(), 1, 101, Scenario::PeakAsymmetric);
-        let ack = h.report(restarted.tick(now_ms()).report).await.unwrap();
-        assert!(
-            ack.commands
-                .iter()
-                .any(|c| c.kind == CommandKind::SetTraffic(traffic_150())),
-            "{:?}",
-            ack.commands
-        );
-        restarted.apply_ack(&ack);
-        assert_eq!(restarted.sim().lanes_per_approach(), 3);
-
-        // 沒調過的 controller：採用感知層自己的設定，不補送
-        let h2 = start();
-        let cfg3 = SimConfig {
-            lanes_per_approach: 3,
-            ..SimConfig::default()
-        };
-        let mut n3 = SensorNode::new(cfg3, 1, 100, Scenario::PeakAsymmetric);
-        let ack = h2.report(n3.tick(now_ms()).report).await.unwrap();
-        assert!(ack.commands.is_empty(), "{:?}", ack.commands);
-        let s = h2.snapshot().await.unwrap().state;
-        assert_eq!(s.traffic_desired.lanes_per_approach, 3);
+        secs(5).await;
+        assert_eq!(h.watch_health().borrow().sensor.reports_version_rejected, 1);
     }
 
     #[tokio::test(start_paused = true)]
-    async fn 配時設定從下一個時相開始生效() {
+    async fn 一開始就只有舊版封包_沒有合法上報_也是_sensor_outdated() {
         let h = start();
+        h.version_rejected().await;
+        let err = h
+            .control(Control::SetTraffic(traffic_150()))
+            .await
+            .unwrap()
+            .unwrap_err();
+        assert_eq!(err, ControlError::SensorOutdated);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn 配時設定從下一個時相開始生效_不合法被擋() {
+        let h = start_with(&fixed_cfg());
         let mut n = node();
-        h.control(Control::SetMode(Mode::Fixed))
-            .await
-            .unwrap()
-            .unwrap();
-        drive(&h, &mut n, 3).await;
-        let s = h.snapshot().await.unwrap().state;
-        assert!(matches!(s.signal, SignalState::NorthSouthGreen { .. }));
-        assert_eq!(s.phase_total_s, 30);
+        drive(&h, &mut n, 2).await;
+        let s = state(&h).await;
+        assert_eq!(s.intersections[0].total_s, 30);
 
-        let msg = h
-            .control(Control::SetTiming(TimingSetting {
-                fixed_green_s: 45,
-                smart_max_green_s: 80,
-            }))
-            .await
-            .unwrap()
-            .unwrap();
-        assert!(msg.contains("45") && msg.contains("80"), "{msg}");
-        let s = h.snapshot().await.unwrap().state;
-        assert_eq!(s.timing.fixed_green_s, 45);
-        assert_eq!(s.timing.smart_max_green_s, 80);
-        assert_eq!(s.cooldown.timing_s, 20);
-        assert_eq!(s.phase_total_s, 30, "進行中的時相不受影響");
-
-        // 南北綠燈跑完 → 黃燈 → 全紅 → 東西綠燈：這時才是 45 秒
-        let mut ew_total = None;
-        for _ in 0..45 {
-            drive(&h, &mut n, 1).await;
-            let s = h.snapshot().await.unwrap().state;
-            if matches!(s.signal, SignalState::EastWestGreen { .. }) {
-                ew_total = Some(s.phase_total_s);
-                break;
-            }
-        }
-        assert_eq!(ew_total, Some(45));
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn 配時設定不合法_或最長綠燈小於最短綠燈() {
-        let h = start();
-        let bad = |f, m| TimingSetting {
-            fixed_green_s: f,
-            smart_max_green_s: m,
+        let bad = TimingSetting {
+            fixed_green_s: 30,
+            smart_max_green_s: 60,
+            fixed_offset_s: 7,
         };
-        for (t, expect) in [
-            (bad(10, 60), "固定配時"),
-            (bad(30, 100), "智慧配時"),
-            (bad(33, 60), "5 秒"),
-        ] {
-            let err = h.control(Control::SetTiming(t)).await.unwrap().unwrap_err();
-            match err {
-                ControlError::Invalid(m) => assert!(m.contains(expect), "{m}"),
-                other => panic!("{other:?}"),
+        let err = h
+            .control(Control::SetTiming(bad))
+            .await
+            .unwrap()
+            .unwrap_err();
+        assert!(matches!(err, ControlError::Invalid(m) if m.contains("相位差")));
+        assert_eq!(state(&h).await.cooldown.timing_s, 0);
+
+        h.control(Control::SetTiming(TimingSetting {
+            fixed_green_s: 45,
+            smart_max_green_s: 80,
+            fixed_offset_s: 20,
+        }))
+        .await
+        .unwrap()
+        .unwrap();
+        let s = state(&h).await;
+        assert_eq!(s.timing.fixed_green_s, 45);
+        assert_eq!(s.intersections[0].total_s, 30, "目前這個時相不變");
+        assert!(is_green(s.intersections[0].signal, 0));
+        // 輪到下一個時相之後才是 45 秒
+        let mut totals = Vec::new();
+        for _ in 0..120 {
+            drive_one(&h, &mut n).await;
+            let s = state(&h).await;
+            if let SignalState::Green { phase, .. } = s.intersections[0].signal
+                && phase > 0
+            {
+                totals.push(s.intersections[0].total_s);
             }
         }
-        // 智慧最短綠燈設成 40，最長 30 就不行
-        let mut cfg = Config::default();
-        cfg.timing.min_green_s = 40;
-        let h = start_with(&cfg);
-        let err = h
-            .control(Control::SetTiming(bad(30, 30)))
-            .await
-            .unwrap()
-            .unwrap_err();
-        assert!(
-            matches!(&err, ControlError::Invalid(m) if m.contains("最短綠燈")),
-            "{err:?}"
-        );
-        // 不合法不吃冷卻
-        h.control(Control::SetTiming(bad(30, 50)))
-            .await
-            .unwrap()
-            .unwrap();
-        let err = h
-            .control(Control::SetTiming(bad(35, 50)))
-            .await
-            .unwrap()
-            .unwrap_err();
-        assert_eq!(err, ControlError::Cooldown { retry_after_s: 20 });
+        assert!(totals.contains(&45), "{totals:?}");
     }
 
     #[tokio::test(start_paused = true)]
@@ -1859,83 +2206,95 @@ mod tests {
         let mut events = h.subscribe_events();
         let mut n = node();
         drive(&h, &mut n, 2).await;
-        let _ = drain_events(&mut events);
+        let _ = drain(&mut events);
 
         h.control(Control::SensorOutage).await.unwrap().unwrap();
         assert!(gate.load(Ordering::Relaxed), "閘門關起來，datagram 被丟掉");
-        let s = h.snapshot().await.unwrap().state;
+        let s = state(&h).await;
         assert_eq!(s.outage_left_s, 10);
         assert_eq!(s.cooldown.outage_s, 60);
-        let texts = drain_events(&mut events);
         assert!(
-            texts.iter().any(|t| t.contains("模擬斷線開始")),
-            "{texts:?}"
+            drain(&mut events)
+                .iter()
+                .any(|e| e.text.contains("模擬斷線開始"))
         );
-
-        // 斷線期間沒有上報：5 秒後判定離線
         secs(6).await;
-        let s = h.snapshot().await.unwrap().state;
+        let s = state(&h).await;
         assert!(!s.sensor.online);
-        assert!(gate.load(Ordering::Relaxed));
         assert!((1..=5).contains(&s.outage_left_s), "{}", s.outage_left_s);
-        // 斷線中再按：冷卻
         let err = h.control(Control::SensorOutage).await.unwrap().unwrap_err();
         assert!(matches!(err, ControlError::Cooldown { .. }), "{err:?}");
-
         secs(5).await;
-        let s = h.snapshot().await.unwrap().state;
-        assert_eq!(s.outage_left_s, 0);
         assert!(!gate.load(Ordering::Relaxed), "結束後恢復接收");
-        let texts = drain_events(&mut events);
         assert!(
-            texts.iter().any(|t| t.contains("模擬斷線結束")),
-            "{texts:?}"
+            drain(&mut events)
+                .iter()
+                .any(|e| e.text.contains("模擬斷線結束"))
         );
-        assert!(s.cooldown.outage_s > 0, "冷卻還沒過");
-
-        // 恢復上報：回到線上
         drive(&h, &mut n, 1).await;
-        assert!(h.snapshot().await.unwrap().state.sensor.online);
-        // 冷卻 60 秒後才能再按
-        let err = h.control(Control::SensorOutage).await.unwrap().unwrap_err();
-        assert!(matches!(err, ControlError::Cooldown { .. }));
+        assert!(state(&h).await.sensor.online);
         secs(50).await;
         h.control(Control::SensorOutage).await.unwrap().unwrap();
     }
 
+    // ───────────── 健康狀態 ─────────────
+
     #[tokio::test(start_paused = true)]
-    async fn reset_把車流設定與配時設定恢復預設_並露出_reset_冷卻() {
+    async fn 感知層的設定進健康狀態_不一致才有警告() {
         let h = start();
         let mut n = node();
         drive(&h, &mut n, 2).await;
-        h.control(Control::SetTraffic(traffic_150()))
-            .await
-            .unwrap()
-            .unwrap();
-        h.control(Control::SetTiming(TimingSetting {
-            fixed_green_s: 45,
-            smart_max_green_s: 80,
-        }))
-        .await
-        .unwrap()
-        .unwrap();
-        drive(&h, &mut n, 3).await;
-        assert_eq!(n.sim().lanes_per_approach(), 3);
+        h.sensor_health(n.health(now_ms(), 5, "9.9.9")).await;
+        secs(1).await;
+        let health = h.watch_health().borrow().clone();
+        assert_eq!(health.sensor.layout, Some(Layout::After));
+        assert_eq!(
+            health.sensor.link_travel_s,
+            Some(Config::default().sim.link_travel_s)
+        );
+        assert_eq!(health.sensor.version.as_deref(), Some("9.9.9"));
 
-        h.control(Control::Reset).await.unwrap().unwrap();
-        let s = h.snapshot().await.unwrap().state;
-        assert_eq!(s.traffic_desired, TrafficSettings::default());
-        assert_eq!(s.timing, TimingSetting::default());
-        assert_eq!(s.cooldown.reset_s, 20);
-        // 感知層收到 Reset 與預設車流設定
+        let cfg = Config::default();
+        let expected = ExpectedSim::from_config(&cfg);
+        assert!(expected.mismatch(&n.health(now_ms(), 5, "x")).is_none());
+        let other = node_with(
+            SimConfig {
+                link_travel_s: 12,
+                ..SimConfig::default()
+            },
+            100,
+        );
+        let msg = expected.mismatch(&other.health(now_ms(), 5, "x")).unwrap();
+        assert!(
+            msg.contains("連接段行駛 12 秒") && msg.contains("連接段行駛 8 秒"),
+            "{msg}"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn 連線實測資訊進健康狀態_離線後保留最後一筆() {
+        let h = start();
+        let mut n = node();
+        h.handshake(Handshake {
+            peer: "127.0.0.1:5000".parse().unwrap(),
+            peer_sha256: "ab".repeat(32),
+            dtls_version: "DTLS 1.3".to_owned(),
+        })
+        .await;
         drive(&h, &mut n, 2).await;
-        assert_eq!(n.sim().traffic_settings(), TrafficSettings::default());
-        let s = h.snapshot().await.unwrap().state;
-        assert_eq!(s.traffic_applied, Some(TrafficSettings::default()));
-        assert_eq!(s.lanes_per_approach, 2);
-        // 狀態機也用預設秒數（重置後南北綠燈 = 固定/智慧預設，不是 45）
-        assert_ne!(s.phase_total_s, 45);
-        // 車流與配時的冷卻不因 reset 被清掉（獨立計算）
-        assert!(s.cooldown.traffic_s > 0 && s.cooldown.timing_s > 0);
+        h.wire_sample(WireSample {
+            report_cbor_bytes: 900,
+            report_json_bytes: 3000,
+            ack_cbor_bytes: 120,
+        })
+        .await;
+        secs(6).await;
+        let t = h.watch_health().borrow().sensor.transport.clone().unwrap();
+        assert_eq!((t.report_cbor_bytes, t.ack_cbor_bytes), (900, 120));
+        assert_eq!(t.handshakes, 1);
+        secs(10).await;
+        let health = h.watch_health().borrow().clone();
+        assert!(!health.sensor.online);
+        assert!(health.sensor.transport.is_some(), "離線後仍保留");
     }
 }

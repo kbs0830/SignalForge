@@ -1,4 +1,4 @@
-//! 根元件與資料流接線：快照、SSE、時鐘差、動畫主迴圈。
+//! 根元件與資料流接線：快照、SSE、時鐘差，畫面是暫時的文字狀態頁。
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -7,19 +7,13 @@ use std::time::Duration;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use signalforge_shared::api::{LiveState, StateSnapshot};
+use signalforge_shared::geo::{Arm, Junction, Link};
+use signalforge_shared::types::SignalState;
 
-use crate::anim::{frame_loop, perf_now, wall_now};
-use crate::experiment::{ExperimentPanel, refresh_experiments};
-use crate::gfx::{context_2d, fit_canvas};
-use crate::net::{
-    ConnStatus, StreamHandlers, fetch_health_timed, fetch_snapshot, open_stream,
-    read_transport_info,
-};
-use crate::state::{Refs, Rt, RtRef, Sig};
-use crate::ui::{
-    Banners, ChartPanel, ControlPanel, EventsPanel, FeaturesPanel, Header, PerfPanel, ScenePanel,
-    StatsPanel, Toasts,
-};
+use crate::anim::{perf_now, wall_now};
+use crate::link_fmt::{fmt_rtt, fmt_size_compare, short_fingerprint};
+use crate::net::{ConnStatus, StreamHandlers, fetch_health_timed, fetch_snapshot, open_stream};
+use crate::state::{Rt, RtRef, Sig};
 
 /// 超過這麼久沒收到 `state`（正常每秒一筆）就當作連線卡死，主動重連。
 const STALL_MS: f64 = 6000.0;
@@ -28,49 +22,146 @@ const CLOCK_SYNC_EVERY_MS: i32 = 30_000;
 #[component]
 pub fn App() -> impl IntoView {
     let sig = Sig::new();
-    let refs = Refs::new();
-    provide_context(sig);
-    provide_context(refs);
-
-    let rt: RtRef = Rc::new(RefCell::new(Rt::new()));
-    boot(&rt, sig, refs);
+    let rt: RtRef = Rc::new(RefCell::new(Rt::default()));
+    boot(&rt, sig);
 
     view! {
-        <div class="min-h-dvh">
-            <Header />
-            <main class="mx-auto flex max-w-[1520px] flex-col gap-3 px-3 pb-12 pt-3 sm:px-5 lg:gap-4">
-                <Banners />
-                <div class="flex flex-col gap-3 lg:grid lg:grid-cols-[minmax(0,1fr)_minmax(360px,420px)] lg:items-stretch lg:gap-4">
-                    <div class="contents min-w-0 lg:flex lg:flex-col lg:gap-4">
-                        <ScenePanel />
-                        <ChartPanel />
-                        <EventsPanel />
-                    </div>
-                    <div class="contents min-w-0 lg:flex lg:flex-col lg:gap-4">
-                        <StatsPanel />
-                        <ControlPanel />
-                        <PerfPanel />
-                    </div>
-                </div>
-                <ExperimentPanel />
-                <FeaturesPanel />
-            </main>
-            <Toasts />
-        </div>
+        <main class="mx-auto max-w-3xl px-4 py-6 font-mono text-sm">
+            <h1 class="text-lg font-bold">"SignalForge 中正路交流道"</h1>
+            <p class="mb-4 text-amber-400">"儀表板重寫中：目前只顯示文字狀態。"</p>
+            {move || match sig.live.get() {
+                None => view! { <p>"連線狀態：" {sig.conn.get().label()} "，等待第一筆資料…"</p> }
+                    .into_any(),
+                Some(st) => status_view(sig, &st).into_any(),
+            }}
+        </main>
     }
 }
 
-fn boot(rt: &RtRef, sig: Sig, refs: Refs) {
-    start_frame_loop(rt.clone(), sig, refs);
-    connect(rt.clone(), sig);
-    refresh_experiments(sig);
+/// 單一路口目前的時相文字，例如「綠燈 時相 2，剩 12 秒」。
+fn signal_text(sig: &SignalState) -> String {
+    let remaining = sig.remaining();
+    match sig {
+        SignalState::Green { phase, .. } => format!("綠燈 時相 {phase}，剩 {remaining} 秒"),
+        SignalState::Yellow { phase, .. } => format!("黃燈 時相 {phase}，剩 {remaining} 秒"),
+        SignalState::AllRed { .. } => format!("全紅，剩 {remaining} 秒"),
+        SignalState::Pedestrian { .. } => format!("行人時相，剩 {remaining} 秒"),
+        SignalState::Ambulance { phase, .. } => {
+            format!("救護車優先 時相 {phase}，剩 {remaining} 秒")
+        }
+    }
+}
 
-    // 開頁先抓一次快照：把折線圖填滿、場景擺好
+fn opt_ms(v: Option<f64>) -> String {
+    v.map_or_else(|| "—".to_string(), |v| format!("{v:.1} ms"))
+}
+
+fn status_view(sig: Sig, st: &LiveState) -> impl IntoView + use<> {
+    let junctions: Vec<_> = Junction::ALL
+        .iter()
+        .map(|&j| {
+            let i = st.intersection(j);
+            let queues: Vec<String> = i
+                .arms
+                .iter()
+                .map(|a| format!("{} {} 台", a.arm.label(), a.queue))
+                .collect();
+            debug_assert_eq!(i.arms.len(), Arm::ALL.len());
+            format!(
+                "{}：{}；排隊 {}",
+                j.label(),
+                signal_text(&i.signal),
+                queues.join("、")
+            )
+        })
+        .collect();
+    let links: Vec<_> = Link::ALL
+        .iter()
+        .map(|&l| {
+            let d = st.link.get(l);
+            format!(
+                "{}：占用 {}／{}（行駛中 {}，累計滿載 {} 秒）",
+                l.label(),
+                d.occupancy,
+                d.capacity,
+                d.in_transit,
+                d.full_s
+            )
+        })
+        .collect();
+    let ambulance = st.ambulance.map_or_else(
+        || "無".to_string(),
+        |a| {
+            format!(
+                "{}，{}，已等 {} 秒",
+                a.direction.label(),
+                if a.prioritized {
+                    "號誌讓路中"
+                } else {
+                    "未優先"
+                },
+                a.waited_s
+            )
+        },
+    );
+    let sensor = format!(
+        "{}，套用情境 {}",
+        if st.sensor.online { "線上" } else { "離線" },
+        st.sensor.scenario_applied.map_or("—", |s| s.label()),
+    );
+    let transport = sig
+        .health
+        .get()
+        .and_then(|h| h.sensor.transport)
+        .map_or_else(
+            || "尚無".to_string(),
+            |t| {
+                format!(
+                    "{}（{}），握手 {} 次，RTT {}，上報 {}，憑證 {}",
+                    t.protocol,
+                    t.dtls_version,
+                    t.handshakes,
+                    fmt_rtt(t.rtt_us),
+                    fmt_size_compare(t.report_cbor_bytes, t.report_json_bytes),
+                    short_fingerprint(&t.peer_sha256),
+                )
+            },
+        );
+    let link_name = sig
+        .health
+        .get()
+        .map_or_else(|| "—".to_string(), |h| h.sensor.link);
+
+    view! {
+        <ul class="space-y-1">
+            <li>"SSE：" {sig.conn.get().label()}</li>
+            <li>"tick：" {st.tick}</li>
+            <li>"模式：" {st.mode.label()}</li>
+            <li>"情境：" {st.scenario_desired.label()}</li>
+            <li>"車道配置：" {format!("{:?}", st.layout)}</li>
+            <li>"感測器：" {sensor}</li>
+            <li>"裝置段：" {link_name} "；" {transport}</li>
+            {junctions.into_iter().map(|t| view! { <li>{t}</li> }).collect_view()}
+            {links.into_iter().map(|t| view! { <li>{t}</li> }).collect_view()}
+            <li>"交織衝突：" {st.weaving_conflicts} " 次"</li>
+            <li>"救護車：" {ambulance}</li>
+            <li>
+                "推播延遲：最近 " {opt_ms(sig.latency_last.get())} "，平均 "
+                {opt_ms(sig.latency_avg.get())} "（" {sig.latency_n.get()} " 筆）"
+            </li>
+        </ul>
+    }
+}
+
+fn boot(rt: &RtRef, sig: Sig) {
+    connect(rt.clone(), sig);
+
+    // 開頁先抓一次快照：不用等第一筆 SSE
     {
         let rt = rt.clone();
         spawn_local(async move {
             match fetch_snapshot().await {
-                Ok(snap) => apply_snapshot(&rt, sig, snap, true),
+                Ok(snap) => apply_snapshot(&rt, sig, snap),
                 Err(e) => web_sys::console::warn_1(&format!("取得快照失敗：{e}").into()),
             }
         });
@@ -111,12 +202,6 @@ fn boot(rt: &RtRef, sig: Sig, refs: Refs) {
             Duration::from_secs(2),
         );
     }
-
-    // 傳輸協定與 WASM 大小：頁面載入一陣子後讀（Performance API 要等資源完成）
-    set_timeout(
-        move || sig.transport.set(read_transport_info()),
-        Duration::from_millis(1500),
-    );
 }
 
 async fn sleep_ms(ms: i32) {
@@ -145,20 +230,9 @@ async fn clock_sample(rt: &RtRef, sig: Sig) {
 
 // ---------------------------------------------------------------- 資料進來
 
-/// `initial`：開頁快照，同時擺好場景；重連後的補抓只更新折線圖歷史。
-fn apply_snapshot(rt: &RtRef, sig: Sig, snap: StateSnapshot, initial: bool) {
-    let now = perf_now();
-    let apply_state = initial && rt.borrow().state_recv_ms == 0.0;
-    {
-        let mut r = rt.borrow_mut();
-        if initial && !r.chart.is_empty() {
-            // SSE 已經先送來資料了，只補上更早的歷史，不覆蓋
-            r.chart.merge_history(&snap.history);
-        } else {
-            r.chart.set_history(&snap.history, now);
-        }
-    }
-    if apply_state {
+fn apply_snapshot(rt: &RtRef, sig: Sig, snap: StateSnapshot) {
+    // SSE 已經先送來資料就不覆蓋
+    if rt.borrow().state_recv_ms == 0.0 {
         handle_state(rt, sig, snap.state, false);
     }
 }
@@ -169,11 +243,7 @@ fn handle_state(rt: &RtRef, sig: Sig, st: LiveState, measure: bool) {
     let wall = wall_now();
     let lat = {
         let mut r = rt.borrow_mut();
-        r.scene.on_state(&st);
-        r.chart.push(st.tick, st.queues.ns, st.queues.ew, now);
         r.state_recv_ms = now;
-        r.remaining = f64::from(st.signal.remaining());
-        r.total = f64::from(st.phase_total_s);
         if measure && let Some(ms) = r.clock.latency_ms(wall, st.server_ms as f64) {
             // 時鐘差有 ±RTT/2 的誤差，量到負值當 0
             r.lat.push(ms.max(0.0));
@@ -194,23 +264,10 @@ fn handle_state(rt: &RtRef, sig: Sig, st: LiveState, measure: bool) {
 
 fn connect(rt: RtRef, sig: Sig) {
     let handlers = StreamHandlers {
-        on_open: {
-            let rt = rt.clone();
-            Rc::new(move || {
-                let resync = sig.ever_connected.get_untracked();
-                sig.ever_connected.set(true);
-                sig.conn.set(ConnStatus::Connected);
-                if resync {
-                    // 斷線期間錯過的歷史重新補抓
-                    let rt = rt.clone();
-                    spawn_local(async move {
-                        if let Ok(snap) = fetch_snapshot().await {
-                            apply_snapshot(&rt, sig, snap, false);
-                        }
-                    });
-                }
-            })
-        },
+        on_open: Rc::new(move || {
+            sig.ever_connected.set(true);
+            sig.conn.set(ConnStatus::Connected);
+        }),
         on_error: {
             let rt = rt.clone();
             Rc::new(move |closed| {
@@ -235,10 +292,7 @@ fn connect(rt: RtRef, sig: Sig) {
                 v.truncate(20);
             });
         }),
-        on_health: Rc::new(move |h| {
-            sig.health.set(Some(h));
-            sig.transport.set(read_transport_info());
-        }),
+        on_health: Rc::new(move |h| sig.health.set(Some(h))),
     };
 
     match open_stream(&handlers) {
@@ -262,62 +316,4 @@ fn reconnect(rt: &RtRef, sig: Sig) {
         ConnStatus::Connecting
     });
     connect(rt.clone(), sig);
-}
-
-// ---------------------------------------------------------------- 主動畫迴圈
-
-fn start_frame_loop(rt: RtRef, sig: Sig, refs: Refs) {
-    let mut last_ts: Option<f64> = None;
-    let mut draw_ema: Option<f64> = None;
-    frame_loop(move |ts| {
-        let raw = last_ts.map_or(0.0, |l| (ts - l) / 1000.0);
-        last_ts = Some(ts);
-        // 單幀最多推進 50 ms，避免切換分頁後瞬間跳一大段；中斷超過 1 秒就直接就位
-        let dt = raw.clamp(0.0, 0.05);
-        let resumed = raw > 1.0;
-
-        let t0 = perf_now();
-        let fps = {
-            let mut guard = rt.borrow_mut();
-            let r = &mut *guard;
-            if resumed {
-                r.scene.settle();
-                r.fps.restart();
-            }
-            r.scene.update(dt);
-
-            if let Some(canvas) = refs.scene.get_untracked() {
-                r.renderer.draw(&canvas, &r.scene);
-            }
-            if let Some(canvas) = refs.chart.get_untracked() {
-                if r.chart_ctx.is_none() {
-                    r.chart_ctx = context_2d(&canvas);
-                }
-                if let (Some(ctx), Some(fit)) = (r.chart_ctx.as_ref(), fit_canvas(&canvas)) {
-                    r.chart.draw(ctx, fit, t0, dt);
-                }
-            }
-            if let Some(bar) = refs.bar.get_untracked() {
-                let frac = if r.total > 0.0 && r.state_recv_ms > 0.0 {
-                    // 收到狀態後經過的時間（最多 1 秒，之後等下一筆）連續遞減
-                    let elapsed = ((t0 - r.state_recv_ms) / 1000.0).clamp(0.0, 1.0);
-                    ((r.remaining - elapsed) / r.total).clamp(0.0, 1.0)
-                } else {
-                    0.0
-                };
-                let el: &web_sys::HtmlElement = bar.as_ref();
-                let _ = el
-                    .style()
-                    .set_property("transform", &format!("scaleX({frac:.4})"));
-            }
-            r.fps.frame(ts)
-        };
-
-        let spent = perf_now() - t0;
-        draw_ema = Some(draw_ema.map_or(spent, |e| e + (spent - e) * 0.1));
-        if let Some(fps) = fps {
-            sig.fps.set(Some(fps));
-            sig.draw_ms.set(draw_ema);
-        }
-    });
 }

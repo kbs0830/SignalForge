@@ -1,4 +1,4 @@
-//! 效能實測的純計算：SSE 推播延遲（含時鐘差估計）與動畫幀率。
+//! 效能實測的純計算：SSE 推播延遲（含時鐘差估計）。
 //!
 //! 這裡不碰瀏覽器 API，時間都由呼叫端傳進來，方便在主機上寫單元測試。
 
@@ -90,42 +90,6 @@ impl LatencyStats {
     }
 }
 
-/// 由 rAF 時間戳統計幀率：每滿 `WINDOW_MS` 結算一次。
-#[derive(Debug, Default)]
-pub struct FpsMeter {
-    window_start: Option<f64>,
-    frames: u32,
-}
-
-const FPS_WINDOW_MS: f64 = 500.0;
-
-impl FpsMeter {
-    /// 每一幀呼叫一次，傳入 rAF 的時間戳（毫秒）。結算時回傳 fps。
-    pub fn frame(&mut self, ts_ms: f64) -> Option<f64> {
-        let Some(start) = self.window_start else {
-            self.window_start = Some(ts_ms);
-            self.frames = 0;
-            return None;
-        };
-        self.frames += 1;
-        let elapsed = ts_ms - start;
-        if elapsed >= FPS_WINDOW_MS {
-            let fps = f64::from(self.frames) * 1000.0 / elapsed;
-            self.window_start = Some(ts_ms);
-            self.frames = 0;
-            Some(fps)
-        } else {
-            None
-        }
-    }
-
-    /// 分頁被切到背景再回來等長時間中斷後，重新起算。
-    pub fn restart(&mut self) {
-        self.window_start = None;
-        self.frames = 0;
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -184,19 +148,5 @@ mod tests {
         assert_eq!(l.len(), LATENCY_WINDOW);
         assert_eq!(l.avg(), Some(10.0));
         assert_eq!(l.last(), Some(10.0));
-    }
-
-    #[test]
-    fn 幀率由時間戳計算() {
-        let mut f = FpsMeter::default();
-        let mut got = None;
-        // 60 fps：每 1000/60 ms 一幀
-        for i in 0..90 {
-            if let Some(v) = f.frame(f64::from(i) * 1000.0 / 60.0) {
-                got = Some(v);
-            }
-        }
-        let fps = got.expect("應該已結算過");
-        assert!((fps - 60.0).abs() < 3.0, "{fps}");
     }
 }

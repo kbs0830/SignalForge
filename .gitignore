@@ -38,3 +38,4 @@ desktop.ini
 
 # 封包擷取（含區網位址，不進版控）
 captures/
+.claude/worktrees/

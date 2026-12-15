@@ -23,8 +23,10 @@ use std::time::Instant;
 use anyhow::{Context, anyhow};
 use signalforge_shared::api::{
     ExperimentRequest, ExperimentSummary, ExperimentTimings, ExportFormat, ExportTable,
+    MODEL_INTERCHANGE,
 };
 use signalforge_shared::sim::SimConfig;
+use signalforge_shared::traffic::{TimingSetting, TrafficSettings};
 use tokio::sync::{Mutex, OwnedMutexGuard};
 
 use self::batch::{BatchResult, InvalidRequest};
@@ -35,7 +37,7 @@ use crate::machine::TimingConfig;
 /// 實驗失敗的原因。
 #[derive(Debug)]
 pub enum ExperimentError {
-    /// 請求不合法（情境、時長、救護車間隔）。
+    /// 請求不合法（情境、時長、救護車間隔、車流與配時設定）。
     Invalid(String),
     /// 已經有實驗在跑。
     Busy,
@@ -74,7 +76,7 @@ struct Inner {
     store: Store,
     data_dir: PathBuf,
     timing: TimingConfig,
-    /// 車道與轉向設定（來自 `[sim]`）；每次實驗都記下它。
+    /// 去向比例與連接段設定（來自 `[sim]`；配置用每次請求指定的）；每次實驗都記下它。
     sim: SimConfig,
     /// 同一時間只允許一個實驗在跑。
     running: Arc<Mutex<()>>,
@@ -103,7 +105,7 @@ const fn format_content_type(format: ExportFormat) -> &'static str {
 
 impl ExperimentService {
     /// 開啟資料庫（`<data_dir>/signalforge.db`）。批次用的配時設定與即時展示是同一份；
-    /// 車流用 `sim` 的車道與轉向設定。
+    /// 車流用 `sim` 的去向比例與連接段設定，配置由請求指定。
     pub async fn open(
         data_dir: PathBuf,
         timing: TimingConfig,
@@ -166,6 +168,14 @@ impl ExperimentService {
         let started = Instant::now();
         let timing = self.inner.timing.clone();
         let sim = self.inner.sim.clone();
+        // 這次實驗實際用的車流設定與配時設定（寫進紀錄）
+        let sim_used = batch::experiment_sim_config(&sim, req.layout);
+        let traffic = TrafficSettings::from_sim(&sim_used);
+        let timing_used = TimingSetting {
+            fixed_green_s: timing.fixed_green_s,
+            smart_max_green_s: timing.smart_max_green_s,
+            fixed_offset_s: timing.fixed_offset_s,
+        };
         let batch: Arc<BatchResult> = Arc::new(
             tokio::task::spawn_blocking(move || batch::run_batch(&req, &timing, &sim))
                 .await
@@ -186,10 +196,10 @@ impl ExperimentService {
                     request: req,
                     simulate_ms: simulate.as_secs_f64() * 1000.0,
                     speedup,
-                    lanes_per_approach: self.inner.sim.lanes_per_approach,
-                    turn_left: self.inner.sim.turn_left,
-                    turn_right: self.inner.sim.turn_right,
-                    left_turn_headway_s: self.inner.sim.left_turn_headway_s,
+                    link_travel_s: sim_used.link_travel_s,
+                    link_storage_per_lane: sim_used.link_storage_per_lane,
+                    traffic,
+                    timing: timing_used,
                 },
                 &batch,
             )
@@ -235,10 +245,16 @@ impl ExperimentService {
             tick_rows: batch.tick_rows(),
             vehicle_rows: batch.vehicle_rows(),
             duckdb_version: analysis.duckdb_version,
-            lanes_per_approach: Some(self.inner.sim.lanes_per_approach),
-            turn_left: Some(self.inner.sim.turn_left),
-            turn_right: Some(self.inner.sim.turn_right),
-            left_turn_headway_s: Some(self.inner.sim.left_turn_headway_s),
+            model: MODEL_INTERCHANGE.to_owned(),
+            layout: Some(req.layout),
+            traffic: Some(traffic),
+            timing: Some(timing_used),
+            link_travel_s: Some(sim_used.link_travel_s),
+            link_storage_per_lane: Some(sim_used.link_storage_per_lane),
+            lanes_per_approach: None,
+            turn_left: None,
+            turn_right: None,
+            left_turn_headway_s: None,
         };
         if let Err(e) = self.inner.store.complete(&summary).await {
             self.discard(id, &dir).await;
@@ -247,6 +263,7 @@ impl ExperimentService {
         tracing::info!(
             id,
             scenario = ?req.scenario,
+            layout = ?req.layout,
             seed = req.seed,
             duration_s = req.duration_s,
             simulate_ms = summary.timings.simulate_ms,
@@ -355,6 +372,7 @@ pub(crate) mod test_support {
 #[cfg(test)]
 mod tests {
     use signalforge_shared::Scenario;
+    use signalforge_shared::geo::Layout;
 
     use super::test_support::{TempDir, temp_dir};
     use super::*;
@@ -365,6 +383,7 @@ mod tests {
             seed,
             duration_s,
             ambulance_every_s: 120,
+            layout: Layout::After,
         }
     }
 
@@ -392,6 +411,15 @@ mod tests {
         assert!(sum.duckdb_version.starts_with('v'));
         assert_eq!(sum.fixed.mode, signalforge_shared::Mode::Fixed);
         assert_eq!(sum.smart.mode, signalforge_shared::Mode::Smart);
+        assert_eq!(sum.model, MODEL_INTERCHANGE);
+        assert_eq!(sum.layout, Some(Layout::After));
+        assert_eq!(sum.traffic, Some(TrafficSettings::default()));
+        assert_eq!(sum.timing, Some(TimingSetting::default()));
+        assert_eq!(
+            (sum.link_travel_s, sum.link_storage_per_lane),
+            (Some(8), Some(9))
+        );
+        assert_eq!(sum.lanes_per_approach, None, "舊模型的欄位不填");
 
         // 實測的時間：都是正的有限數，加速倍率與模擬時間對得上
         let t = sum.timings;
@@ -424,6 +452,30 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(s2.list().await.unwrap(), vec![sum]);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn 現況與改善後_交織衝突與配置記在摘要裡() {
+        let (_dir, s) = service("layout").await;
+        let run = |layout| {
+            s.run(ExperimentRequest {
+                layout,
+                ..req(Scenario::PeakAsymmetric, 20261222, 600)
+            })
+        };
+        let before = run(Layout::Before).await.unwrap();
+        let after = run(Layout::After).await.unwrap();
+        assert_eq!(before.layout, Some(Layout::Before));
+        assert_eq!(after.layout, Some(Layout::After));
+        assert_eq!(
+            before.traffic.map(|t| t.layout),
+            Some(Layout::Before),
+            "紀錄的車流設定帶這次的配置"
+        );
+        assert!(before.fixed.weaving_conflicts > 0 && before.smart.weaving_conflicts > 0);
+        assert_eq!(after.fixed.weaving_conflicts, 0);
+        assert_eq!(after.smart.weaving_conflicts, 0);
+        assert_eq!(before.fixed.avg_wait_by_route.len(), 12);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

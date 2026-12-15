@@ -1,17 +1,115 @@
-//! 感知層（Pi）與運算層（controller）之間交換的訊息。
+//! 感知層（Pi）與運算層（controller）之間交換的訊息（協定版本 [`PROTO_VER`] ＝ 2）。
 //!
-//! 連線永遠由 Pi 發起：Pi 上報，controller 在同一筆回應裡帶回燈號與指令。
-//! 這些型別以 CBOR（整數鍵的 map）編碼，經 CoAP over DTLS 1.3 傳送；HTTP API 仍用 serde JSON。
+//! 連線永遠由 Pi 發起：Pi 上報，controller 在同一筆回應裡帶回兩個路口各自的燈號與指令。
+//! 這些型別以 CBOR（整數鍵的 map、小整數、陣列）編碼，經 CoAP over DTLS 1.3 傳送；HTTP API 仍用 serde JSON。
 //!
-//! 欄位與 variant 的 `#[n(..)]` 編號就是線上格式：新增欄位只能往後加編號，不可重用或改號。
+//! # 協定版本
+//!
+//! 每種上行／下行 payload 都帶 `proto_ver` 欄位（固定用編號 [`PROTO_VER_KEY`]）。
+//! 這次是不相容改版（單一路口 → 交流道），所有欄位重新編號。**解碼一律走 [`decode_report`]、
+//! [`decode_ack`]、[`decode_event`]、[`decode_health`]**：它們先在不解析內容的情況下偵測版本，
+//! 版本不是 2（含沒有這個欄位的舊格式，視為版本 0）就回 [`WireError::UnsupportedVersion`]，
+//! 不會把舊格式或未來格式解成錯誤的資料。
+//!
+//! 欄位與 variant 的 `#[n(..)]` 編號就是線上格式：同一版本內新增欄位只能往後加編號，不可重用或改號。
 
-use minicbor::{Decode, Encode};
+use std::fmt;
+
+use minicbor::data::Type;
+use minicbor::{Decode, Decoder, Encode};
 use serde::{Deserialize, Serialize};
 
+use crate::geo::{Arm, Dest, Junction, Layout, Link, lane_count};
 use crate::traffic::TrafficSettings;
-use crate::types::{Approach, Direction, PerDir, Scenario, SignalState, Turn};
+use crate::types::{Direction, JunctionSignal, Scenario};
 
-/// 等待中的救護車。
+/// 協定版本。不相容改版時加一。
+pub const PROTO_VER: u8 = 2;
+
+/// `proto_ver` 欄位在 map 裡的編號（所有 payload 共用；舊版沒有使用這個編號）。
+pub const PROTO_VER_KEY: u64 = 23;
+
+/// 解碼 wire 訊息的錯誤。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WireError {
+    /// 協定版本不符。`got = 0` 表示沒有版本欄位（舊格式）。
+    UnsupportedVersion { got: u64, want: u8 },
+    /// 不是合法的 CBOR、欄位缺漏，或內容與幾何對不上。
+    Malformed(String),
+}
+
+impl fmt::Display for WireError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            WireError::UnsupportedVersion { got: 0, want } => {
+                write!(
+                    f,
+                    "不支援的協定版本：舊格式（沒有 proto_ver 欄位），需要 {want}"
+                )
+            }
+            WireError::UnsupportedVersion { got, want } => {
+                write!(f, "不支援的協定版本：收到 {got}，需要 {want}")
+            }
+            WireError::Malformed(m) => write!(f, "CBOR 錯誤：{m}"),
+        }
+    }
+}
+
+impl std::error::Error for WireError {}
+
+fn malformed(e: impl fmt::Display) -> WireError {
+    WireError::Malformed(e.to_string())
+}
+
+/// 不解析內容，只讀出頂層 map 裡的 `proto_ver`；沒有這個欄位回 0（舊格式）。
+pub fn peek_version(bytes: &[u8]) -> Result<u64, WireError> {
+    fn entry(d: &mut Decoder<'_>, found: &mut u64) -> Result<(), WireError> {
+        let key = d.u64().map_err(malformed)?;
+        if key == PROTO_VER_KEY {
+            *found = d.u64().map_err(malformed)?;
+        } else {
+            d.skip().map_err(malformed)?;
+        }
+        Ok(())
+    }
+    let mut d = Decoder::new(bytes);
+    let mut found = 0u64;
+    match d.map().map_err(malformed)? {
+        Some(n) => {
+            for _ in 0..n {
+                entry(&mut d, &mut found)?;
+            }
+        }
+        None => {
+            while d.datatype().map_err(malformed)? != Type::Break {
+                entry(&mut d, &mut found)?;
+            }
+        }
+    }
+    Ok(found)
+}
+
+fn check_version(bytes: &[u8]) -> Result<(), WireError> {
+    let got = peek_version(bytes)?;
+    if got == u64::from(PROTO_VER) {
+        Ok(())
+    } else {
+        Err(WireError::UnsupportedVersion {
+            got,
+            want: PROTO_VER,
+        })
+    }
+}
+
+fn decode_checked<T>(bytes: &[u8]) -> Result<T, WireError>
+where
+    T: for<'b> Decode<'b, ()>,
+{
+    check_version(bytes)?;
+    minicbor::decode(bytes).map_err(malformed)
+}
+
+/// 等待中的救護車。`junction` 為 `None` 表示它正在連接段上。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Encode, Decode)]
 #[cbor(map)]
 pub struct AmbulanceWaiting {
@@ -19,22 +117,80 @@ pub struct AmbulanceWaiting {
     pub direction: Direction,
     #[n(1)]
     pub waited_s: u32,
+    #[n(2)]
+    pub junction: Option<Junction>,
 }
 
-/// 這一秒駛離路口的一台車（來向、車道、轉向）。CBOR 用 3 元素陣列，轉向與來向都是小整數。
+/// 這一秒駛離停止線的一台車。CBOR 用 3 元素陣列 `[來向, 車道, 去向]`，都是小整數。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Encode, Decode)]
 #[cbor(array)]
 pub struct DepartedVehicle {
     #[n(0)]
-    pub approach: Approach,
-    /// 車道編號，0 = 最內側。
+    pub arm: Arm,
+    /// 車道編號，0 ＝行車方向最左邊。
     #[n(1)]
     pub lane: u8,
     #[n(2)]
-    pub turn: Turn,
+    pub dest: Dest,
 }
 
-/// 每秒一筆的排隊上報（`/sensors/queue`）。
+/// 單一路口的上報內容。車道資訊依 [`Arm::ALL`] 順序、每來向依車道編號攤平成一維
+/// （長度＝該路口各來向車道數的總和，見 [`lane_slots`]），省掉巢狀陣列的標頭。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Encode, Decode)]
+#[cbor(map)]
+pub struct JunctionReport {
+    /// 每條車道的排隊台數（含等待中的救護車）。
+    #[n(0)]
+    pub lane_queues: Vec<u16>,
+    /// 每條車道前 [`Dest::HEAD_DESTS`]（8）台車的去向，[`Dest::pack`] 打包；
+    /// 順序同 `lane_queues`，實際有幾台由 `lane_queues` 決定（最多取 8）。
+    #[n(1)]
+    pub lane_heads: Vec<u16>,
+    /// 這一秒駛離的車。UDP 丟了就丟了（只用來畫動畫，統計以累計值為準）。
+    #[n(2)]
+    pub departed: Vec<DepartedVehicle>,
+    /// 累計到達這個路口停止線的一般車輛。
+    #[n(3)]
+    pub arrived: u64,
+    /// 累計駛離（含進連接段的）。
+    #[n(4)]
+    pub passed: u64,
+    /// 已駛離車輛在這個路口停止線的等待秒數總和。
+    #[n(5)]
+    pub total_wait_s: u64,
+    /// 各車道排隊總和的歷史最大值。
+    #[n(6)]
+    pub max_queue: u32,
+}
+
+/// 某路口全部車道數。
+pub fn lane_slots(junction: Junction) -> usize {
+    Arm::ALL.iter().map(|&a| lane_count(junction, a)).sum()
+}
+
+/// 某來向在該路口攤平車道陣列裡的起點。
+pub fn lane_offset(junction: Junction, arm: Arm) -> usize {
+    Arm::ALL
+        .iter()
+        .take(arm.index())
+        .map(|&a| lane_count(junction, a))
+        .sum()
+}
+
+/// 連接段上報：`[行駛中台數, 占用, 累計滿載秒數]`。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Encode, Decode)]
+#[cbor(array)]
+pub struct LinkReport {
+    #[n(0)]
+    pub in_transit: u16,
+    /// 占用＝行駛中的車＋下游被供車來向的排隊。
+    #[n(1)]
+    pub occupancy: u16,
+    #[n(2)]
+    pub full_s: u32,
+}
+
+/// 每秒一筆的排隊上報（`/sensors/queue`）。一個節點（Pi）模擬整座交流道。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Encode, Decode)]
 #[cbor(map)]
 pub struct QueueReport {
@@ -49,92 +205,115 @@ pub struct QueueReport {
     pub sent_ms: u64,
     #[n(3)]
     pub sim_time_s: u32,
+    /// 依 [`Junction::index`]：W、E。
     #[n(4)]
-    pub queues: PerDir<u32>,
+    pub junctions: [JunctionReport; 2],
+    /// 依 [`Link::index`]：東行、西行。
     #[n(5)]
-    pub arrived: PerDir<u64>,
+    pub links: [LinkReport; 2],
+    /// 累計交織衝突次數（兩個路口加總）。
     #[n(6)]
-    pub passed: PerDir<u64>,
-    #[n(7)]
-    pub total_wait_s: PerDir<u64>,
-    #[n(8)]
-    pub max_queue: PerDir<u32>,
+    pub weaving_conflicts: u64,
     /// Pi 實際套用中的情境（儀表板顯示這個，不顯示按下去的）。
-    #[n(9)]
+    #[n(7)]
     pub scenario_applied: Scenario,
-    #[n(10)]
+    #[n(8)]
     pub surge_left_s: u32,
     /// 已套用到第幾號下行指令，以及這個編號屬於哪一次 controller 開機。
-    #[n(11)]
+    #[n(9)]
     pub applied_command_id: u32,
-    #[n(12)]
+    #[n(10)]
     pub controller_boot_id: u32,
-    #[n(13)]
+    #[n(11)]
     pub ambulance: Option<AmbulanceWaiting>,
     /// Pi 是否還在依燈號放行；與 controller 失聯超過 5 秒會停止。
-    #[n(14)]
+    #[n(12)]
     pub discharging: bool,
-    /// 感知層量到的**上一筆**排隊上報的 CoAP 往返時間（微秒）。
-    /// 還沒量到（第一筆、剛重連）或那次有重傳就是 `None`。
+    /// 感知層量到的**上一筆**排隊上報的 CoAP 往返時間（微秒）；
     /// [`crate::node::SensorNode`] 產生報告時填 `None`，由模擬器在送出前填入。
-    #[n(15)]
+    #[n(13)]
     pub last_rtt_us: Option<u32>,
-    /// 感知層實際的每來向車道數；0 表示舊格式（沒有車道資訊），這時 `lane_*` 都是空的。
-    #[n(16)]
-    #[cbor(default)]
-    pub lanes_per_approach: u8,
-    /// 每條車道的排隊台數（含等待中的救護車），依 北、南、東、西 ×（車道 0…）攤平，
-    /// 長度 = 4 × `lanes_per_approach`。
-    #[n(17)]
-    #[cbor(default)]
-    pub lane_queues: Vec<u16>,
-    /// 每條車道前 [`Turn::HEAD_TURNS`]（8）台車的轉向，[`Turn::pack`] 打包（每台 2 位元，隊首在最低位），
-    /// 順序與 `lane_queues` 相同；實際有幾台由 `lane_queues` 決定（最多取 8）。儀表板畫車用。
-    #[n(18)]
-    #[cbor(default)]
-    pub lane_heads: Vec<u16>,
-    /// 這一秒駛離的車。UDP 丟了就丟了（只用來畫動畫，統計以累計值為準）。
-    #[n(19)]
-    #[cbor(default)]
-    pub departed: Vec<DepartedVehicle>,
-    /// 感知層實際套用中的車流設定；舊版感知層沒有這個欄位就是 `None`。
-    #[n(20)]
-    #[cbor(default)]
-    pub traffic_applied: Option<TrafficSettings>,
+    /// 感知層實際套用中的車流設定（含車道配置）。
+    #[n(14)]
+    pub traffic_applied: TrafficSettings,
+    /// 協定版本，必為 [`PROTO_VER`]。
+    #[n(23)]
+    pub proto_ver: u8,
 }
 
 impl QueueReport {
-    /// 這份上報的車道資訊是否完整（長度與車道數對得上）。
-    pub fn has_lane_detail(&self) -> bool {
-        let n = usize::from(self.lanes_per_approach);
-        n > 0 && self.lane_queues.len() == 4 * n && self.lane_heads.len() == 4 * n
+    /// 車道陣列長度是否與幾何對得上。
+    pub fn shape_ok(&self) -> bool {
+        Junction::ALL.iter().all(|&j| {
+            let r = &self.junctions[j.index()];
+            let n = lane_slots(j);
+            r.lane_queues.len() == n && r.lane_heads.len() == n
+        })
     }
 
-    /// 某來向某車道的排隊台數；沒有車道資訊或超出範圍回 0。
-    pub fn lane_queue(&self, approach: Approach, lane: usize) -> u32 {
-        let n = usize::from(self.lanes_per_approach);
-        if !self.has_lane_detail() || lane >= n {
+    /// 某來向某車道的排隊台數；超出範圍回 0。
+    pub fn lane_queue(&self, junction: Junction, arm: Arm, lane: usize) -> u32 {
+        if lane >= lane_count(junction, arm) {
             return 0;
         }
-        u32::from(self.lane_queues[approach.index() * n + lane])
+        self.junctions[junction.index()]
+            .lane_queues
+            .get(lane_offset(junction, arm) + lane)
+            .map_or(0, |&q| u32::from(q))
     }
 
-    /// 兩軸各自的「關鍵車道」台數（該軸排最長的那條車道）。智慧配時吃這個，不吃整軸台數。
-    /// 舊格式沒有車道資訊時退回整軸台數。
-    pub fn critical_lane_queues(&self) -> PerDir<u32> {
-        if !self.has_lane_detail() {
-            return self.queues;
-        }
-        let axis = |dir: Direction| {
-            dir.approaches()
-                .iter()
-                .flat_map(|a| {
-                    (0..usize::from(self.lanes_per_approach)).map(|l| self.lane_queue(*a, l))
-                })
-                .max()
-                .unwrap_or(0)
-        };
-        PerDir::new(axis(Direction::NorthSouth), axis(Direction::EastWest))
+    /// 某來向每條車道的排隊台數。
+    pub fn arm_lane_queues(&self, junction: Junction, arm: Arm) -> Vec<u32> {
+        (0..lane_count(junction, arm))
+            .map(|l| self.lane_queue(junction, arm, l))
+            .collect()
+    }
+
+    /// 某來向每條車道前 8 台的去向（隊首在前）。
+    pub fn arm_lane_heads(&self, junction: Junction, arm: Arm) -> Vec<Vec<Dest>> {
+        let off = lane_offset(junction, arm);
+        (0..lane_count(junction, arm))
+            .map(|l| {
+                let code = self.junctions[junction.index()]
+                    .lane_heads
+                    .get(off + l)
+                    .copied()
+                    .unwrap_or(0);
+                Dest::unpack(code, self.lane_queue(junction, arm, l) as usize)
+            })
+            .collect()
+    }
+
+    /// 某來向的總排隊。
+    pub fn arm_queue(&self, junction: Junction, arm: Arm) -> u32 {
+        self.arm_lane_queues(junction, arm).iter().sum()
+    }
+
+    /// 某來向的關鍵車道台數（排最長的那條車道）。
+    pub fn critical_queue(&self, junction: Junction, arm: Arm) -> u32 {
+        self.arm_lane_queues(junction, arm)
+            .into_iter()
+            .max()
+            .unwrap_or(0)
+    }
+
+    /// 某路口的總排隊。
+    pub fn queue_len(&self, junction: Junction) -> u32 {
+        self.junctions[junction.index()]
+            .lane_queues
+            .iter()
+            .map(|&q| u32::from(q))
+            .sum()
+    }
+
+    /// 連接段上報。
+    pub fn link(&self, link: Link) -> LinkReport {
+        self.links[link.index()]
+    }
+
+    /// 編碼成 CBOR。
+    pub fn to_cbor(&self) -> Vec<u8> {
+        cbor::to_vec(self)
     }
 }
 
@@ -143,15 +322,15 @@ impl QueueReport {
 #[cbor(map)]
 #[serde(rename_all = "snake_case")]
 pub enum CommandKind {
-    /// 重置模擬：清空排隊與統計，亂數從種子重新開始。
+    /// 重置模擬：清空排隊與統計，亂數從種子重新開始（沿用目前的車流設定）。
     #[n(0)]
     Reset,
     #[n(1)]
     SetScenario(#[n(0)] Scenario),
-    /// 救護車到達指定方向。
+    /// 救護車到達指定路線。
     #[n(2)]
     SpawnAmbulance(#[n(0)] Direction),
-    /// 套用一整組車流設定（流量、轉向、車道數、隨機事件）。
+    /// 套用一整組車流設定（流量、去向比例、車道配置、隨機事件）。
     #[n(3)]
     SetTraffic(#[n(0)] TrafficSettings),
 }
@@ -166,7 +345,7 @@ pub struct DownCommand {
     pub kind: CommandKind,
 }
 
-/// controller 對排隊上報的回應：目前燈號＋尚未被確認的指令。
+/// controller 對排隊上報的回應：兩個路口各自的燈號＋尚未被確認的指令。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Encode, Decode)]
 #[cbor(map)]
 pub struct ReportAck {
@@ -177,10 +356,13 @@ pub struct ReportAck {
     pub ack_seq: u32,
     #[n(2)]
     pub server_ms: u64,
+    /// 依 [`Junction::index`]：W、E。
     #[n(3)]
-    pub signal: SignalState,
+    pub signals: [JunctionSignal; 2],
     #[n(4)]
     pub commands: Vec<DownCommand>,
+    #[n(23)]
+    pub proto_ver: u8,
 }
 
 /// 即時事件（`/sensors/event`）。
@@ -195,12 +377,17 @@ pub enum SensorEvent {
         #[n(0)]
         direction: Direction,
     },
+    /// 救護車駛離一個路口的停止線；`is_final` 為真表示整趟完成。
     #[n(2)]
     AmbulancePassed {
         #[n(0)]
         direction: Direction,
         #[n(1)]
+        junction: Junction,
+        #[n(2)]
         waited_s: u32,
+        #[n(3)]
+        is_final: bool,
     },
 }
 
@@ -213,6 +400,8 @@ pub struct EventReport {
     pub sent_ms: u64,
     #[n(2)]
     pub event: SensorEvent,
+    #[n(23)]
+    pub proto_ver: u8,
 }
 
 /// 每 10 秒一筆的健康回報（`/sensors/health`）。
@@ -232,19 +421,55 @@ pub struct HealthReport {
     pub reports_sent: u64,
     #[n(5)]
     pub reports_unanswered: u64,
-    /// 感知層實際使用的車道與轉向設定（controller 以這個為準，與自己的設定不同時記警告）。
-    /// 轉向比例用千分比整數（200 = 20%）；舊格式沒有這些欄位就是 `None`。
+    /// 感知層實際套用的車道配置與參數（controller 以這個為準，與自己的設定不同時記警告）。
     #[n(6)]
-    pub lanes_per_approach: Option<u8>,
+    pub layout: Layout,
     #[n(7)]
-    pub turn_left_pm: Option<u16>,
+    pub link_travel_s: u16,
     #[n(8)]
-    pub turn_right_pm: Option<u16>,
+    pub link_storage_per_lane: u16,
     #[n(9)]
-    pub left_turn_headway_s: Option<u8>,
+    pub discharge_headway_s: u8,
+    #[n(10)]
+    pub right_merge_headway_before_s: u8,
+    #[n(11)]
+    pub right_merge_headway_after_s: u8,
+    #[n(12)]
+    pub weave_headway_s: u8,
+    #[n(13)]
+    pub ped_hold_s: u8,
+    #[n(23)]
+    pub proto_ver: u8,
+}
+
+/// 解碼排隊上報：先驗版本，再驗車道陣列長度與幾何一致。
+pub fn decode_report(bytes: &[u8]) -> Result<QueueReport, WireError> {
+    let r: QueueReport = decode_checked(bytes)?;
+    if !r.shape_ok() {
+        return Err(WireError::Malformed("車道陣列長度與幾何不符".to_owned()));
+    }
+    Ok(r)
+}
+
+/// 解碼 controller 的回應（先驗版本）。
+pub fn decode_ack(bytes: &[u8]) -> Result<ReportAck, WireError> {
+    decode_checked(bytes)
+}
+
+/// 解碼即時事件（先驗版本）。
+pub fn decode_event(bytes: &[u8]) -> Result<EventReport, WireError> {
+    decode_checked(bytes)
+}
+
+/// 解碼健康回報（先驗版本）。
+pub fn decode_health(bytes: &[u8]) -> Result<HealthReport, WireError> {
+    decode_checked(bytes)
 }
 
 /// CBOR 編解碼的薄包裝，其他 crate 不必直接依賴 minicbor。
+///
+/// 上行／下行 payload 請用上面的 `decode_*`（會驗協定版本）；[`from_slice`] 不驗版本，
+/// 只給沒有版本欄位的內部型別用。
 pub mod cbor {
     use std::fmt;
 
@@ -267,7 +492,7 @@ pub mod cbor {
         minicbor::to_vec(value).expect("寫入 Vec 不會失敗")
     }
 
-    /// 從 CBOR 位元組解碼。
+    /// 從 CBOR 位元組解碼（不驗協定版本）。
     pub fn from_slice<T>(bytes: &[u8]) -> Result<T, CborError>
     where
         T: for<'b> Decode<'b, ()>,
@@ -278,125 +503,77 @@ pub mod cbor {
 
 #[cfg(test)]
 mod tests {
-    use super::cbor::{from_slice, to_vec};
+    use super::cbor::to_vec;
     use super::*;
-    use crate::types::{Lamp, Mode};
+    use crate::geo::ArmSet;
+    use crate::node::SensorNode;
+    use crate::sim::SimConfig;
+    use crate::types::SignalState;
 
     fn roundtrip<T>(value: &T)
     where
         T: Encode<()> + for<'b> Decode<'b, ()> + PartialEq + std::fmt::Debug,
     {
         let bytes = to_vec(value);
-        let back: T = from_slice(&bytes).expect("應能解回來");
+        let back: T = cbor::from_slice(&bytes).expect("應能解回來");
         assert_eq!(&back, value);
     }
 
-    const DIRS: [Direction; 2] = [Direction::NorthSouth, Direction::EastWest];
-    const SCENARIOS: [Scenario; 3] = [
-        Scenario::PeakAsymmetric,
-        Scenario::OffPeakBalanced,
-        Scenario::Surge,
-    ];
-
-    fn all_signals() -> Vec<SignalState> {
-        let mut v = vec![
-            SignalState::NorthSouthGreen { remaining: 20 },
-            SignalState::NorthSouthYellow { remaining: 3 },
-            SignalState::EastWestGreen { remaining: 255 },
-            SignalState::EastWestYellow { remaining: 0 },
-            SignalState::PedestrianPhase { remaining: 15 },
-            SignalState::AllRed { remaining: 1 },
-        ];
-        for d in DIRS {
-            v.push(SignalState::AmbulancePriority {
-                direction: d,
-                remaining: 12,
-            });
+    fn empty_junction(j: Junction) -> JunctionReport {
+        let n = lane_slots(j);
+        JunctionReport {
+            lane_queues: vec![0; n],
+            lane_heads: vec![0; n],
+            departed: vec![],
+            arrived: 0,
+            passed: 0,
+            total_wait_s: 0,
+            max_queue: 0,
         }
-        v
     }
 
-    fn all_kinds() -> Vec<CommandKind> {
-        let mut v = vec![CommandKind::Reset];
-        v.extend(SCENARIOS.map(CommandKind::SetScenario));
-        v.extend(DIRS.map(CommandKind::SpawnAmbulance));
-        v.push(CommandKind::SetTraffic(TrafficSettings::default()));
-        v.push(CommandKind::SetTraffic(TrafficSettings {
-            volume_pct: 200,
-            turn_left_pct: 40,
-            turn_right_pct: 30,
-            lanes_per_approach: 3,
-            random_pedestrians: true,
-            random_ambulances: true,
-        }));
-        v
-    }
-
-    fn sample_report(ambulance: Option<AmbulanceWaiting>) -> QueueReport {
+    fn sample_report() -> QueueReport {
+        let mut w = empty_junction(Junction::W);
+        w.lane_queues[0] = 3;
+        w.lane_heads[0] = Dest::pack([Dest::East, Dest::East, Dest::Surface]);
+        w.departed = vec![DepartedVehicle {
+            arm: Arm::OffRamp,
+            lane: 2,
+            dest: Dest::West,
+        }];
+        w.arrived = 370;
+        w.passed = 363;
+        w.total_wait_s = 4210;
+        w.max_queue = 15;
         QueueReport {
             boot_id: 0x5f3a_91c2,
             seq: 1234,
             sent_ms: 1_765_000_000_000,
             sim_time_s: 1234,
-            queues: PerDir::new(7, 3),
-            arrived: PerDir::new(370, 122),
-            passed: PerDir::new(363, 119),
-            total_wait_s: PerDir::new(4210, 1380),
-            max_queue: PerDir::new(15, 9),
+            junctions: [w, empty_junction(Junction::E)],
+            links: [
+                LinkReport {
+                    in_transit: 4,
+                    occupancy: 9,
+                    full_s: 0,
+                },
+                LinkReport {
+                    in_transit: 0,
+                    occupancy: 0,
+                    full_s: 0,
+                },
+            ],
+            weaving_conflicts: 12,
             scenario_applied: Scenario::PeakAsymmetric,
             surge_left_s: 0,
             applied_command_id: 4,
             controller_boot_id: 0x77aa_01bc,
-            ambulance,
+            ambulance: None,
             discharging: true,
             last_rtt_us: Some(842),
-            lanes_per_approach: 2,
-            lane_queues: vec![2, 1, 0, 0, 1, 0, 0, 0],
-            lane_heads: vec![0b0110, 0b01, 0, 0, 0b10, 0, 0, 0],
-            departed: vec![
-                DepartedVehicle {
-                    approach: Approach::North,
-                    lane: 1,
-                    turn: Turn::Right,
-                },
-                DepartedVehicle {
-                    approach: Approach::South,
-                    lane: 0,
-                    turn: Turn::Left,
-                },
-            ],
-            traffic_applied: Some(TrafficSettings {
-                volume_pct: 150,
-                turn_left_pct: 25,
-                turn_right_pct: 15,
-                lanes_per_approach: 2,
-                random_pedestrians: true,
-                random_ambulances: false,
-            }),
+            traffic_applied: TrafficSettings::default(),
+            proto_ver: PROTO_VER,
         }
-    }
-
-    /// 飽和的上報：每條車道排 `per_lane` 台、每條車道都有前 8 台的轉向，這一秒有 `departed` 台駛離。
-    fn busy_report(lanes: u8, per_lane: u16, departed: usize) -> QueueReport {
-        let mut r = sample_report(None);
-        let n = 4 * usize::from(lanes);
-        r.lanes_per_approach = lanes;
-        r.lane_queues = vec![per_lane; n];
-        r.lane_heads = (0..n)
-            .map(|i| Turn::pack((0..8).map(|k| Turn::ALL[(i + k) % 3])))
-            .collect();
-        r.queues = PerDir::new(
-            u32::from(per_lane) * 2 * u32::from(lanes),
-            u32::from(per_lane) * 2 * u32::from(lanes),
-        );
-        r.departed = (0..departed)
-            .map(|i| DepartedVehicle {
-                approach: Approach::ALL[i % 4],
-                lane: (i % usize::from(lanes)) as u8,
-                turn: Turn::ALL[i % 3],
-            })
-            .collect();
-        r
     }
 
     fn sample_ack() -> ReportAck {
@@ -404,290 +581,409 @@ mod tests {
             controller_boot_id: 0x77aa_01bc,
             ack_seq: 1234,
             server_ms: 1_765_000_000_020,
-            signal: SignalState::NorthSouthGreen { remaining: 14 },
+            signals: [
+                JunctionSignal::new(Junction::W, Layout::After, SignalState::green(1, 14), 0),
+                JunctionSignal::new(Junction::E, Layout::After, SignalState::yellow(0, 2), 5),
+            ],
             commands: vec![DownCommand {
                 id: 5,
                 kind: CommandKind::SetScenario(Scenario::Surge),
             }],
+            proto_ver: PROTO_VER,
         }
     }
 
-    #[test]
-    fn 方向與情境每個值都能來回() {
-        for d in DIRS {
-            roundtrip(&d);
-        }
-        for s in SCENARIOS {
-            roundtrip(&s);
-        }
-        for lamp in [Lamp::Red, Lamp::Yellow, Lamp::Green] {
-            roundtrip(&lamp);
-        }
-        for m in [Mode::Fixed, Mode::Smart] {
-            roundtrip(&m);
-        }
+    fn all_kinds() -> Vec<CommandKind> {
+        let mut v = vec![CommandKind::Reset];
+        v.extend(
+            [
+                Scenario::PeakAsymmetric,
+                Scenario::OffPeakBalanced,
+                Scenario::Surge,
+            ]
+            .map(CommandKind::SetScenario),
+        );
+        v.extend(Direction::ALL.map(CommandKind::SpawnAmbulance));
+        v.push(CommandKind::SetTraffic(TrafficSettings::default()));
+        v.push(CommandKind::SetTraffic(TrafficSettings {
+            volume_pct: 200,
+            offramp_right_pct: 0,
+            frontage_onramp_pct: 100,
+            layout: Layout::Before,
+            random_pedestrians: true,
+            random_ambulances: true,
+        }));
+        v
     }
 
     #[test]
-    fn 號誌每個時相都能來回() {
-        for s in all_signals() {
-            roundtrip(&s);
-        }
-    }
+    fn 正確版本往返相等() {
+        let r = sample_report();
+        assert_eq!(decode_report(&to_vec(&r)).unwrap(), r);
+        let mut r2 = r.clone();
+        r2.ambulance = Some(AmbulanceWaiting {
+            direction: Direction::EastWest,
+            waited_s: 9,
+            junction: None,
+        });
+        r2.discharging = false;
+        assert_eq!(decode_report(&to_vec(&r2)).unwrap(), r2);
 
-    #[test]
-    fn 排隊上報有無救護車都能來回() {
-        roundtrip(&sample_report(None));
-        for d in DIRS {
-            roundtrip(&sample_report(Some(AmbulanceWaiting {
-                direction: d,
-                waited_s: 9,
-            })));
-        }
-        let mut r = sample_report(None);
-        r.discharging = false;
-        r.scenario_applied = Scenario::Surge;
-        r.surge_left_s = 30;
-        roundtrip(&r);
-    }
-
-    #[test]
-    fn 往返時間欄位有值沒值都能來回_舊格式沒有它也能解() {
-        let mut r = sample_report(None);
-        for rtt in [None, Some(0), Some(842), Some(u32::MAX)] {
-            r.last_rtt_us = rtt;
-            roundtrip(&r);
-        }
-        // 沒有編號 15 的舊格式：解出來是 None
-        r.last_rtt_us = None;
-        let bytes = to_vec(&r);
-        let back: QueueReport = from_slice(&bytes).unwrap();
-        assert_eq!(back.last_rtt_us, None);
-    }
-
-    #[test]
-    fn 回應與下行指令都能來回() {
+        let a = sample_ack();
+        assert_eq!(decode_ack(&to_vec(&a)).unwrap(), a);
         for kind in all_kinds() {
             roundtrip(&DownCommand { id: 99, kind });
-        }
-        for signal in all_signals() {
             let mut ack = sample_ack();
-            ack.signal = signal;
-            roundtrip(&ack);
+            ack.commands = vec![DownCommand { id: 1, kind }];
+            assert_eq!(decode_ack(&to_vec(&ack)).unwrap(), ack);
         }
-        let mut ack = sample_ack();
-        ack.commands.clear();
-        roundtrip(&ack);
-        ack.commands = all_kinds()
-            .into_iter()
-            .zip(1u32..)
-            .map(|(kind, id)| DownCommand { id, kind })
-            .collect();
-        roundtrip(&ack);
-    }
 
-    #[test]
-    fn 事件與健康回報都能來回() {
-        let mut events = vec![SensorEvent::PedestrianButton];
-        for d in DIRS {
-            events.push(SensorEvent::AmbulanceApproaching { direction: d });
-            events.push(SensorEvent::AmbulancePassed {
-                direction: d,
+        let events = [
+            SensorEvent::PedestrianButton,
+            SensorEvent::AmbulanceApproaching {
+                direction: Direction::NorthSouth,
+            },
+            SensorEvent::AmbulancePassed {
+                direction: Direction::EastWest,
+                junction: Junction::E,
                 waited_s: 17,
-            });
-        }
+                is_final: true,
+            },
+        ];
         for event in events {
-            roundtrip(&EventReport {
+            let ev = EventReport {
                 boot_id: 1,
                 sent_ms: 1_765_000_000_000,
                 event,
-            });
+                proto_ver: PROTO_VER,
+            };
+            assert_eq!(decode_event(&to_vec(&ev)).unwrap(), ev);
         }
-        roundtrip(&HealthReport {
+        let h = HealthReport {
             boot_id: 1,
             sent_ms: 1_765_000_010_000,
             uptime_s: 86_400,
-            version: "0.1.0".to_string(),
+            version: "0.1.0".to_owned(),
             reports_sent: 86_000,
             reports_unanswered: 12,
-            lanes_per_approach: Some(2),
-            turn_left_pm: Some(200),
-            turn_right_pm: Some(150),
-            left_turn_headway_s: Some(4),
-        });
-        // 舊格式（沒有車道設定）也能來回
-        roundtrip(&HealthReport {
-            boot_id: 1,
-            sent_ms: 1,
-            uptime_s: 1,
-            version: String::new(),
-            reports_sent: 1,
-            reports_unanswered: 0,
-            lanes_per_approach: None,
-            turn_left_pm: None,
-            turn_right_pm: None,
-            left_turn_headway_s: None,
-        });
-    }
-
-    #[test]
-    fn 車道欄位來回_缺欄位的舊格式也能解() {
-        for lanes in 1..=3 {
-            for (per_lane, departed) in [(0, 0), (5, 3), (200, 6), (u16::MAX, 9)] {
-                roundtrip(&busy_report(lanes, per_lane, departed));
-            }
-        }
-        // 舊格式：只有編號 0–15。真的用舊欄位組一份編碼，確認新版解得開、車道資訊視為不完整
-        #[derive(Encode)]
-        #[cbor(map)]
-        struct OldQueueReport {
-            #[n(0)]
-            boot_id: u32,
-            #[n(1)]
-            seq: u32,
-            #[n(2)]
-            sent_ms: u64,
-            #[n(3)]
-            sim_time_s: u32,
-            #[n(4)]
-            queues: PerDir<u32>,
-            #[n(5)]
-            arrived: PerDir<u64>,
-            #[n(6)]
-            passed: PerDir<u64>,
-            #[n(7)]
-            total_wait_s: PerDir<u64>,
-            #[n(8)]
-            max_queue: PerDir<u32>,
-            #[n(9)]
-            scenario_applied: Scenario,
-            #[n(10)]
-            surge_left_s: u32,
-            #[n(11)]
-            applied_command_id: u32,
-            #[n(12)]
-            controller_boot_id: u32,
-            #[n(13)]
-            ambulance: Option<AmbulanceWaiting>,
-            #[n(14)]
-            discharging: bool,
-            #[n(15)]
-            last_rtt_us: Option<u32>,
-        }
-        let new = sample_report(None);
-        let old = OldQueueReport {
-            boot_id: new.boot_id,
-            seq: new.seq,
-            sent_ms: new.sent_ms,
-            sim_time_s: new.sim_time_s,
-            queues: new.queues,
-            arrived: new.arrived,
-            passed: new.passed,
-            total_wait_s: new.total_wait_s,
-            max_queue: new.max_queue,
-            scenario_applied: new.scenario_applied,
-            surge_left_s: new.surge_left_s,
-            applied_command_id: new.applied_command_id,
-            controller_boot_id: new.controller_boot_id,
-            ambulance: None,
-            discharging: true,
-            last_rtt_us: None,
+            layout: Layout::After,
+            link_travel_s: 8,
+            link_storage_per_lane: 9,
+            discharge_headway_s: 2,
+            right_merge_headway_before_s: 3,
+            right_merge_headway_after_s: 2,
+            weave_headway_s: 4,
+            ped_hold_s: 12,
+            proto_ver: PROTO_VER,
         };
-        let back: QueueReport = from_slice(&to_vec(&old)).unwrap();
-        assert_eq!(back.seq, new.seq);
-        assert_eq!(back.lanes_per_approach, 0);
-        assert_eq!(back.traffic_applied, None, "舊感知層沒有車流設定欄位");
-        assert!(back.lane_queues.is_empty() && back.departed.is_empty());
-        assert!(!back.has_lane_detail());
-        assert_eq!(back.critical_lane_queues(), back.queues, "退回整軸台數");
+        assert_eq!(decode_health(&to_vec(&h)).unwrap(), h);
+    }
+
+    /// 舊版（單一路口）的 QueueReport 編號：0–20，沒有 proto_ver。
+    #[derive(Encode)]
+    #[cbor(map)]
+    struct OldQueueReport {
+        #[n(0)]
+        boot_id: u32,
+        #[n(1)]
+        seq: u32,
+        #[n(2)]
+        sent_ms: u64,
+        #[n(3)]
+        sim_time_s: u32,
+        #[n(15)]
+        last_rtt_us: Option<u32>,
+        #[n(16)]
+        lanes_per_approach: u8,
+        #[n(17)]
+        lane_queues: Vec<u16>,
+    }
+
+    #[derive(Encode)]
+    #[cbor(map)]
+    struct OldAck {
+        #[n(0)]
+        controller_boot_id: u32,
+        #[n(1)]
+        ack_seq: u32,
+        #[n(2)]
+        server_ms: u64,
+        #[n(4)]
+        commands: Vec<DownCommand>,
     }
 
     #[test]
-    fn 關鍵車道取該軸排最長的那條() {
-        let mut r = sample_report(None);
-        r.lanes_per_approach = 2;
-        // 北 [3, 9]、南 [4, 1]、東 [0, 2]、西 [6, 0]
-        r.lane_queues = vec![3, 9, 4, 1, 0, 2, 6, 0];
-        r.queues = PerDir::new(17, 8);
-        assert!(r.has_lane_detail());
-        assert_eq!(r.lane_queue(Approach::North, 1), 9);
-        assert_eq!(r.lane_queue(Approach::West, 0), 6);
-        assert_eq!(r.lane_queue(Approach::West, 2), 0, "超出車道數");
-        assert_eq!(r.critical_lane_queues(), PerDir::new(9, 6), "不是 17 與 8");
-        // 長度對不上就不採信
-        r.lane_queues.pop();
-        assert!(!r.has_lane_detail());
-        assert_eq!(r.critical_lane_queues(), PerDir::new(17, 8));
+    fn 舊版格式被拒_不會解成錯誤資料() {
+        let old = to_vec(&OldQueueReport {
+            boot_id: 2, // 刻意用小整數，確認不會被當成版本
+            seq: 7,
+            sent_ms: 1,
+            sim_time_s: 1,
+            last_rtt_us: None,
+            lanes_per_approach: 2,
+            lane_queues: vec![1, 2, 3, 4, 5, 6, 7, 8],
+        });
+        assert_eq!(
+            decode_report(&old),
+            Err(WireError::UnsupportedVersion { got: 0, want: 2 })
+        );
+        let old_ack = to_vec(&OldAck {
+            controller_boot_id: 2,
+            ack_seq: 1,
+            server_ms: 1,
+            commands: vec![],
+        });
+        assert_eq!(
+            decode_ack(&old_ack),
+            Err(WireError::UnsupportedVersion { got: 0, want: 2 })
+        );
+        let msg = decode_ack(&old_ack).unwrap_err().to_string();
+        assert!(msg.contains("舊格式"), "{msg}");
+        // 舊版事件 { 0: boot_id, 1: sent_ms, 2: [0, {}] }
+        assert!(matches!(
+            decode_event(&[0xa3, 0x00, 0x01, 0x01, 0x01, 0x02, 0x82, 0x00, 0xa0]),
+            Err(WireError::UnsupportedVersion { got: 0, .. })
+        ));
+        assert!(matches!(
+            decode_health(&[0xa1, 0x00, 0x01]),
+            Err(WireError::UnsupportedVersion { got: 0, .. })
+        ));
     }
 
     #[test]
-    fn 編碼大小_一般與飽和情況() {
-        let size = |r: &QueueReport| (to_vec(r).len(), serde_json::to_vec(r).unwrap().len());
-        let normal = size(&sample_report(None));
-        let normal_busy = size(&busy_report(2, 6, 2));
-        let saturated_2 = size(&busy_report(2, 200, 4));
-        let saturated_3 = size(&busy_report(3, 300, 6));
-        println!(
-            "QueueReport 一般（2 車道）：CBOR {} B，JSON {} B",
-            normal.0, normal.1
-        );
-        println!(
-            "QueueReport 一般偏忙（2 車道，每道 6 台）：CBOR {} B，JSON {} B",
-            normal_busy.0, normal_busy.1
-        );
-        println!(
-            "QueueReport 飽和（2 車道，每道 200 台）：CBOR {} B，JSON {} B",
-            saturated_2.0, saturated_2.1
-        );
-        println!(
-            "QueueReport 飽和（3 車道，每道 300 台）：CBOR {} B，JSON {} B",
-            saturated_3.0, saturated_3.1
-        );
-        for (cbor, json) in [normal, normal_busy, saturated_2, saturated_3] {
-            assert!(cbor < json);
-            assert!(cbor < 1000, "CBOR {cbor} B 超過上限");
-        }
-    }
-
-    #[test]
-    fn 壞資料回錯誤而不是_panic() {
-        assert!(from_slice::<QueueReport>(&[]).is_err());
-        assert!(from_slice::<ReportAck>(&[0xff, 0xff, 0xff]).is_err());
-        assert!(from_slice::<HealthReport>(b"not cbor at all").is_err());
-        assert!(from_slice::<DownCommand>(&[0xa0]).is_err());
-
-        let full = to_vec(&sample_report(Some(AmbulanceWaiting {
-            direction: Direction::EastWest,
-            waited_s: 4,
-        })));
-        for n in 0..full.len() {
-            assert!(
-                from_slice::<QueueReport>(&full[..n]).is_err(),
-                "截到 {n} 位元組應失敗"
+    fn 其他版本被拒_包含內容形狀完全不同的未來格式() {
+        for bad in [0u8, 1, 3, 255] {
+            let mut r = sample_report();
+            r.proto_ver = bad;
+            assert_eq!(
+                decode_report(&to_vec(&r)).unwrap_err(),
+                WireError::UnsupportedVersion {
+                    got: u64::from(bad),
+                    want: PROTO_VER,
+                }
             );
+            let mut a = sample_ack();
+            a.proto_ver = bad;
+            assert!(matches!(
+                decode_ack(&to_vec(&a)),
+                Err(WireError::UnsupportedVersion { got, .. }) if got == u64::from(bad)
+            ));
+        }
+        // 版本 3 且其他欄位的型別跟現在完全不同：仍然先回版本錯誤，而不是解碼錯誤
+        // { 0: "future", 23: 3 }
+        let mut future = vec![0xa2, 0x00, 0x66];
+        future.extend_from_slice(b"future");
+        future.extend_from_slice(&[0x17, 0x03]);
+        assert_eq!(
+            decode_report(&future),
+            Err(WireError::UnsupportedVersion { got: 3, want: 2 })
+        );
+        // 不定長度的 map 也能偵測：{_ 0: 1, 23: 9 }
+        assert_eq!(
+            peek_version(&[0xbf, 0x00, 0x01, 0x17, 0x09, 0xff]).unwrap(),
+            9
+        );
+    }
+
+    #[test]
+    fn 壞資料與截斷回錯誤而不是_panic() {
+        assert!(decode_report(&[]).is_err());
+        assert!(decode_ack(&[0xff, 0xff, 0xff]).is_err());
+        assert!(decode_health(b"not cbor at all").is_err());
+        assert!(decode_event(&[0x80]).is_err(), "頂層不是 map");
+        let full = to_vec(&sample_report());
+        for n in 0..full.len() {
+            assert!(decode_report(&full[..n]).is_err(), "截到 {n} 位元組應失敗");
         }
         let ack = to_vec(&sample_ack());
         for n in 0..ack.len() {
-            assert!(from_slice::<ReportAck>(&ack[..n]).is_err());
+            assert!(decode_ack(&ack[..n]).is_err());
         }
-        // 錯誤訊息可以顯示
-        let err = from_slice::<ReportAck>(&[]).unwrap_err();
-        assert!(!err.to_string().is_empty());
+        assert!(!decode_ack(&[]).unwrap_err().to_string().is_empty());
     }
 
     #[test]
-    fn cbor_比_json_小() {
-        let report = sample_report(None);
-        let ack = sample_ack();
-        let (rc, rj) = (
-            to_vec(&report).len(),
-            serde_json::to_vec(&report).unwrap().len(),
+    fn 車道陣列長度與幾何不符被拒() {
+        let mut r = sample_report();
+        r.junctions[0].lane_queues.pop();
+        assert!(matches!(
+            decode_report(&to_vec(&r)),
+            Err(WireError::Malformed(_))
+        ));
+        let mut r = sample_report();
+        r.junctions[1].lane_heads.push(0);
+        assert!(!r.shape_ok());
+        assert!(decode_report(&to_vec(&r)).is_err());
+    }
+
+    #[test]
+    fn 車道存取函式() {
+        let mut r = sample_report();
+        let off = lane_offset(Junction::W, Arm::Frontage);
+        assert_eq!(off, 4 + 3);
+        assert_eq!(lane_slots(Junction::W), 13);
+        r.junctions[0].lane_queues[off + 1] = 5;
+        r.junctions[0].lane_queues[off] = 2;
+        r.junctions[0].lane_heads[off + 1] = Dest::pack([Dest::OnRamp, Dest::Surface]);
+        assert_eq!(r.lane_queue(Junction::W, Arm::Frontage, 1), 5);
+        assert_eq!(r.lane_queue(Junction::W, Arm::Frontage, 3), 0, "超出車道數");
+        assert_eq!(r.arm_queue(Junction::W, Arm::Frontage), 7);
+        assert_eq!(r.critical_queue(Junction::W, Arm::Frontage), 5);
+        assert_eq!(r.queue_len(Junction::W), 3 + 7);
+        let heads = r.arm_lane_heads(Junction::W, Arm::Frontage);
+        assert_eq!(
+            heads[1],
+            vec![
+                Dest::OnRamp,
+                Dest::Surface,
+                Dest::West,
+                Dest::West,
+                Dest::West
+            ]
         );
+        assert_eq!(r.link(Link::Eastbound).occupancy, 9);
+    }
+
+    // ---- 大小 ----
+
+    /// 讓節點跑 `secs` 秒，兩個路口輪流給主線與側向綠燈（固定配時 30／34 秒），回傳每秒的上報。
+    fn run_node(secs: u32, layout: Layout) -> Vec<QueueReport> {
+        let mut n = SensorNode::new(SimConfig::default(), 2026, 1, Scenario::PeakAsymmetric);
+        let mut reports = Vec::new();
+        for t in 0..secs {
+            let rep = n.tick(1_765_000_000_000 + u64::from(t) * 1000).report;
+            let sigs = [Junction::W, Junction::E].map(|j| {
+                let off = if j == Junction::E { 10 } else { 0 };
+                let c = (t + 68 - off) % 68;
+                let state = if c < 30 {
+                    SignalState::green(0, 30 - c as u8)
+                } else if c < 34 {
+                    SignalState::AllRed { remaining: 1 }
+                } else if c < 64 {
+                    SignalState::green(1, 64 - c as u8)
+                } else {
+                    SignalState::AllRed { remaining: 1 }
+                };
+                JunctionSignal::new(j, layout, state, 0)
+            });
+            n.apply_ack(&ReportAck {
+                controller_boot_id: 77,
+                ack_seq: t + 1,
+                server_ms: 0,
+                signals: sigs,
+                commands: vec![],
+                proto_ver: PROTO_VER,
+            });
+            reports.push(rep);
+        }
+        reports
+    }
+
+    /// 最壞情形：每條車道都有 8 台以上排隊且去向各不相同、每路口每秒 7 台駛離、
+    /// 累計值很大、救護車在場、設定全開。
+    fn saturated_report() -> QueueReport {
+        let junction = |j: Junction| {
+            let n = lane_slots(j);
+            JunctionReport {
+                lane_queues: (0..n).map(|i| 300 + i as u16).collect(),
+                lane_heads: (0..n)
+                    .map(|i| {
+                        Dest::pack((0..8).map(|k| Dest::from_code(((i + k * 3) % 4) as u8)))
+                            | 0b1100_0000_0000_0000
+                    })
+                    .collect(),
+                departed: (0..7)
+                    .map(|i| DepartedVehicle {
+                        arm: Arm::ALL[i % 4],
+                        lane: (i % 3) as u8 + 1,
+                        dest: Dest::ALL[i % 4],
+                    })
+                    .collect(),
+                arrived: 5_000_000_000,
+                passed: 4_999_999_000,
+                total_wait_s: 900_000_000_000,
+                max_queue: 4_000_000,
+            }
+        };
+        let mut r = sample_report();
+        r.boot_id = u32::MAX;
+        r.seq = u32::MAX;
+        r.sent_ms = u64::MAX;
+        r.sim_time_s = u32::MAX;
+        r.junctions = [junction(Junction::W), junction(Junction::E)];
+        r.links = [LinkReport {
+            in_transit: 27,
+            occupancy: u16::MAX,
+            full_s: u32::MAX,
+        }; 2];
+        r.weaving_conflicts = u64::MAX;
+        r.scenario_applied = Scenario::Surge;
+        r.surge_left_s = u32::MAX;
+        r.applied_command_id = u32::MAX;
+        r.controller_boot_id = u32::MAX;
+        r.ambulance = Some(AmbulanceWaiting {
+            direction: Direction::EastWest,
+            waited_s: u32::MAX,
+            junction: Some(Junction::E),
+        });
+        r.last_rtt_us = Some(u32::MAX);
+        r.traffic_applied = TrafficSettings {
+            volume_pct: 200,
+            offramp_right_pct: 100,
+            frontage_onramp_pct: 100,
+            layout: Layout::Before,
+            random_pedestrians: true,
+            random_ambulances: true,
+        };
+        r
+    }
+
+    #[test]
+    fn 編碼大小_一般與飽和() {
+        let size = |r: &QueueReport| (to_vec(r).len(), serde_json::to_vec(r).unwrap().len());
+
+        // 一般：尖峰、改善後配置、跑到第 300 秒（約半個實驗）
+        let reports = run_node(600, Layout::After);
+        let mid = &reports[300];
+        let normal = size(mid);
+        let sizes: Vec<_> = reports[200..].iter().map(|r| size(r).0).collect();
+        let (lo, hi) = (sizes.iter().min().unwrap(), sizes.iter().max().unwrap());
+        let avg = sizes.iter().sum::<usize>() as f64 / sizes.len() as f64;
+        println!(
+            "QueueReport 一般（尖峰第 300 秒，排隊 W {} / E {} 台，駛離 {}+{} 台）：CBOR {} B，JSON {} B",
+            mid.queue_len(Junction::W),
+            mid.queue_len(Junction::E),
+            mid.junctions[0].departed.len(),
+            mid.junctions[1].departed.len(),
+            normal.0,
+            normal.1
+        );
+        println!("QueueReport 第 200–600 秒 CBOR：最小 {lo} B，平均 {avg:.0} B，最大 {hi} B");
+
+        let sat_report = saturated_report();
+        assert!(sat_report.shape_ok());
+        for j in Junction::ALL {
+            for arm in Arm::ALL {
+                for l in 0..lane_count(j, arm) {
+                    assert!(sat_report.lane_queue(j, arm, l) >= 8);
+                }
+            }
+        }
+        let sat = size(&sat_report);
+        println!(
+            "QueueReport 飽和（每車道 300+ 台、每路口每秒 7 台駛離、累計值取大）：CBOR {} B，JSON {} B",
+            sat.0, sat.1
+        );
+        let ack = sample_ack();
         let (ac, aj) = (to_vec(&ack).len(), serde_json::to_vec(&ack).unwrap().len());
-        println!("QueueReport：CBOR {rc} 位元組，JSON {rj} 位元組");
-        println!("ReportAck：CBOR {ac} 位元組，JSON {aj} 位元組");
-        assert!(rc < rj);
-        assert!(ac < aj);
+        println!("ReportAck（一筆指令）：CBOR {ac} B，JSON {aj} B");
+
+        assert!(normal.0 < normal.1 && sat.0 < sat.1 && ac < aj);
+        assert!(sat.0 < 1100, "飽和 CBOR {} B 超過上限 1100", sat.0);
+        assert!(*hi < sat.0);
+        // 往返不失真
+        assert_eq!(decode_report(&to_vec(&sat_report)).unwrap(), sat_report);
+        let _ = ArmSet::EMPTY;
     }
 
     #[test]
@@ -698,31 +994,41 @@ mod tests {
             sent_ms: 1000,
             event: SensorEvent::AmbulancePassed {
                 direction: Direction::EastWest,
+                junction: Junction::E,
                 waited_s: 7,
+                is_final: true,
             },
+            proto_ver: PROTO_VER,
         };
         let expected: &[u8] = &[
-            0xa3, // map(3)
+            0xa4, // map(4)
             0x00, 0x01, // 0: boot_id = 1
             0x01, 0x19, 0x03, 0xe8, // 1: sent_ms = 1000
             0x02, 0x82, 0x02, // 2: event = [2, ...]（AmbulancePassed）
-            0xa2, 0x00, 0x01, // { 0: direction = EastWest(1),
-            0x01, 0x07, //   1: waited_s = 7 }
+            0xa4, 0x00, 0x01, // { 0: direction = EastWest(1),
+            0x01, 0x01, //   1: junction = E(1),
+            0x02, 0x07, //   2: waited_s = 7,
+            0x03, 0xf5, //   3: is_final = true }
+            0x17, 0x02, // 23: proto_ver = 2
         ];
         assert_eq!(to_vec(&ev), expected);
-        assert_eq!(from_slice::<EventReport>(expected).unwrap(), ev);
-
-        let state = SignalState::EastWestGreen { remaining: 9 };
-        assert_eq!(to_vec(&state), [0x82, 0x02, 0xa1, 0x00, 0x09]);
+        assert_eq!(decode_event(expected).unwrap(), ev);
     }
 
     #[test]
-    fn 未知欄位會被忽略以便日後加欄位() {
-        // 在 EventReport 多塞一個編號 9 的欄位，舊版仍應能解。
+    fn 未知欄位會被忽略以便同版本內加欄位() {
+        // 多塞一個編號 9 的欄位，仍應能解
         let bytes: &[u8] = &[
-            0xa4, 0x00, 0x01, 0x01, 0x01, 0x02, 0x82, 0x00, 0xa0, 0x09, 0x00,
+            0xa5, 0x00, 0x01, 0x01, 0x01, 0x02, 0x82, 0x00, 0xa0, 0x09, 0x00, 0x17, 0x02,
         ];
-        let ev: EventReport = from_slice(bytes).unwrap();
+        let ev = decode_event(bytes).unwrap();
         assert_eq!(ev.event, SensorEvent::PedestrianButton);
+    }
+
+    #[test]
+    fn json_也能往返_給_api_與除錯用() {
+        let r = sample_report();
+        let json = serde_json::to_string(&r).unwrap();
+        assert_eq!(serde_json::from_str::<QueueReport>(&json).unwrap(), r);
     }
 }

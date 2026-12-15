@@ -7,11 +7,12 @@
 //! DTLS 金鑰來自 `--env-file`（或環境變數 `SF_ENV_FILE`）指到的檔案，沒給就讀環境變數 `SF_DTLS_*`。
 //! 缺金鑰時直接結束，沒有任何「改走行程內模擬」或明文的後備。
 //!
-//! 管理 token（保護 `POST /api/experiments/run`）：環境變數 `SF_ADMIN_TOKEN`，或同一個 env 檔裡的同名鍵。
-//! 沒設定或少於 32 字元時實驗端點關閉；controller 其他功能照常。
+//! 對照實驗：啟動時開實驗資料庫（`[storage] data_dir`），管理 token 來自 `SF_ADMIN_TOKEN`（環境變數或 `--env-file`）；
+//! 沒設定或少於 32 字元時 `POST /api/experiments/run` 關閉（403）。
 
 mod coap;
 mod config;
+mod coord;
 mod engine;
 mod experiment;
 mod http;
@@ -86,7 +87,7 @@ async fn run() -> Result<()> {
     }
     let experiments = ExperimentService::open(
         cfg.storage.data_dir.clone(),
-        cfg.timing.clone(),
+        cfg.machine_timing(),
         cfg.sim.sim_config(),
     )
     .await

@@ -3,9 +3,8 @@
 //! 展示期間控制端點不驗 token（要讓老師也能按），防濫用做在這裡：
 //! 每 IP 限流在本檔，救護車與情境的 20 秒全站冷卻在引擎裡。
 //!
-//! 對照實驗端點（階段 3）：`POST /api/experiments/run` **必須帶管理 token**（`Authorization: Bearer`），
-//! 沒設定 token 時端點關閉；它與控制端點共用每 IP 限流，但不受 20 秒冷卻影響。
-//! `GET /api/experiments` 與匯出是公開的唯讀端點。
+//! 對照實驗端點（`/api/experiments*`）：`POST /api/experiments/run` 必須驗管理 token（沒設定或太短回 403、
+//! 錯 token 回 401），列表與匯出公開唯讀，三者都走每 IP 限流。
 
 use std::convert::Infallible;
 use std::net::{IpAddr, Ipv6Addr, SocketAddr};
@@ -27,9 +26,10 @@ use governor::clock::{Clock, DefaultClock};
 use governor::{DefaultKeyedRateLimiter, Quota, RateLimiter};
 use serde::Serialize;
 use signalforge_shared::api::{
-    AmbulanceRequest, ApiError, ControlOk, ExperimentList, ExperimentRequest, ExportQuery, Health,
-    ModeRequest, PEER_HIDDEN, ScenarioRequest,
+    AmbulanceRequest, ApiError, ControlOk, ExperimentList, ExperimentRequest, ExportQuery,
+    GeometryResponse, Health, ModeRequest, PEER_HIDDEN, ScenarioRequest,
 };
+use signalforge_shared::geo::GeometryView;
 use signalforge_shared::traffic::{TimingSetting, TrafficSettings};
 use tokio::io::AsyncReadExt;
 use tokio_stream::wrappers::{BroadcastStream, WatchStream};
@@ -50,6 +50,9 @@ const EXPORT_CHUNK: usize = 64 * 1024;
 #[derive(Clone)]
 struct AppState {
     engine: EngineHandle,
+    /// `GET /api/geometry` 的連接段參數（來自設定檔；車道配置則取引擎目前的）。
+    link_travel_s: u32,
+    link_storage_per_lane: u32,
     experiments: ExperimentService,
     admin: Arc<AdminAuth>,
 }
@@ -60,9 +63,9 @@ pub fn router(
     admin: AdminAuth,
     cfg: &Config,
 ) -> Router {
+    let admin = Arc::new(admin);
     let limiter = Arc::new(Limiter::new(&cfg.limits));
     tokio::spawn(limiter.clone().cleanup_loop());
-    let admin = Arc::new(admin);
 
     let control = Router::new()
         .route("/mode", post(set_mode))
@@ -97,6 +100,7 @@ pub fn router(
         .route("/api/state", get(get_state))
         .route("/api/stream", get(stream_sse))
         .route("/api/health", get(get_health))
+        .route("/api/geometry", get(get_geometry))
         .route("/api/experiments", get(list_experiments))
         .merge(export)
         .merge(run)
@@ -106,6 +110,8 @@ pub fn router(
         .layer(CompressionLayer::new())
         .with_state(AppState {
             engine,
+            link_travel_s: cfg.sim.link_travel_s,
+            link_storage_per_lane: cfg.sim.link_storage_per_lane,
             experiments,
             admin,
         })
@@ -118,6 +124,15 @@ async fn get_state(State(app): State<AppState>) -> Response {
         Some(snapshot) => no_store(Json(snapshot)),
         None => engine_unavailable(),
     }
+}
+
+/// 幾何快照（供儀表板畫路網）：車道配置取引擎目前的，連接段行駛時間與儲車量來自設定檔。
+async fn get_geometry(State(app): State<AppState>) -> Response {
+    let layout = app.engine.watch_state().borrow().layout;
+    no_store(Json(GeometryResponse {
+        layout,
+        geometry: GeometryView::build(app.link_travel_s, app.link_storage_per_lane),
+    }))
 }
 
 async fn get_health(
@@ -220,7 +235,7 @@ async fn reset(State(app): State<AppState>) -> Response {
     control(&app, Control::Reset).await
 }
 
-/// 車流設定：一次送整組（volume_pct、turn_left_pct、turn_right_pct、lanes_per_approach、
+/// 車流設定：一次送整組（volume_pct、offramp_right_pct、frontage_onramp_pct、layout、
 /// random_pedestrians、random_ambulances），一起生效。
 async fn set_traffic(
     State(app): State<AppState>,
@@ -229,20 +244,23 @@ async fn set_traffic(
     match body {
         Ok(Json(t)) => control(&app, Control::SetTraffic(t)).await,
         Err(e) => bad_body(
-            "需要整組車流設定：volume_pct、turn_left_pct、turn_right_pct、lanes_per_approach、random_pedestrians、random_ambulances",
+            "需要整組車流設定：volume_pct、offramp_right_pct、frontage_onramp_pct、layout、random_pedestrians、random_ambulances",
             &e,
         ),
     }
 }
 
-/// 配時設定：fixed_green_s、smart_max_green_s。
+/// 配時設定：fixed_green_s、smart_max_green_s、fixed_offset_s。
 async fn set_timing(
     State(app): State<AppState>,
     body: Result<Json<TimingSetting>, JsonRejection>,
 ) -> Response {
     match body {
         Ok(Json(t)) => control(&app, Control::SetTiming(t)).await,
-        Err(e) => bad_body("需要 fixed_green_s 與 smart_max_green_s", &e),
+        Err(e) => bad_body(
+            "需要 fixed_green_s、smart_max_green_s 與 fixed_offset_s",
+            &e,
+        ),
     }
 }
 
@@ -281,7 +299,7 @@ async fn control(app: &AppState, c: Control) -> Response {
         Some(Err(ControlError::SensorOutdated)) => api_error(
             StatusCode::CONFLICT,
             "sensor_outdated",
-            "感知層是舊版，還不支援車流設定，請先更新感知層".to_owned(),
+            "感知層是舊版（協定版本不符），不認得新的車流設定，請先更新感知層".to_owned(),
             None,
         ),
         None => engine_unavailable(),
@@ -363,7 +381,7 @@ async fn run_experiment(
                 StatusCode::BAD_REQUEST,
                 "invalid_request",
                 format!(
-                    "請求內容不是合法的實驗參數（需要 scenario、seed，可選 duration_s、ambulance_every_s）：{}",
+                    "請求內容不是合法的實驗參數（需要 scenario、seed，可選 duration_s、ambulance_every_s、layout）：{}",
                     e.body_text()
                 ),
                 None,
@@ -619,33 +637,44 @@ mod tests {
         assert_eq!(client_ip(local, &headers(Some("not-an-ip"))), local.ip());
     }
 
-    // ---------- 對照實驗端點 ----------
-
     use axum::body::to_bytes;
-    use signalforge_shared::api::ExperimentSummary;
+    use signalforge_shared::api::{ExperimentSummary, GeometryResponse};
     use tower::ServiceExt;
 
     use crate::engine::Engine;
     use crate::experiment::test_support::{TempDir, temp_dir};
 
-    /// 測試用管理 token：在測試內自己組，不讀任何 secrets。
-    const TEST_TOKEN: &str = "0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0";
+    /// 測試用管理 token（32 字元以上）：在測試內自己組出來，不讀任何 secrets。
+    const TEST_TOKEN: &str = "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90";
 
     struct TestApp {
         router: Router,
         experiments: ExperimentService,
-        /// 最後一個欄位：其他欄位（含資料庫連線）先釋放，才刪資料夾。
+        /// 實驗資料夾（最後才釋放，讓資料庫先關檔）。
         dir: TempDir,
     }
 
+    fn bearer(token: &str) -> String {
+        format!("Bearer {token}")
+    }
+
+    fn run_body(scenario: &str, seed: u64, duration_s: u32) -> String {
+        format!(r#"{{"scenario":"{scenario}","seed":{seed},"duration_s":{duration_s}}}"#)
+    }
+
+    /// 引擎有跑、實驗資料庫開在暫存資料夾的應用程式；`token` 是管理 token（`None` ＝ 沒設定）。
     async fn test_app(token: Option<&str>) -> TestApp {
-        let dir = temp_dir("http");
         let cfg = Config::default();
-        let (_engine, handle) = Engine::new(&cfg, "test");
-        let experiments =
-            ExperimentService::open(dir.to_path_buf(), cfg.timing.clone(), cfg.sim.sim_config())
-                .await
-                .unwrap();
+        let (engine, handle) = Engine::new(&cfg, "test");
+        tokio::spawn(engine.run());
+        let dir = temp_dir("http");
+        let experiments = ExperimentService::open(
+            dir.to_path_buf(),
+            cfg.machine_timing(),
+            cfg.sim.sim_config(),
+        )
+        .await
+        .unwrap();
         let router = router(handle, experiments.clone(), AdminAuth::new(token), &cfg);
         TestApp {
             router,
@@ -678,14 +707,6 @@ mod tests {
         (parts.status, parts.headers, bytes)
     }
 
-    fn bearer(token: &str) -> String {
-        format!("Bearer {token}")
-    }
-
-    fn run_body(scenario: &str, seed: u64, duration_s: u32) -> String {
-        format!(r#"{{"scenario":"{scenario}","seed":{seed},"duration_s":{duration_s}}}"#)
-    }
-
     fn api_error_of(bytes: &Bytes) -> ApiError {
         serde_json::from_slice(bytes).unwrap_or_else(|e| panic!("不是 ApiError：{e}"))
     }
@@ -696,10 +717,17 @@ mod tests {
 
     /// 引擎有跑、感知層已握手（對端是區網位址）的應用程式。
     async fn live_app_with_sensor() -> (TestApp, EngineHandle) {
-        let dir = temp_dir("privacy");
         let cfg = Config::default();
         let (engine, handle) = Engine::new(&cfg, "test");
         tokio::spawn(engine.run());
+        let dir = temp_dir("http-live");
+        let experiments = ExperimentService::open(
+            dir.to_path_buf(),
+            cfg.machine_timing(),
+            cfg.sim.sim_config(),
+        )
+        .await
+        .unwrap();
         handle
             .handshake(crate::engine::Handshake {
                 peer: LAN_PEER.parse().unwrap(),
@@ -707,10 +735,6 @@ mod tests {
                 dtls_version: "DTLS 1.3".to_owned(),
             })
             .await;
-        let experiments =
-            ExperimentService::open(dir.to_path_buf(), cfg.timing.clone(), cfg.sim.sim_config())
-                .await
-                .unwrap();
         let router = router(
             handle.clone(),
             experiments.clone(),
@@ -1242,9 +1266,55 @@ mod tests {
         assert_eq!(status, StatusCode::NOT_FOUND);
     }
 
-    // ---------- 車流設定、配時設定、模擬斷線 ----------
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn 實驗請求的_layout_預設改善後_可指定現況_不認得的值回_400() {
+        let app = test_app(Some(TEST_TOKEN)).await;
+        let auth = bearer(TEST_TOKEN);
+        let run = |body: String| {
+            req(
+                "POST",
+                "/api/experiments/run",
+                Some(&auth),
+                Some(Box::leak(body.into_boxed_str())),
+            )
+        };
 
-    const TRAFFIC_OK: &str = r#"{"volume_pct":150,"turn_left_pct":25,"turn_right_pct":15,"lanes_per_approach":3,"random_pedestrians":false,"random_ambulances":true}"#;
+        // 沒給 layout：改善後
+        let (status, _, bytes) = send(&app, run(run_body("peak_asymmetric", 20261222, 600))).await;
+        assert_eq!(status, StatusCode::OK);
+        let after: ExperimentSummary = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(after.layout, Some(signalforge_shared::geo::Layout::After));
+        assert_eq!(after.model, "interchange");
+        assert_eq!(after.fixed.weaving_conflicts, 0);
+        assert_eq!(after.smart.weaving_conflicts, 0);
+        assert_eq!(after.fixed.avg_wait_by_route.len(), 12);
+
+        // 現況：同種子同情境，交織衝突出現
+        let body = r#"{"scenario":"peak_asymmetric","seed":20261222,"layout":"before"}"#.to_owned();
+        let (status, _, bytes) = send(&app, run(body)).await;
+        assert_eq!(status, StatusCode::OK);
+        let before: ExperimentSummary = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(before.layout, Some(signalforge_shared::geo::Layout::Before));
+        assert!(before.fixed.weaving_conflicts > 0);
+        assert_ne!(before.fixed, after.fixed);
+        // 兩種配置的到達完全相同（同種子、同情境）
+        assert_eq!(before.fixed.arrived, after.fixed.arrived);
+
+        // 不認得的 layout
+        let body = r#"{"scenario":"peak_asymmetric","seed":1,"layout":"middle"}"#.to_owned();
+        let (status, _, bytes) = send(&app, run(body)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(api_error_of(&bytes).error, "invalid_request");
+        assert_eq!(
+            app.experiments.list().await.unwrap().len(),
+            2,
+            "壞請求不留紀錄"
+        );
+    }
+
+    // ---------- 車流設定、配時設定、模擬斷線、幾何 ----------
+
+    const TRAFFIC_OK: &str = r#"{"volume_pct":150,"offramp_right_pct":40,"frontage_onramp_pct":90,"layout":"before","random_pedestrians":false,"random_ambulances":true}"#;
 
     async fn post_json(
         app: &TestApp,
@@ -1269,16 +1339,20 @@ mod tests {
         // 不合法：訊息要具體，狀態碼 400
         for (body, expect) in [
             (
-                r#"{"volume_pct":130,"turn_left_pct":20,"turn_right_pct":15,"lanes_per_approach":2,"random_pedestrians":false,"random_ambulances":false}"#,
+                r#"{"volume_pct":130,"offramp_right_pct":60,"frontage_onramp_pct":75,"layout":"after","random_pedestrians":false,"random_ambulances":false}"#,
                 "25%",
             ),
             (
-                r#"{"volume_pct":100,"turn_left_pct":40,"turn_right_pct":40,"lanes_per_approach":2,"random_pedestrians":false,"random_ambulances":false}"#,
-                "左轉＋右轉不可超過 70%",
+                r#"{"volume_pct":100,"offramp_right_pct":101,"frontage_onramp_pct":75,"layout":"after","random_pedestrians":false,"random_ambulances":false}"#,
+                "下匝道右轉",
             ),
             (
-                r#"{"volume_pct":100,"turn_left_pct":20,"turn_right_pct":15,"lanes_per_approach":4,"random_pedestrians":false,"random_ambulances":false}"#,
-                "車道數",
+                r#"{"volume_pct":100,"offramp_right_pct":60,"frontage_onramp_pct":120,"layout":"after","random_pedestrians":false,"random_ambulances":false}"#,
+                "平面側車道直行上國道",
+            ),
+            (
+                r#"{"volume_pct":100,"offramp_right_pct":60,"frontage_onramp_pct":75,"layout":"middle","random_pedestrians":false,"random_ambulances":false}"#,
+                "整組車流設定",
             ),
             (r#"{"volume_pct":100}"#, "整組車流設定"),
             ("not json", "整組車流設定"),
@@ -1289,18 +1363,26 @@ mod tests {
             assert_eq!(e.error, "invalid_request");
             assert!(e.message.contains(expect), "{}", e.message);
         }
+        // 不合法的不占冷卻
+        assert_eq!(live_state(&app).await.cooldown.traffic_s, 0);
 
-        // 合法：200、訊息是事件紀錄的文字；狀態裡有 desired 與冷卻
+        // 合法：200、訊息是事件紀錄的文字；狀態裡有 desired、車道配置與冷卻
+        let expected = TrafficSettings {
+            volume_pct: 150,
+            offramp_right_pct: 40,
+            frontage_onramp_pct: 90,
+            layout: signalforge_shared::geo::Layout::Before,
+            random_pedestrians: false,
+            random_ambulances: true,
+        };
         let (status, _, bytes) = post_json(&app, "/api/control/traffic", Some(TRAFFIC_OK)).await;
         assert_eq!(status, StatusCode::OK);
         let ok: ControlOk = serde_json::from_slice(&bytes).unwrap();
-        assert_eq!(
-            ok.message,
-            "車流設定：流量 150%、左轉 25%、右轉 15%、每向 3 車道、隨機救護車"
-        );
+        assert_eq!(ok.message, format!("車流設定：{}", expected.describe()));
         let st = live_state(&app).await;
-        assert_eq!(st.traffic_desired.volume_pct, 150);
-        assert!(st.traffic_desired.random_ambulances);
+        assert_eq!(st.traffic_desired, expected);
+        assert_eq!(st.layout, signalforge_shared::geo::Layout::Before);
+        assert_eq!(st.intersections[0].phases.len(), 2, "現況只有兩個時相");
         assert!(st.cooldown.traffic_s > 0);
 
         // 冷卻中：429 ＋ Retry-After
@@ -1314,12 +1396,46 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn 感知層是舊版時車流設定回_409_sensor_outdated() {
+        let (app, handle) = live_app_with_sensor().await;
+        // 一筆版本不符的封包被丟棄、之後沒有合法上報：感知層是舊版
+        handle.version_rejected().await;
+        let (status, _, bytes) = post_json(&app, "/api/control/traffic", Some(TRAFFIC_OK)).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        let e = api_error_of(&bytes);
+        assert_eq!(e.error, "sensor_outdated");
+        assert!(e.message.contains("舊版"), "{}", e.message);
+        // 409 不占冷卻，車道配置也沒被改
+        let st = live_state(&app).await;
+        assert_eq!(st.cooldown.traffic_s, 0);
+        assert_eq!(st.layout, signalforge_shared::geo::Layout::After);
+        // 計數出現在健康狀態
+        let (_, _, body) = send(&app, get_with("/api/health", "127.0.0.1:1", None)).await;
+        let health: Health = serde_json::from_slice(&body).unwrap();
+        assert_eq!(health.sensor.reports_version_rejected, 1);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn 配時設定端點_合法_不合法_冷卻() {
         let (app, _h) = live_app_with_sensor().await;
         for (body, expect) in [
-            (r#"{"fixed_green_s":10,"smart_max_green_s":60}"#, "固定配時"),
-            (r#"{"fixed_green_s":30,"smart_max_green_s":65}"#, "智慧配時"),
-            (r#"{"fixed_green_s":30}"#, "fixed_green_s"),
+            (
+                r#"{"fixed_green_s":10,"smart_max_green_s":60,"fixed_offset_s":10}"#,
+                "固定配時",
+            ),
+            (
+                r#"{"fixed_green_s":30,"smart_max_green_s":65,"fixed_offset_s":10}"#,
+                "智慧配時",
+            ),
+            (
+                r#"{"fixed_green_s":30,"smart_max_green_s":60,"fixed_offset_s":7}"#,
+                "相位差",
+            ),
+            (
+                r#"{"fixed_green_s":30,"smart_max_green_s":60,"fixed_offset_s":65}"#,
+                "相位差",
+            ),
+            (r#"{"smart_max_green_s":60}"#, "fixed_green_s"),
         ] {
             let (status, _, bytes) = post_json(&app, "/api/control/timing", Some(body)).await;
             assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
@@ -1327,13 +1443,17 @@ mod tests {
             assert_eq!(e.error, "invalid_request");
             assert!(e.message.contains(expect), "{}", e.message);
         }
-        let ok = r#"{"fixed_green_s":45,"smart_max_green_s":80}"#;
+        let ok = r#"{"fixed_green_s":45,"smart_max_green_s":80,"fixed_offset_s":20}"#;
         let (status, _, _) = post_json(&app, "/api/control/timing", Some(ok)).await;
         assert_eq!(status, StatusCode::OK);
         let st = live_state(&app).await;
         assert_eq!(
-            (st.timing.fixed_green_s, st.timing.smart_max_green_s),
-            (45, 80)
+            (
+                st.timing.fixed_green_s,
+                st.timing.smart_max_green_s,
+                st.timing.fixed_offset_s
+            ),
+            (45, 80, 20)
         );
         assert!(st.cooldown.timing_s > 0);
         let (status, _, bytes) = post_json(&app, "/api/control/timing", Some(ok)).await;
@@ -1361,26 +1481,47 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn reset_端點恢復車流與配時預設() {
+    async fn reset_端點恢復車流_車道配置與配時預設() {
         let (app, _h) = live_app_with_sensor().await;
         post_json(&app, "/api/control/traffic", Some(TRAFFIC_OK)).await;
         post_json(
             &app,
             "/api/control/timing",
-            Some(r#"{"fixed_green_s":45,"smart_max_green_s":80}"#),
+            Some(r#"{"fixed_green_s":45,"smart_max_green_s":80,"fixed_offset_s":20}"#),
         )
         .await;
+        assert_eq!(
+            live_state(&app).await.layout,
+            signalforge_shared::geo::Layout::Before
+        );
         let (status, _, _) = post_json(&app, "/api/control/reset", None).await;
         assert_eq!(status, StatusCode::OK);
         let st = live_state(&app).await;
-        assert_eq!(
-            st.traffic_desired,
-            signalforge_shared::traffic::TrafficSettings::default()
-        );
-        assert_eq!(
-            st.timing,
-            signalforge_shared::traffic::TimingSetting::default()
-        );
+        assert_eq!(st.traffic_desired, TrafficSettings::default());
+        assert_eq!(st.timing, TimingSetting::default());
+        assert_eq!(st.layout, TrafficSettings::default().layout);
         assert!(st.cooldown.reset_s > 0);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn 幾何端點回傳目前車道配置與設定檔的連接段參數() {
+        let (app, _h) = live_app_with_sensor().await;
+        let cfg = Config::default();
+        let (status, headers, body) =
+            send(&app, get_with("/api/geometry", "127.0.0.1:1", None)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(headers[header::CACHE_CONTROL], "no-store");
+        let geo: GeometryResponse = serde_json::from_slice(&body).unwrap();
+        assert_eq!(geo.layout, signalforge_shared::geo::Layout::After);
+        assert_eq!(
+            geo.geometry,
+            GeometryView::build(cfg.sim.link_travel_s, cfg.sim.link_storage_per_lane)
+        );
+
+        // 切換車道配置後，端點跟著變
+        post_json(&app, "/api/control/traffic", Some(TRAFFIC_OK)).await;
+        let (_, _, body) = send(&app, get_with("/api/geometry", "127.0.0.1:1", None)).await;
+        let geo: GeometryResponse = serde_json::from_slice(&body).unwrap();
+        assert_eq!(geo.layout, signalforge_shared::geo::Layout::Before);
     }
 }

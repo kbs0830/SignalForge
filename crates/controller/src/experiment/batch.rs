@@ -1,6 +1,6 @@
-//! 批次實驗引擎（純邏輯，不做 IO）。
+//! 批次實驗引擎（純邏輯，不做 IO）：整座中正路交流道（兩個路口＋兩條連接段）。
 //!
-//! 與即時模式用**同一份** [`Intersection`]（車流）與 [`Machine`]（號誌狀態機），
+//! 與即時模式用**同一份** [`Interchange`]（車流）、[`Machine`]（號誌狀態機）與 [`coord::observe`]（兩個路口的觀測），
 //! 差別只在時鐘：這裡是虛擬時鐘，迴圈全速跑、不 sleep。
 //!
 //! # 每個模擬秒的順序（定案）
@@ -8,30 +8,34 @@
 //! 對 `t = 0, 1, 2, …, duration_s - 1`：
 //!
 //! 1. 到了救護車時刻（`ambulance_every_s > 0` 且 `t > 0 && t % ambulance_every_s == 0`）：
-//!    `sim.spawn_ambulance(dir)`，方向南北、東西輪流（第一台南北，由 `t / ambulance_every_s` 的奇偶決定，
-//!    不受前一台有沒有排進去影響）；排進去才照 `engine.rs` 的 `start_ambulance` 一樣呼叫
-//!    `machine.request_ambulance(dir)`。固定模式依設定不給優先（規格定案 ★1），
-//!    照 `Machine` 的回傳處理，這裡不特判。
-//! 2. `out = sim.tick(目前號誌的綠燈方向)`：綠燈方向取 `machine.state().green_direction()`，
-//!    也就是一般綠燈或救護車優先時相的方向，其餘（黃燈、全紅、行人）為 `None`。
-//! 3. `out.events` 裡的 `AmbulancePassed` → `machine.ambulance_passed()`（同 `engine.rs` 的 `on_sensor_event`）。
-//! 4. `machine.tick(Some(sim.critical_queues()))`：用這一秒結束時各軸的**關鍵車道**台數
-//!    （該軸排最長的那條車道）推進號誌，與即時模式吃的是同一種數字。
+//!    `sim.spawn_ambulance(dir)`，路線 `north_south`（W 下匝道直行平面道路）與 `east_west`
+//!    （W 中正一路東行 → 連接段 → E 中正一路東行）輪流，第一台 `north_south`；
+//!    排進去才對 W 的狀態機發優先請求（時相用 [`coord::ambulance_phase_w`]，與即時引擎同一個函式）。
+//!    固定模式不做救護車優先（定案 ★1），狀態機回 `NotPrioritized`，這裡不特判。
+//! 2. 東行救護車駛進連接段後 `max(0, link_travel_s − 4)` 秒（[`coord::ambulance_e_delay_s`]）才對 E 發優先請求，
+//!    讓它到站時 E 的時相 0 已是綠燈（倒數的位置與即時引擎一樣：每秒開頭先倒數）。
+//! 3. `out = sim.tick(兩個路口目前的放行來向)`：放行遮罩由 [`JunctionSignal::new`] 依配置與燈號算出，與下行給 Pi 的是同一個函式。
+//! 4. `out.events` 裡的 `AmbulancePassed` → 對應路口的 `machine.ambulance_passed()`；
+//!    東行救護車通過 W（非最後一站）時排定對 E 的請求；最後一站通過才算整趟完成。
+//! 5. `coord::observe(&sim, …)` 算兩個路口這一秒結束時的觀測，兩台狀態機各 `tick` 一次。
 //!
 //! 與即時模式的差別只有一個：即時模式裡燈號經網路最多晚 1 秒才到 Pi（規格第 5 節），
 //! 批次是同一秒內交接。兩個模式在批次裡吃的是**同一種**交接方式，所以比較仍然公平。
 //!
+//! 實驗不放行人按鈕：行人觸動（現況全路口全紅、改善後右轉動線停 12 秒）本身就是兩種配置的差異來源，
+//! 排進固定時刻表會讓「配置」與「事件」糾在一起，且設計沒有定行人時刻表；`SimConfig` 的隨機行人也固定為 0。
+//!
 //! # 公平性
 //!
-//! - 到達只跟「種子＋情境＋車道設定」有關（亂數串流與號誌無關，`shared::sim` 有測試），
-//!   所以固定與智慧看到的是同一批車（含每台車的來向與轉向；車道會因隊伍長短而不同）。
-//! - 救護車用固定時刻表（不用隨機），兩模式完全相同：`SimConfig` 的隨機行人與隨機救護車固定為 0。
-//!   救護車停在該軸哪個來向由模擬核心的獨立亂數串流決定，不影響一般車輛的來向與轉向。
+//! - 到達與每台車的整條路線只跟「種子＋情境＋車流設定」有關（亂數串流與號誌無關，`shared::sim` 有測試），
+//!   所以固定與智慧看到的是同一批車、同一批去向。
+//! - 救護車用固定時刻表（不用亂數），兩模式完全相同。
 //!
 //! # 紀錄
 //!
 //! 每個模式產出每秒時序（[`TickRow`]）與逐台紀錄（[`VehicleRow`]）。
-//! 實驗結束時還在排隊的車也會列出，`departure_s` 為 `None`。
+//! 一台車的「等待」＝它在各停止線排隊秒數的總和（連接段行駛時間不算）；
+//! 實驗結束時還沒離開系統的車（排隊中或在連接段上）也會列出，`departure_s` 為 `None`、沒有總等待。
 //!
 //! # 指標
 //!
@@ -39,14 +43,18 @@
 //! 百分位數的定義與 DuckDB 的 `quantile_cont` 相同：對排序後的 `x[0..n-1]`，
 //! 位置 `p × (n - 1)`，在相鄰兩個值之間線性內插。
 
+use std::collections::BTreeMap;
 use std::fmt;
 
 use signalforge_shared::api::ExperimentRequest;
 #[cfg(test)]
-use signalforge_shared::api::{HistogramBin, ModeMetrics, TurnWaits, WAIT_HISTOGRAM_BIN_S};
-use signalforge_shared::sim::{Intersection, SimConfig, SimEvent, VehicleKind};
-use signalforge_shared::{Approach, Direction, Mode, PerDir, SignalState, Turn};
+use signalforge_shared::api::{HistogramBin, ModeMetrics, RouteWait, WAIT_HISTOGRAM_BIN_S};
+use signalforge_shared::api::{PerJunction, PerLink};
+use signalforge_shared::geo::{Dest, Junction, Layout, Link, RouteClass};
+use signalforge_shared::sim::{Interchange, ReleaseSignal, SimConfig, SimEvent, VehicleKind};
+use signalforge_shared::{Direction, JunctionSignal, Mode, SignalState};
 
+use crate::coord::{self, CoordParams};
 use crate::machine::{Machine, TimingConfig};
 
 /// 實驗時長的合法範圍（秒）。
@@ -95,35 +103,46 @@ pub fn validate(req: &ExperimentRequest) -> Result<(), InvalidRequest> {
 pub struct TickRow {
     /// 模擬秒（從 0 開始）。
     pub t: u32,
-    /// 這一秒開始時的號誌狀態名稱（見 [`signal_name`]）與剩餘秒數。
-    pub signal: &'static str,
-    pub remaining: u8,
-    /// 這一秒結束時兩向的排隊（含等待中的救護車）。
-    pub queue: PerDir<u32>,
-    /// 這一秒新到達的一般車輛。
-    pub arrivals: PerDir<u32>,
-    /// 到這一秒為止累計通過的一般車輛（不含救護車）。
-    pub passed: PerDir<u64>,
+    /// 這一秒（放行時）兩個路口的號誌：狀態名稱（見 [`signal_name`]）、剩餘秒數、所屬時相（全紅與行人時相沒有）。
+    pub signal: PerJunction<&'static str>,
+    pub remaining: PerJunction<u8>,
+    pub phase: PerJunction<Option<u8>>,
+    /// 這一秒結束時兩個路口各車道排隊總和（含等待中的救護車）。
+    pub queue: PerJunction<u32>,
+    /// 這一秒結束時兩條連接段的占用（行駛中的車＋下游被供車來向的排隊）。
+    pub link_occupancy: PerLink<u32>,
+    /// 到這一秒為止兩條連接段累計滿載秒數（占用 ≥ 容量）。
+    pub link_full_s: PerLink<u32>,
+    /// 到這一秒為止累計的交織衝突次數（兩個路口加總）。
+    pub weaving_conflicts: u64,
+    /// 這一秒新到達整個系統的一般車輛（6 個進入點加總）。
+    pub arrivals: u32,
+    /// 到這一秒為止累計離開整個系統的一般車輛（不含救護車）。
+    pub passed: u64,
 }
 
 /// 逐台紀錄的一列。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct VehicleRow {
     pub vehicle_id: u64,
-    pub direction: Direction,
-    pub approach: Approach,
-    /// 車道編號，0 = 最內側。
-    pub lane: u8,
-    pub turn: Turn,
+    pub class: RouteClass,
     pub kind: VehicleKind,
+    /// 進入整個系統的模擬秒。
     pub arrival_s: u32,
-    /// 實驗結束時還在排隊的車為 `None`。
+    /// 在西側、東側路口停止線前排隊的秒數；沒有駛離過那個停止線為 `None`。
+    pub wait_w_s: Option<u32>,
+    pub wait_e_s: Option<u32>,
+    /// 離開整個系統的模擬秒；實驗結束時還在系統內為 `None`。
     pub departure_s: Option<u32>,
+    /// 離開時的去向；還在系統內為 `None`。
+    pub final_dest: Option<Dest>,
 }
 
 impl VehicleRow {
+    /// 總排隊秒數（各停止線排隊秒數的總和）。還沒離開系統的車回 `None`。
     pub fn wait_s(&self) -> Option<u32> {
-        self.departure_s.map(|d| d - self.arrival_s)
+        self.departure_s
+            .map(|_| self.wait_w_s.unwrap_or(0) + self.wait_e_s.unwrap_or(0))
     }
 }
 
@@ -136,7 +155,7 @@ pub struct ModeRun {
     pub vehicles: Vec<VehicleRow>,
 }
 
-/// 兩個模式的結果（同一個種子、同一個情境）。
+/// 兩個模式的結果（同一個種子、同一個情境、同一種配置）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BatchResult {
     pub fixed: ModeRun,
@@ -165,30 +184,6 @@ pub const fn mode_name(mode: Mode) -> &'static str {
     }
 }
 
-pub const fn direction_name(dir: Direction) -> &'static str {
-    match dir {
-        Direction::NorthSouth => "north_south",
-        Direction::EastWest => "east_west",
-    }
-}
-
-pub const fn approach_name(approach: Approach) -> &'static str {
-    match approach {
-        Approach::North => "north",
-        Approach::South => "south",
-        Approach::East => "east",
-        Approach::West => "west",
-    }
-}
-
-pub const fn turn_name(turn: Turn) -> &'static str {
-    match turn {
-        Turn::Left => "left",
-        Turn::Straight => "straight",
-        Turn::Right => "right",
-    }
-}
-
 pub const fn kind_name(kind: VehicleKind) -> &'static str {
     match kind {
         VehicleKind::Car => "car",
@@ -196,31 +191,47 @@ pub const fn kind_name(kind: VehicleKind) -> &'static str {
     }
 }
 
-/// 號誌狀態的名稱（與 JSON 的 `phase` 一致）。
-pub const fn signal_name(state: SignalState) -> &'static str {
-    match state {
-        SignalState::NorthSouthGreen { .. } => "north_south_green",
-        SignalState::NorthSouthYellow { .. } => "north_south_yellow",
-        SignalState::EastWestGreen { .. } => "east_west_green",
-        SignalState::EastWestYellow { .. } => "east_west_yellow",
-        SignalState::PedestrianPhase { .. } => "pedestrian_phase",
-        SignalState::AmbulancePriority { .. } => "ambulance_priority",
-        SignalState::AllRed { .. } => "all_red",
+pub const fn layout_name(layout: Layout) -> &'static str {
+    match layout {
+        Layout::Before => "before",
+        Layout::After => "after",
     }
 }
 
-/// 實驗用的車流設定：呼叫端給的車道與轉向設定，但隨機行人與隨機救護車關掉（救護車改走固定時刻表），
-/// 車流量倍率固定 1.0。儀表板即時調整的車流設定（流量、轉向、車道數）不影響對照實驗。
-fn experiment_sim_config(base: &SimConfig) -> SimConfig {
+pub const fn dest_name(dest: Dest) -> &'static str {
+    match dest {
+        Dest::West => "west",
+        Dest::East => "east",
+        Dest::Surface => "surface",
+        Dest::OnRamp => "on_ramp",
+    }
+}
+
+/// 號誌狀態的名稱（時相編號另存）。
+pub const fn signal_name(state: SignalState) -> &'static str {
+    match state {
+        SignalState::Green { .. } => "green",
+        SignalState::Yellow { .. } => "yellow",
+        SignalState::AllRed { .. } => "all_red",
+        SignalState::Pedestrian { .. } => "pedestrian",
+        SignalState::Ambulance { .. } => "ambulance",
+    }
+}
+
+/// 實驗用的車流設定：沿用呼叫端給的去向比例與連接段參數，配置用請求指定的，
+/// 車流量倍率固定 1.0、隨機行人與隨機救護車關掉（救護車改走固定時刻表）。
+/// 儀表板即時調整的車流設定不影響對照實驗。
+pub fn experiment_sim_config(base: &SimConfig, layout: Layout) -> SimConfig {
     SimConfig {
         volume: 1.0,
         random_pedestrian_per_s: 0.0,
         random_ambulance_per_s: 0.0,
+        layout,
         ..base.clone()
     }
 }
 
-/// 第 `t` 秒要不要排救護車；要的話是哪個方向。南北、東西輪流，第一台南北。
+/// 第 `t` 秒要不要排救護車；要的話是哪條路線。南北（下匝道）、東西（中正一路東行）輪流，第一台南北。
 fn ambulance_due(t: u32, every_s: u32) -> Option<Direction> {
     if every_s == 0 || t == 0 || !t.is_multiple_of(every_s) {
         return None;
@@ -232,19 +243,34 @@ fn ambulance_due(t: u32, every_s: u32) -> Option<Direction> {
     })
 }
 
-/// 同一個種子、同一個情境，固定與智慧各跑一次。請求要先通過 [`validate`]。
+/// 同一個種子、同一個情境、同一種配置，固定與智慧各跑一次。請求要先通過 [`validate`]。
 pub fn run_batch(
     req: &ExperimentRequest,
     timing: &TimingConfig,
     sim: &SimConfig,
 ) -> Result<BatchResult, InvalidRequest> {
     validate(req)?;
+    let sim = experiment_sim_config(sim, req.layout);
     sim.validate()
-        .map_err(|e| InvalidRequest(format!("車道與轉向設定不合法：{e}")))?;
+        .map_err(|e| InvalidRequest(format!("車流設定不合法：{e}")))?;
+    timing
+        .validate()
+        .map_err(|e| InvalidRequest(format!("配時設定不合法：{e}")))?;
     Ok(BatchResult {
-        fixed: run_mode(req, timing, sim, Mode::Fixed),
-        smart: run_mode(req, timing, sim, Mode::Smart),
+        fixed: run_mode(req, timing, &sim, Mode::Fixed),
+        smart: run_mode(req, timing, &sim, Mode::Smart),
     })
+}
+
+/// 逐台紀錄的累積器：每次駛離停止線更新一次。
+struct Acc {
+    class: RouteClass,
+    kind: VehicleKind,
+    arrival_s: u32,
+    wait_w_s: Option<u32>,
+    wait_e_s: Option<u32>,
+    departure_s: Option<u32>,
+    final_dest: Option<Dest>,
 }
 
 fn run_mode(
@@ -253,83 +279,188 @@ fn run_mode(
     sim_cfg: &SimConfig,
     mode: Mode,
 ) -> ModeRun {
-    let mut sim = Intersection::new(experiment_sim_config(sim_cfg), req.seed, req.scenario);
-    let mut machine = Machine::new(timing.clone(), mode);
+    let layout = sim_cfg.layout;
+    let mut sim = Interchange::new(sim_cfg.clone(), req.seed, req.scenario);
+    let mut machines = Junction::ALL.map(|j| Machine::new(j, layout, timing.clone(), mode));
+    let params = CoordParams {
+        layout,
+        link_capacity: sim.link_capacity(),
+        priority_ratio: timing.link_priority_ratio,
+    };
+    let link_travel_s = sim_cfg.link_travel_s;
+
     let mut ticks = Vec::with_capacity(req.duration_s as usize);
-    let mut departures = Vec::new();
+    let mut rows: BTreeMap<u64, Acc> = BTreeMap::new();
+    let mut passed: u64 = 0;
+    // 東行救護車駛進連接段後，還要幾秒對 E 發優先請求
+    let mut e_ambulance_in: Option<u32> = None;
+    // 這台救護車有沒有被 W 受理優先（固定模式不受理，也就不會對 E 發請求）
+    let mut ambulance_prioritized = false;
 
     for t in 0..req.duration_s {
         // 1. 救護車時刻表
         if let Some(dir) = ambulance_due(t, req.ambulance_every_s)
             && sim.spawn_ambulance(dir).is_some()
         {
-            // 固定模式不做優先時，這裡回 NotPrioritized，什麼也不會變
-            let _ = machine.request_ambulance(dir);
+            let phase = coord::ambulance_phase_w(layout, dir);
+            let _ = machines[Junction::W.index()].request_ambulance(phase);
+            ambulance_prioritized = machines[Junction::W.index()].prioritizes_ambulance();
+            e_ambulance_in = None;
         }
 
-        // 2. 車流前進一秒（用這一秒開始時的號誌）
-        let state = machine.state();
-        let out = sim.tick(state.green_direction());
-
-        // 3. 救護車通過 → 結束優先時相
-        for event in &out.events {
-            if matches!(event, SimEvent::AmbulancePassed { .. }) {
-                let _ = machine.ambulance_passed();
+        // 2. 東行救護車進連接段後，在它到達前讓 E 的時相 0 轉綠
+        if let Some(left) = e_ambulance_in {
+            if left <= 1 {
+                e_ambulance_in = None;
+                request_ambulance_at_e(&mut machines, layout);
+            } else {
+                e_ambulance_in = Some(left - 1);
             }
         }
-        departures.extend(out.departures.iter().copied());
+
+        // 3. 車流前進一秒（用這一秒開始時的號誌）
+        let states = machines.each_ref().map(Machine::state);
+        let signals: [ReleaseSignal; 2] = std::array::from_fn(|i| {
+            let j = Junction::ALL[i];
+            let js = JunctionSignal::new(j, layout, states[i], machines[i].ped_hold_left_s());
+            ReleaseSignal {
+                release: js.release,
+                ped_hold: js.ped_hold_s > 0,
+            }
+        });
+        let out = sim.tick(&signals);
+
+        // 4. 救護車通過 → 結束該路口的優先時相；東行的非最後一站要排定對 E 的請求
+        for event in &out.events {
+            if let SimEvent::AmbulancePassed {
+                direction,
+                junction,
+                is_final,
+                ..
+            } = *event
+            {
+                let _ = machines[junction.index()].ambulance_passed();
+                if is_final {
+                    e_ambulance_in = None;
+                } else if ambulance_prioritized
+                    && junction == Junction::W
+                    && direction == Direction::EastWest
+                {
+                    let delay = coord::ambulance_e_delay_s(link_travel_s);
+                    if delay == 0 {
+                        request_ambulance_at_e(&mut machines, layout);
+                    } else {
+                        e_ambulance_in = Some(delay);
+                    }
+                }
+            }
+        }
+
+        // 逐台紀錄
+        for d in &out.departures {
+            let acc = rows.entry(d.id).or_insert(Acc {
+                class: d.class,
+                kind: d.kind,
+                arrival_s: d.origin_s,
+                wait_w_s: None,
+                wait_e_s: None,
+                departure_s: None,
+                final_dest: None,
+            });
+            match d.junction {
+                Junction::W => acc.wait_w_s = Some(d.wait_s),
+                Junction::E => acc.wait_e_s = Some(d.wait_s),
+            }
+            if d.is_final {
+                acc.departure_s = Some(d.departure_s);
+                acc.final_dest = Some(d.dest);
+                if d.kind == VehicleKind::Car {
+                    passed += 1;
+                }
+            }
+        }
 
         ticks.push(TickRow {
             t,
-            signal: signal_name(state),
-            remaining: state.remaining(),
-            queue: sim.queues(),
-            arrivals: out.arrivals,
-            passed: PerDir::new(
-                sim.stats(Direction::NorthSouth).passed,
-                sim.stats(Direction::EastWest).passed,
-            ),
+            signal: PerJunction {
+                w: signal_name(states[0]),
+                e: signal_name(states[1]),
+            },
+            remaining: PerJunction {
+                w: states[0].remaining(),
+                e: states[1].remaining(),
+            },
+            phase: PerJunction {
+                w: states[0].phase(),
+                e: states[1].phase(),
+            },
+            queue: PerJunction {
+                w: sim.queue_len(Junction::W),
+                e: sim.queue_len(Junction::E),
+            },
+            link_occupancy: PerLink {
+                eastbound: sim.link_occupancy(Link::Eastbound),
+                westbound: sim.link_occupancy(Link::Westbound),
+            },
+            link_full_s: PerLink {
+                eastbound: sim.link_full_seconds(Link::Eastbound),
+                westbound: sim.link_full_seconds(Link::Westbound),
+            },
+            weaving_conflicts: sim.weaving_conflicts(),
+            arrivals: out.arrivals.iter().sum(),
+            passed,
         });
 
-        // 4. 號誌用這一秒結束時的關鍵車道台數推進
-        let _ = machine.tick(Some(sim.critical_queues()));
+        // 5. 號誌用這一秒結束時的觀測推進（兩個路口、連接段占用，與即時模式同一個函式）
+        let obs = coord::observe(&sim, &params);
+        for (machine, o) in machines.iter_mut().zip(obs.iter()) {
+            let _ = machine.tick(Some(o));
+        }
     }
 
-    let mut vehicles: Vec<VehicleRow> = departures
+    // 實驗結束時還在系統內的車（排隊中或在連接段上）：沒離開時間；已經駛離過某個停止線的保留那段等待
+    let unfinished = sim
+        .queued_vehicles()
         .into_iter()
-        .map(|d| VehicleRow {
-            vehicle_id: d.id,
-            direction: d.direction,
-            approach: d.approach,
-            lane: d.lane,
-            turn: d.turn,
-            kind: d.kind,
-            arrival_s: d.arrival_s,
-            departure_s: Some(d.departure_s),
+        .map(|(_, _, v)| v)
+        .chain(Link::ALL.into_iter().flat_map(|l| sim.link_vehicles(l)));
+    for v in unfinished {
+        rows.entry(v.id).or_insert(Acc {
+            class: v.class,
+            kind: v.kind,
+            arrival_s: v.origin_s,
+            wait_w_s: None,
+            wait_e_s: None,
+            departure_s: None,
+            final_dest: None,
+        });
+    }
+
+    let vehicles = rows
+        .into_iter()
+        .map(|(vehicle_id, a)| VehicleRow {
+            vehicle_id,
+            class: a.class,
+            kind: a.kind,
+            arrival_s: a.arrival_s,
+            wait_w_s: a.wait_w_s,
+            wait_e_s: a.wait_e_s,
+            departure_s: a.departure_s,
+            final_dest: a.final_dest,
         })
         .collect();
-    // 實驗結束時還在排隊的車：沒有駛離時間
-    vehicles.extend(
-        sim.queued_vehicles()
-            .into_iter()
-            .map(|(direction, v)| VehicleRow {
-                vehicle_id: v.id,
-                direction,
-                approach: v.approach,
-                lane: v.lane,
-                turn: v.turn,
-                kind: v.kind,
-                arrival_s: v.arrival_s,
-                departure_s: None,
-            }),
-    );
-    vehicles.sort_by_key(|v| v.vehicle_id);
 
     ModeRun {
         mode,
         ticks,
         vehicles,
     }
+}
+
+/// 對 E 路口發救護車優先請求（東行救護車即將抵達）。
+fn request_ambulance_at_e(machines: &mut [Machine; 2], layout: Layout) {
+    let phase = coord::ambulance_phase_e(layout);
+    let _ = machines[Junction::E.index()].request_ambulance(phase);
 }
 
 #[cfg(test)]
@@ -350,7 +481,7 @@ fn quantile_cont(sorted: &[f64], p: f64) -> Option<f64> {
 }
 
 #[cfg(test)]
-/// 純 Rust 版的指標，與 DuckDB 的 SQL 結果交叉比對用。等待時間只算一般車輛，救護車另計。
+/// 純 Rust 版的指標，與 DuckDB 的 SQL 結果交叉比對用。等待時間只算已離開系統的一般車輛，救護車另計。
 pub fn compute_metrics(run: &ModeRun) -> ModeMetrics {
     let cars = || run.vehicles.iter().filter(|v| v.kind == VehicleKind::Car);
     let ambulances = || {
@@ -390,15 +521,20 @@ pub fn compute_metrics(run: &ModeRun) -> ModeMetrics {
         .map(f64::from)
         .collect();
 
-    let turn_avg = |turn: Turn| {
-        let w: Vec<f64> = cars()
-            .filter(|v| v.turn == turn)
-            .filter_map(|v| v.wait_s())
-            .map(f64::from)
-            .collect();
-        (!w.is_empty()).then(|| w.iter().sum::<f64>() / w.len() as f64)
-    };
+    let avg_wait_by_route = RouteClass::ALL
+        .iter()
+        .map(|&class| {
+            let w: Vec<f64> = cars()
+                .filter(|v| v.class == class)
+                .filter_map(|v| v.wait_s())
+                .map(f64::from)
+                .collect();
+            let avg = (!w.is_empty()).then(|| w.iter().sum::<f64>() / w.len() as f64);
+            RouteWait::new(class, w.len() as u64, avg)
+        })
+        .collect();
 
+    let last = run.ticks.last();
     ModeMetrics {
         mode: run.mode,
         arrived,
@@ -410,20 +546,20 @@ pub fn compute_metrics(run: &ModeRun) -> ModeMetrics {
         p99_wait_s: quantile_cont(&waits, 0.99),
         max_wait_s,
         wait_histogram,
-        max_queue: PerDir::new(
-            run.ticks.iter().map(|t| t.queue.ns).max().unwrap_or(0),
-            run.ticks.iter().map(|t| t.queue.ew).max().unwrap_or(0),
-        ),
+        max_queue: Default::default(),
         ambulances: ambulances().count() as u32,
         ambulances_passed: amb_waits.len() as u32,
         ambulance_avg_s: (!amb_waits.is_empty())
             .then(|| amb_waits.iter().sum::<f64>() / amb_waits.len() as f64),
         ambulance_max_s: amb_waits.iter().copied().reduce(f64::max).map(|w| w as u32),
-        avg_wait_by_turn: TurnWaits {
-            left: turn_avg(Turn::Left),
-            straight: turn_avg(Turn::Straight),
-            right: turn_avg(Turn::Right),
+        avg_wait_by_turn: Default::default(),
+        max_queue_by_junction: PerJunction {
+            w: run.ticks.iter().map(|t| t.queue.w).max().unwrap_or(0),
+            e: run.ticks.iter().map(|t| t.queue.e).max().unwrap_or(0),
         },
+        link_full_s: last.map(|t| t.link_full_s).unwrap_or_default(),
+        weaving_conflicts: last.map_or(0, |t| t.weaving_conflicts),
+        avg_wait_by_route,
     }
 }
 
@@ -439,6 +575,14 @@ mod tests {
             seed,
             duration_s,
             ambulance_every_s: every,
+            layout: Layout::After,
+        }
+    }
+
+    fn req_layout(layout: Layout, seed: u64) -> ExperimentRequest {
+        ExperimentRequest {
+            layout,
+            ..req(Scenario::PeakAsymmetric, seed, 600, 120)
         }
     }
 
@@ -448,75 +592,190 @@ mod tests {
 
     #[test]
     fn 同種子跑兩次逐筆相同() {
-        let r = req(Scenario::PeakAsymmetric, 20261222, 600, 120);
-        let a = run(&r);
-        let b = run(&r);
-        assert_eq!(a, b);
-        assert_ne!(
-            a,
-            run(&req(Scenario::PeakAsymmetric, 20261223, 600, 120)),
-            "換種子結果要不同"
-        );
-    }
-
-    #[test]
-    fn 兩模式的到達序列逐筆相同() {
-        for scenario in [Scenario::PeakAsymmetric, Scenario::OffPeakBalanced] {
-            let result = run(&req(scenario, 7, 900, 120));
-            let arrivals = |m: &ModeRun| m.ticks.iter().map(|t| t.arrivals).collect::<Vec<_>>();
-            assert_eq!(
-                arrivals(&result.fixed),
-                arrivals(&result.smart),
-                "{scenario:?}"
-            );
-            // 逐台的到達時間也要一樣：一般車輛依到達順序編號，兩模式的 (方向, 到達秒) 序列相同
-            let cars = |m: &ModeRun| {
-                let mut v: Vec<_> = m
-                    .vehicles
-                    .iter()
-                    .filter(|v| v.kind == VehicleKind::Car)
-                    .map(|v| (v.vehicle_id, v.approach, v.turn, v.arrival_s))
-                    .collect();
-                v.sort_by_key(|(id, approach, turn, arrival)| {
-                    (*id, approach.index(), turn.code(), *arrival)
-                });
-                v
-            };
-            assert_eq!(cars(&result.fixed), cars(&result.smart), "{scenario:?}");
+        for layout in Layout::ALL {
+            let r = req_layout(layout, 20261222);
+            let a = run(&r);
+            let b = run(&r);
+            assert_eq!(a, b, "{layout:?}");
+            assert_ne!(a, run(&req_layout(layout, 20261223)), "換種子結果要不同");
         }
     }
 
     #[test]
-    fn 救護車時刻表兩模式相同_方向南北東西輪流() {
+    fn 兩模式的到達與路線逐筆相同() {
+        for scenario in [Scenario::PeakAsymmetric, Scenario::OffPeakBalanced] {
+            for layout in Layout::ALL {
+                let r = ExperimentRequest {
+                    layout,
+                    ..req(scenario, 7, 900, 120)
+                };
+                let result = run(&r);
+                let arrivals = |m: &ModeRun| m.ticks.iter().map(|t| t.arrivals).collect::<Vec<_>>();
+                assert_eq!(
+                    arrivals(&result.fixed),
+                    arrivals(&result.smart),
+                    "{scenario:?} {layout:?}"
+                );
+                // 逐台：車輛編號、路線類別、進入系統的秒數都一樣（去向在到達當下就抽完，與號誌無關）
+                let cars = |m: &ModeRun| {
+                    m.vehicles
+                        .iter()
+                        .filter(|v| v.kind == VehicleKind::Car)
+                        .map(|v| (v.vehicle_id, v.class, v.arrival_s))
+                        .collect::<Vec<_>>()
+                };
+                assert_eq!(cars(&result.fixed), cars(&result.smart), "{scenario:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn 救護車時刻表兩模式相同_路線南北東西輪流() {
         let result = run(&req(Scenario::PeakAsymmetric, 3, 600, 100));
         let schedule = |m: &ModeRun| {
             m.vehicles
                 .iter()
                 .filter(|v| v.kind == VehicleKind::Ambulance)
-                .map(|v| (v.arrival_s, v.direction))
+                .map(|v| (v.arrival_s, v.class))
                 .collect::<Vec<_>>()
         };
+        // 南北＝W 下匝道直行平面道路；東西＝W 中正一路東行
         let expected = vec![
-            (100, Direction::NorthSouth),
-            (200, Direction::EastWest),
-            (300, Direction::NorthSouth),
-            (400, Direction::EastWest),
-            (500, Direction::NorthSouth),
+            (100, RouteClass::WOffRampStraight),
+            (200, RouteClass::WEb),
+            (300, RouteClass::WOffRampStraight),
+            (400, RouteClass::WEb),
+            (500, RouteClass::WOffRampStraight),
         ];
         assert_eq!(schedule(&result.fixed), expected);
         assert_eq!(schedule(&result.smart), expected);
     }
 
     #[test]
-    fn 不放救護車時沒有救護車紀錄() {
-        let result = run(&req(Scenario::OffPeakBalanced, 3, 300, 0));
+    fn 救護車兩條路線在批次中都完成_全程等燈秒數是各停止線加總() {
+        let result = run(&req(Scenario::PeakAsymmetric, 20261222, 600, 120));
+        // 預設 600 秒：t = 120、240、360、480 共 4 台
         for m in result.modes() {
-            assert!(m.vehicles.iter().all(|v| v.kind == VehicleKind::Car));
-            let metrics = compute_metrics(m);
-            assert_eq!(metrics.ambulances, 0);
-            assert_eq!(metrics.ambulance_avg_s, None);
-            assert_eq!(metrics.ambulance_max_s, None);
+            let ambs: Vec<_> = m
+                .vehicles
+                .iter()
+                .filter(|v| v.kind == VehicleKind::Ambulance)
+                .collect();
+            assert_eq!(ambs.len(), 4, "{:?}", m.mode);
+            assert_eq!(
+                ambs.iter().map(|v| v.arrival_s).collect::<Vec<_>>(),
+                vec![120, 240, 360, 480]
+            );
         }
+        let smart_ambs: Vec<_> = result
+            .smart
+            .vehicles
+            .iter()
+            .filter(|v| v.kind == VehicleKind::Ambulance)
+            .collect();
+        // 智慧模式有優先：兩條路線的救護車都要通過
+        assert!(
+            smart_ambs.iter().all(|v| v.departure_s.is_some()),
+            "{smart_ambs:?}"
+        );
+        for v in smart_ambs {
+            match v.class {
+                RouteClass::WOffRampStraight => {
+                    assert_eq!(v.final_dest, Some(Dest::Surface));
+                    assert!(v.wait_w_s.is_some() && v.wait_e_s.is_none(), "{v:?}");
+                }
+                RouteClass::WEb => {
+                    // 東西向：W 與 E 各通過一次，最後去向中正一路往東
+                    assert_eq!(v.final_dest, Some(Dest::East));
+                    assert!(v.wait_w_s.is_some() && v.wait_e_s.is_some(), "{v:?}");
+                }
+                other => panic!("救護車不該是 {other:?}"),
+            }
+            assert_eq!(
+                v.wait_s(),
+                Some(v.wait_w_s.unwrap_or(0) + v.wait_e_s.unwrap_or(0))
+            );
+        }
+        // 兩條路線都出現過
+        assert!(
+            result
+                .smart
+                .vehicles
+                .iter()
+                .any(|v| v.kind == VehicleKind::Ambulance && v.class == RouteClass::WEb)
+        );
+    }
+
+    #[test]
+    fn 智慧模式救護車優先_固定模式沒有() {
+        let result = run(&req(Scenario::PeakAsymmetric, 5, 1200, 100));
+        let fixed = compute_metrics(&result.fixed);
+        let smart = compute_metrics(&result.smart);
+        assert!(fixed.ambulances >= 10 && smart.ambulances >= 10);
+        assert!(smart.ambulances_passed > 0);
+        let has_amb = |m: &ModeRun| {
+            m.ticks
+                .iter()
+                .any(|t| t.signal.w == "ambulance" || t.signal.e == "ambulance")
+        };
+        assert!(has_amb(&result.smart));
+        assert!(!has_amb(&result.fixed));
+    }
+
+    #[test]
+    fn 現況有交織衝突_改善後結構上為零() {
+        let before = run(&req_layout(Layout::Before, 20261222));
+        let after = run(&req_layout(Layout::After, 20261222));
+        for m in before.modes() {
+            let w = compute_metrics(m).weaving_conflicts;
+            assert!(w > 0, "現況尖峰 600 秒應有交織衝突：{:?} = {w}", m.mode);
+        }
+        for m in after.modes() {
+            assert_eq!(
+                compute_metrics(m).weaving_conflicts,
+                0,
+                "改善後兩股右轉動線分開時相：{:?}",
+                m.mode
+            );
+        }
+    }
+
+    #[test]
+    fn 連接段滿載秒數_小容量設定下出現_預設容量下較少() {
+        let r = req(Scenario::PeakAsymmetric, 11, 600, 0);
+        let timing = TimingConfig::default();
+        let small = SimConfig {
+            link_storage_per_lane: 1,
+            ..SimConfig::default()
+        };
+        let tight = run_batch(&r, &timing, &small).unwrap();
+        let normal = run(&r);
+        let full = |b: &BatchResult| {
+            let m = compute_metrics(&b.fixed).link_full_s;
+            m.eastbound + m.westbound
+        };
+        assert!(full(&tight) > 0, "容量 3 台時連接段一定會滿");
+        assert!(full(&tight) >= full(&normal));
+        // 累計值：每秒時序不會倒退，且與最後一列一致
+        for m in tight.modes() {
+            for w in m.ticks.windows(2) {
+                assert!(w[1].link_full_s.eastbound >= w[0].link_full_s.eastbound);
+                assert!(w[1].link_full_s.westbound >= w[0].link_full_s.westbound);
+            }
+            let metrics = compute_metrics(m);
+            assert_eq!(metrics.link_full_s, m.ticks.last().unwrap().link_full_s);
+            // 滿載秒數不可能超過實驗時長
+            assert!(metrics.link_full_s.eastbound <= 600 && metrics.link_full_s.westbound <= 600);
+        }
+        // 滿的那一秒占用要真的 ≥ 容量
+        let cap = small.link_capacity();
+        let full_ticks = tight
+            .fixed
+            .ticks
+            .iter()
+            .filter(|t| t.link_occupancy.eastbound >= cap)
+            .count() as u32;
+        assert!(full_ticks > 0);
     }
 
     #[test]
@@ -542,119 +801,140 @@ mod tests {
 
     #[test]
     fn 每秒時序的長度與欄位合理() {
-        let r = req(Scenario::PeakAsymmetric, 11, 600, 120);
-        let result = run(&r);
+        let result = run(&req(Scenario::PeakAsymmetric, 11, 600, 120));
         assert_eq!(result.tick_rows(), 1200);
         for m in result.modes() {
             assert_eq!(m.ticks.len(), 600);
             for (i, row) in m.ticks.iter().enumerate() {
                 assert_eq!(row.t, i as u32);
             }
-            // 累計通過不會倒退
+            // 累計值不會倒退
             for w in m.ticks.windows(2) {
-                assert!(w[1].passed.ns >= w[0].passed.ns);
-                assert!(w[1].passed.ew >= w[0].passed.ew);
+                assert!(w[1].passed >= w[0].passed);
+                assert!(w[1].weaving_conflicts >= w[0].weaving_conflicts);
             }
-            // 第 0 秒：南北綠燈剛開始
-            assert_eq!(m.ticks[0].signal, "north_south_green");
+            // 第 0 秒：W 時相 0 綠燈剛開始
+            assert_eq!(m.ticks[0].signal.w, "green");
+            assert_eq!(m.ticks[0].phase.w, Some(0));
         }
+        // 固定模式：E 比 W 晚 10 秒（初始狀態是週期快轉），第 0 秒不在同一個狀態
+        let t0 = result.fixed.ticks[0];
+        assert_ne!((t0.signal.e, t0.remaining.e), (t0.signal.w, t0.remaining.w));
     }
 
     #[test]
     fn 車輛守恆_逐台紀錄與每秒時序對得上() {
-        let r = req(Scenario::PeakAsymmetric, 99, 900, 120);
-        let result = run(&r);
+        let result = run(&req(Scenario::PeakAsymmetric, 99, 900, 120));
         for m in result.modes() {
             let metrics = compute_metrics(m);
             let last = m.ticks.last().unwrap();
-            let arrived_total: u64 = m
-                .ticks
-                .iter()
-                .map(|t| u64::from(t.arrivals.ns) + u64::from(t.arrivals.ew))
-                .sum();
+            let arrived_total: u64 = m.ticks.iter().map(|t| u64::from(t.arrivals)).sum();
             assert_eq!(metrics.arrived, arrived_total);
-            assert_eq!(metrics.passed, last.passed.ns + last.passed.ew);
+            assert_eq!(metrics.passed, last.passed);
             assert_eq!(metrics.arrived, metrics.passed + metrics.unfinished);
-            // 沒駛離的車一定同時沒有 wait_s
-            assert!(
-                m.vehicles
-                    .iter()
-                    .all(|v| v.departure_s.is_some() == v.wait_s().is_some())
-            );
-            // 每台車編號唯一
-            let mut ids: Vec<_> = m.vehicles.iter().map(|v| v.vehicle_id).collect();
-            ids.dedup();
-            assert_eq!(ids.len(), m.vehicles.len());
+            // 沒離開系統的車一定沒有總等待；離開的一定有，且去向有值
+            for v in &m.vehicles {
+                assert_eq!(v.departure_s.is_some(), v.wait_s().is_some());
+                assert_eq!(v.departure_s.is_some(), v.final_dest.is_some());
+                // 排隊秒數不可能超過在系統內的時間
+                if let Some(d) = v.departure_s {
+                    assert!(v.wait_s().unwrap() <= d - v.arrival_s, "{v:?}");
+                }
+            }
+            // 車輛編號唯一、依編號排序
+            let ids: Vec<_> = m.vehicles.iter().map(|v| v.vehicle_id).collect();
+            assert!(ids.windows(2).all(|w| w[0] < w[1]));
+            // 在 E 路口排隊過的車：不是 E 進入的（類別代號 e_ 開頭），就一定先在 W 排過隊
+            for v in m.vehicles.iter().filter(|v| v.wait_e_s.is_some()) {
+                assert!(
+                    v.wait_w_s.is_some() || v.class.key().starts_with("e_"),
+                    "{v:?}"
+                );
+            }
         }
     }
 
     #[test]
-    fn 固定模式不做救護車優先_智慧模式有() {
-        // 時間夠長、救護車夠多：智慧模式的救護車等待應明顯比固定短；這裡只驗證機制有作用，
-        // 不比較具體數字（數字由實測產生）
-        let result = run(&req(Scenario::PeakAsymmetric, 5, 1200, 100));
-        let fixed = compute_metrics(&result.fixed);
-        let smart = compute_metrics(&result.smart);
-        assert!(fixed.ambulances >= 10 && smart.ambulances >= 10);
-        assert!(smart.ambulances_passed > 0);
-        // 智慧模式有出現救護車優先時相，固定模式沒有
-        assert!(
-            result
-                .smart
-                .ticks
-                .iter()
-                .any(|t| t.signal == "ambulance_priority")
+    fn 路線類別的平均等待_有車的類別有數字_沒車的是_none() {
+        let result = run(&req(Scenario::PeakAsymmetric, 20261222, 600, 120));
+        let m = compute_metrics(&result.fixed);
+        assert_eq!(m.avg_wait_by_route.len(), 12);
+        for rw in &m.avg_wait_by_route {
+            assert_eq!(rw.label, rw.class.label());
+            assert_eq!(rw.avg_wait_s.is_some(), rw.n > 0, "{:?}", rw.class);
+        }
+        // 各類別已離開車輛數加總 = 總通過
+        assert_eq!(
+            m.avg_wait_by_route.iter().map(|r| r.n).sum::<u64>(),
+            m.passed
         );
-        assert!(
-            result
-                .fixed
-                .ticks
-                .iter()
-                .all(|t| t.signal != "ambulance_priority")
-        );
+        // 尖峰 600 秒六個進入點都有車
+        assert!(m.avg_wait_by_route.iter().filter(|r| r.n > 0).count() >= 10);
     }
 
-    /// 手算的小例子：4 台一般車（等待 0、10、15、25）＋2 台救護車（等待 3、9）＋1 台沒駛離。
+    /// 手算的小例子：4 台一般車（總排隊 0、10、15、25）＋2 台救護車（3、9）＋1 台沒離開。
     fn tiny_run() -> ModeRun {
-        let car = |id, arrival_s, departure_s| VehicleRow {
+        let car = |id, class, wait_w, wait_e, arrival_s, departure_s| VehicleRow {
             vehicle_id: id,
-            direction: Direction::NorthSouth,
-            approach: Approach::North,
-            lane: 0,
-            turn: Turn::Straight,
+            class,
             kind: VehicleKind::Car,
             arrival_s,
+            wait_w_s: wait_w,
+            wait_e_s: wait_e,
             departure_s,
+            final_dest: departure_s.map(|_| Dest::Surface),
         };
-        let amb = |id, arrival_s, departure_s| VehicleRow {
+        let amb = |id, wait_w, wait_e, arrival_s, departure_s| VehicleRow {
             vehicle_id: id,
-            direction: Direction::EastWest,
-            approach: Approach::East,
-            lane: 0,
-            turn: Turn::Straight,
+            class: RouteClass::WEb,
             kind: VehicleKind::Ambulance,
             arrival_s,
+            wait_w_s: wait_w,
+            wait_e_s: wait_e,
             departure_s: Some(departure_s),
+            final_dest: Some(Dest::East),
         };
-        let tick = |t, ns, ew| TickRow {
+        let tick = |t, qw, qe, eb_full, wb_full, weave| TickRow {
             t,
-            signal: "all_red",
-            remaining: 1,
-            queue: PerDir::new(ns, ew),
-            arrivals: PerDir::new(0, 0),
-            passed: PerDir::new(0, 0),
+            signal: PerJunction {
+                w: "green",
+                e: "all_red",
+            },
+            remaining: PerJunction { w: 5, e: 1 },
+            phase: PerJunction {
+                w: Some(0),
+                e: None,
+            },
+            queue: PerJunction { w: qw, e: qe },
+            link_occupancy: PerLink {
+                eastbound: 0,
+                westbound: 0,
+            },
+            link_full_s: PerLink {
+                eastbound: eb_full,
+                westbound: wb_full,
+            },
+            weaving_conflicts: weave,
+            arrivals: 0,
+            passed: 0,
         };
         ModeRun {
             mode: Mode::Smart,
-            ticks: vec![tick(0, 3, 1), tick(1, 7, 0), tick(2, 5, 4)],
+            ticks: vec![
+                tick(0, 3, 1, 0, 0, 0),
+                tick(1, 7, 0, 1, 0, 1),
+                tick(2, 5, 4, 3, 2, 4),
+            ],
             vehicles: vec![
-                car(1, 0, Some(0)),
-                car(2, 0, Some(10)),
-                car(3, 5, Some(20)),
-                car(4, 5, Some(30)),
-                car(5, 50, None),
-                amb(6, 10, 13),
-                amb(7, 20, 29),
+                car(1, RouteClass::WEb, Some(0), Some(0), 0, Some(10)),
+                // 兩個停止線各等 6、4 秒 → 總排隊 10
+                car(2, RouteClass::WEb, Some(6), Some(4), 0, Some(30)),
+                car(3, RouteClass::EOffRampRight, None, Some(15), 5, Some(20)),
+                car(4, RouteClass::EOffRampRight, None, Some(25), 5, Some(30)),
+                // 沒離開：在連接段上，W 等了 8 秒
+                car(5, RouteClass::WEb, Some(8), None, 50, None),
+                amb(6, Some(1), Some(2), 10, 20),
+                amb(7, Some(9), None, 20, 29),
             ],
         }
     }
@@ -664,7 +944,7 @@ mod tests {
         let m = compute_metrics(&tiny_run());
         assert_eq!(m.mode, Mode::Smart);
         assert_eq!((m.arrived, m.passed, m.unfinished), (5, 4, 1));
-        // 等待：0、10、15、25 → 平均 12.5
+        // 總排隊：0、10、15、25 → 平均 12.5（沒離開的第 5 台不算）
         assert_eq!(m.avg_wait_s, Some(12.5));
         // quantile_cont：p50 位置 1.5 → (10+15)/2；p90 位置 2.7 → 15 + 0.7×10；p99 位置 2.97 → 15 + 0.97×10
         assert_eq!(m.p50_wait_s, Some(12.5));
@@ -678,113 +958,61 @@ mod tests {
             .map(|b| (b.from_s, b.to_s, b.count))
             .collect();
         assert_eq!(counts, vec![(0, 10, 1), (10, 20, 2), (20, 30, 1)]);
-        assert_eq!(m.max_queue, PerDir::new(7, 4));
+        assert_eq!(m.max_queue_by_junction, PerJunction { w: 7, e: 4 });
+        // 連接段滿載秒數與交織衝突：取最後一列的累計值
+        assert_eq!(
+            m.link_full_s,
+            PerLink {
+                eastbound: 3,
+                westbound: 2
+            }
+        );
+        assert_eq!(m.weaving_conflicts, 4);
+        // 救護車：總等燈 1+2 = 3、9
         assert_eq!(m.ambulances, 2);
         assert_eq!(m.ambulances_passed, 2);
         assert_eq!(m.ambulance_avg_s, Some(6.0));
         assert_eq!(m.ambulance_max_s, Some(9));
-        // tiny_run 的一般車輛都是直行
-        assert_eq!(m.avg_wait_by_turn.straight, Some(12.5));
+    }
+
+    #[test]
+    fn 路線類別平均等待_手算() {
+        let m = compute_metrics(&tiny_run());
+        let by = |c: RouteClass| m.avg_wait_by_route.iter().find(|r| r.class == c).unwrap();
+        // w_eb 已離開的：第 1 台（0）、第 2 台（10）→ 平均 5，n=2；第 5 台沒離開不算
         assert_eq!(
-            (m.avg_wait_by_turn.left, m.avg_wait_by_turn.right),
-            (None, None)
+            (by(RouteClass::WEb).n, by(RouteClass::WEb).avg_wait_s),
+            (2, Some(5.0))
         );
-    }
-
-    #[test]
-    fn 依轉向分的平均等待_手算() {
-        let mut run = tiny_run();
-        let mut add = |id, turn, wait: u32| {
-            run.vehicles.push(VehicleRow {
-                vehicle_id: id,
-                direction: Direction::NorthSouth,
-                approach: Approach::South,
-                lane: 0,
-                turn,
-                kind: VehicleKind::Car,
-                arrival_s: 100,
-                departure_s: Some(100 + wait),
-            });
-        };
-        add(20, Turn::Left, 10);
-        add(21, Turn::Left, 20);
-        add(22, Turn::Right, 7);
-        let m = compute_metrics(&run);
-        assert_eq!(m.avg_wait_by_turn.left, Some(15.0));
-        assert_eq!(m.avg_wait_by_turn.right, Some(7.0));
-        assert_eq!(m.avg_wait_by_turn.straight, Some(12.5));
-    }
-
-    #[test]
-    fn 逐台紀錄帶來向車道轉向_且守恆() {
-        let result = run(&req(Scenario::PeakAsymmetric, 31, 900, 120));
-        for m in result.modes() {
-            let cars: Vec<_> = m
-                .vehicles
-                .iter()
-                .filter(|v| v.kind == VehicleKind::Car)
-                .collect();
-            for v in &cars {
-                assert_eq!(v.approach.axis(), v.direction);
-                assert!(
-                    signalforge_shared::sim::allowed_lanes(2, v.turn)
-                        .contains(&usize::from(v.lane)),
-                    "{v:?}"
-                );
-            }
-            // 三種轉向都有車，且左轉等得比直行久（共用車道、對向讓行）——只驗證有資料，不比數字
-            let metrics = compute_metrics(m);
-            assert!(metrics.avg_wait_by_turn.left.is_some());
-            assert!(metrics.avg_wait_by_turn.straight.is_some());
-            assert!(metrics.avg_wait_by_turn.right.is_some());
-            for v in m
-                .vehicles
-                .iter()
-                .filter(|v| v.kind == VehicleKind::Ambulance)
-            {
-                assert_eq!((v.lane, v.turn), (0, Turn::Straight));
-            }
-        }
-    }
-
-    #[test]
-    fn 車道設定改變結果_不合法的設定被拒() {
-        let r = req(Scenario::PeakAsymmetric, 5, 600, 0);
-        let timing = TimingConfig::default();
-        let with = |lanes: u8| {
-            let cfg = SimConfig {
-                lanes_per_approach: lanes,
-                ..SimConfig::default()
-            };
-            run_batch(&r, &timing, &cfg).unwrap()
-        };
-        let (one, three) = (with(1), with(3));
-        // 到達率 = 每車道 λ × 車道數：車道越多，到達的車越多
-        let arrived = |b: &BatchResult| compute_metrics(&b.fixed).arrived;
-        assert!(arrived(&three) > arrived(&one) * 2);
-        assert_eq!(with(2), run(&r), "預設就是 2 車道");
-
-        let bad = SimConfig {
-            lanes_per_approach: 5,
-            ..SimConfig::default()
-        };
-        let err = run_batch(&r, &timing, &bad).unwrap_err();
-        assert!(err.0.contains("lanes_per_approach"), "{err}");
+        // e_off_ramp_right：15、25 → 20
+        assert_eq!(
+            (
+                by(RouteClass::EOffRampRight).n,
+                by(RouteClass::EOffRampRight).avg_wait_s
+            ),
+            (2, Some(20.0))
+        );
+        // 沒有車的類別
+        assert_eq!(
+            (by(RouteClass::EWb).n, by(RouteClass::EWb).avg_wait_s),
+            (0, None)
+        );
+        assert_eq!(m.avg_wait_by_route.len(), 12);
     }
 
     #[test]
     fn 直方圖中間的空格也要列出_count_為零() {
         let mut run = tiny_run();
-        // 加一台等待 45 秒的車：[30,40) 空、[40,50) 有一台
+        // 加一台總排隊 45 秒的車：[30,40) 空、[40,50) 有一台
         run.vehicles.push(VehicleRow {
             vehicle_id: 8,
-            direction: Direction::EastWest,
-            approach: Approach::West,
-            lane: 1,
-            turn: Turn::Right,
+            class: RouteClass::EWb,
             kind: VehicleKind::Car,
             arrival_s: 0,
-            departure_s: Some(45),
+            wait_w_s: None,
+            wait_e_s: Some(45),
+            departure_s: Some(60),
+            final_dest: Some(Dest::West),
         });
         let m = compute_metrics(&run);
         let counts: Vec<_> = m.wait_histogram.iter().map(|b| b.count).collect();
@@ -796,19 +1024,19 @@ mod tests {
     }
 
     #[test]
-    fn 沒有任何車駛離時的指標() {
+    fn 沒有任何車離開時的指標() {
         let run = ModeRun {
             mode: Mode::Fixed,
             ticks: vec![],
             vehicles: vec![VehicleRow {
                 vehicle_id: 1,
-                direction: Direction::NorthSouth,
-                approach: Approach::North,
-                lane: 0,
-                turn: Turn::Left,
+                class: RouteClass::WEb,
                 kind: VehicleKind::Car,
                 arrival_s: 0,
+                wait_w_s: None,
+                wait_e_s: None,
                 departure_s: None,
+                final_dest: None,
             }],
         };
         let m = compute_metrics(&run);
@@ -817,7 +1045,8 @@ mod tests {
         assert_eq!(m.p50_wait_s, None);
         assert_eq!(m.max_wait_s, None);
         assert!(m.wait_histogram.is_empty());
-        assert_eq!(m.max_queue, PerDir::new(0, 0));
+        assert_eq!(m.max_queue_by_junction, PerJunction { w: 0, e: 0 });
+        assert_eq!(m.weaving_conflicts, 0);
     }
 
     #[test]
@@ -835,5 +1064,24 @@ mod tests {
         assert_eq!(ambulance_due(360, 120), Some(Direction::NorthSouth));
         assert_eq!(ambulance_due(121, 120), None);
         assert_eq!(ambulance_due(120, 0), None);
+    }
+
+    #[test]
+    fn 實驗用的車流設定_沿用去向比例與連接段_配置依請求() {
+        let base = SimConfig {
+            volume: 2.0,
+            random_pedestrian_per_s: 0.5,
+            random_ambulance_per_s: 0.5,
+            offramp_right_pct: 33,
+            link_travel_s: 12,
+            layout: Layout::Before,
+            ..SimConfig::default()
+        };
+        let cfg = experiment_sim_config(&base, Layout::After);
+        assert_eq!(cfg.volume, 1.0);
+        assert_eq!(cfg.random_pedestrian_per_s, 0.0);
+        assert_eq!(cfg.random_ambulance_per_s, 0.0);
+        assert_eq!((cfg.offramp_right_pct, cfg.link_travel_s), (33, 12));
+        assert_eq!(cfg.layout, Layout::After);
     }
 }

@@ -33,6 +33,8 @@ if ($Component -eq 'controller') {
     $exe = Join-Path $Repo 'target\release\signalforge-controller.exe'
     $argList = @('--env-file', 'secrets\controller.env')
     $env:SF__COAP__BIND = '0.0.0.0:5684'
+    # 正式站的靜態檔放 data\live-dist（不進版控），開發時 trunk 輸出到 crates\dashboard\dist 不會影響正式站
+    $env:SF__SERVER__STATIC_DIR = Join-Path $Repo 'data\live-dist'
 } else {
     $exe = Join-Path ${env:ProgramFiles(x86)} 'cloudflared\cloudflared.exe'
     if (-not (Test-Path $exe)) { $exe = (Get-Command cloudflared -ErrorAction Stop).Source }

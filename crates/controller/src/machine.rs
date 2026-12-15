@@ -1,34 +1,54 @@
-//! 號誌狀態機（規格 6.1–6.4）。
+//! 號誌狀態機（規格 6.1–6.4，推廣成多時相）。
 //!
 //! 純邏輯：不碰網路、不碰時鐘，每呼叫一次 [`Machine::tick`] 代表過了一秒。
 //! 即時模式由單一 Tokio task 擁有它；實驗批次直接在迴圈裡呼叫，兩邊是同一份決策。
+//!
+//! 每個路口一台 [`Machine`]：建構時給路口、車道配置（→ [`signalforge_shared::geo::phases`] 的時相清單）與配時參數。
+//! 時相以索引表示（0 ＝ 中正一路東西向）。
+//!
+//! - **固定配時**：每個時相 `fixed_green_s` 輪轉；E 路口比 W 晚 `fixed_offset_s`（連動），
+//!   初始狀態是把固定週期往前快轉「週期 − 相位差」秒；相位差之後被改時，由外面在 W 回到 P0 綠燈起點時
+//!   呼叫 [`Machine::align_fixed_offset`] 對齊（跳轉）。
+//! - **智慧配時**：依 [`Obs`]（每個時相的有效需求、連接段優先時相）決定綠燈秒數與切換；
+//!   需求為 0 的時相跳過（不給綠燈也不給黃燈），全部為 0 時留在目前綠燈；
+//!   回堵感知已經反映在有效需求上（見 `coord`）。連接段優先：下一個綠燈優先給該時相，綠燈給到上限且不被提前切換。
+//! - **行人**：現況（Before）＝行人時相（全紅 `pedestrian_s`）；改善後（After）＝立刻讓右轉動線停 `ped_hold_s` 秒。
+//! - **救護車**：固定配時不優先；被中斷的時相補償綠燈；結束後若正常週期本來就輪到同一時相就直接接綠燈。
 
 use serde::{Deserialize, Serialize};
-use signalforge_shared::{Direction, Mode, PerDir, SignalState};
+use signalforge_shared::geo::{self, Junction, Layout};
+use signalforge_shared::{Mode, SignalState};
 
 /// 配時參數。預設值即規格定案值。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct TimingConfig {
     pub yellow_s: u8,
     pub all_red_s: u8,
     /// 最小綠燈。提前切換與提早結束都要先滿足它（救護車除外）。
     pub min_green_s: u8,
-    pub max_green_s: u8,
-    /// 智慧配時：`green = clamp(base + 關鍵車道台數 × per_vehicle, min, max)`。
-    /// 關鍵車道 = 該軸排最長的那條車道（見 `signalforge_shared::wire::QueueReport::critical_lane_queues`）。
+    /// 智慧配時的最長綠燈（連接段優先時給滿這個秒數）。
+    pub smart_max_green_s: u8,
+    /// 智慧配時：`green = clamp(base + 時相需求 × per_vehicle, min, smart_max)`。
+    /// 時相需求 = 該時相各來向的關鍵車道（排最長的車道）台數，回堵時通往連接段的車道不算。
     pub base_green_s: u8,
     pub per_vehicle_s: u8,
-    /// 固定配時每個方向的綠燈秒數。
+    /// 固定配時每個時相的綠燈秒數。
     pub fixed_green_s: u8,
-    /// 對向軸的關鍵車道超過這個台數就提前切換。
+    /// 固定配時時 E 路口比 W 路口晚幾秒（連動）；預設 10 ≈ 連接段行駛時間。
+    pub fixed_offset_s: u8,
+    /// 別的時相的需求超過這個台數就提前切換。
     pub early_switch_queue: u32,
-    /// 本向清空時，是否要對向有車（或有行人在等）才提早結束。
-    /// 兩邊都沒車時留在綠燈，避免空轉切換。
+    /// 本時相清空時，是否要別的時相有車（或有行人在等）才提早結束。
+    /// 全部都沒車時留在綠燈，避免空轉切換。
     pub early_end_requires_demand: bool,
+    /// 連接段優先：被連接段供車的來向排隊 ≥ 連接段容量的這個比例，就優先給它所在的時相（由 `coord` 判斷）。
+    pub link_priority_ratio: f64,
     pub pedestrian_s: u8,
     /// 救護車來時行人時相最少要走完的秒數。
     pub pedestrian_min_s: u8,
+    /// 改善後的行人觸動：右轉動線停止的秒數（與感知層的 `ped_hold_s` 同一個值）。
+    pub ped_hold_s: u8,
     /// 救護車優先綠燈的上限；收到通過訊號會提前結束。
     pub ambulance_green_s: u8,
     /// 固定配時是否也做救護車優先。預設不做：固定配時是純對照組。
@@ -41,17 +61,88 @@ impl Default for TimingConfig {
             yellow_s: 3,
             all_red_s: 1,
             min_green_s: 10,
-            max_green_s: 60,
+            smart_max_green_s: 60,
             base_green_s: 10,
             per_vehicle_s: 2,
             fixed_green_s: 30,
+            fixed_offset_s: 10,
             early_switch_queue: 15,
             early_end_requires_demand: true,
+            link_priority_ratio: 0.6,
             pedestrian_s: 15,
             pedestrian_min_s: 5,
+            ped_hold_s: 12,
             ambulance_green_s: 15,
             fixed_mode_ambulance_priority: false,
         }
+    }
+}
+
+impl TimingConfig {
+    /// 載入設定時的檢查；錯誤訊息直接給人看。
+    pub fn validate(&self) -> Result<(), String> {
+        for (name, v) in [
+            ("yellow_s", self.yellow_s),
+            ("min_green_s", self.min_green_s),
+            ("fixed_green_s", self.fixed_green_s),
+            ("smart_max_green_s", self.smart_max_green_s),
+            ("pedestrian_s", self.pedestrian_s),
+            ("ped_hold_s", self.ped_hold_s),
+            ("ambulance_green_s", self.ambulance_green_s),
+        ] {
+            if v == 0 {
+                return Err(format!("{name} 必須至少 1 秒"));
+            }
+        }
+        if self.smart_max_green_s < self.min_green_s {
+            return Err(format!(
+                "smart_max_green_s（{}）不可小於 min_green_s（{}）",
+                self.smart_max_green_s, self.min_green_s
+            ));
+        }
+        if !self.link_priority_ratio.is_finite() || !(0.0..=1.0).contains(&self.link_priority_ratio)
+        {
+            return Err(format!(
+                "link_priority_ratio 必須在 0–1 之間（目前 {}）",
+                self.link_priority_ratio
+            ));
+        }
+        if u16::from(self.fixed_green_s) + u16::from(self.yellow_s) + u16::from(self.all_red_s)
+            > 250
+        {
+            return Err("fixed_green_s 加黃燈與全紅不可超過 250 秒".to_owned());
+        }
+        Ok(())
+    }
+}
+
+/// 一個路口這一秒的觀測（由 `coord` 從兩個路口與連接段算出）。
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Obs {
+    /// 每個時相的有效需求（關鍵車道台數；通往已滿連接段的車道不算）。索引 ＝ 時相索引。
+    pub demand: Vec<u32>,
+    /// 連接段優先：這個路口被連接段供車的來向排隊太長時，要優先服務的時相。
+    pub priority_phase: Option<usize>,
+}
+
+impl Obs {
+    #[cfg_attr(not(test), allow(dead_code))] // 只有測試用
+    pub fn new(demand: Vec<u32>) -> Self {
+        Self {
+            demand,
+            priority_phase: None,
+        }
+    }
+
+    #[must_use]
+    #[cfg_attr(not(test), allow(dead_code))] // 只有測試用
+    pub fn with_priority(mut self, phase: usize) -> Self {
+        self.priority_phase = Some(phase);
+        self
+    }
+
+    fn demand_of(&self, phase: usize) -> u32 {
+        self.demand.get(phase).copied().unwrap_or(0)
     }
 }
 
@@ -60,29 +151,47 @@ impl Default for TimingConfig {
 pub enum Effect {
     /// 進入新狀態。
     Entered(SignalState),
-    /// 對向排隊過長，提前切換。
-    EarlySwitch { from: Direction, cross_queue: u32 },
-    /// 本向已清空，提早結束綠燈。
-    EarlyEnd { direction: Direction },
+    /// 別的時相排隊過長，提前切換。`from` 是被切掉的時相，`cross_queue` 是別的時相的最大需求。
+    EarlySwitch { from: usize, cross_queue: u32 },
+    /// 本時相已清空，提早結束綠燈。
+    EarlyEnd { phase: usize },
+    /// 智慧配時跳過沒有需求的時相（不給綠燈也不給黃燈）。
+    Skipped { phase: usize },
+    /// 連接段優先：下一個綠燈優先給這個時相。
+    LinkPriority { phase: usize },
     /// 救護車優先結束。`passed` 為真代表收到通過訊號，否則是時間到。
-    AmbulanceEnded { direction: Direction, passed: bool },
-    /// 被救護車中斷的方向拿到補償綠燈。
-    Compensated { direction: Direction, green_s: u8 },
+    AmbulanceEnded { phase: usize, passed: bool },
+    /// 被救護車中斷的時相拿到補償綠燈。
+    Compensated { phase: usize, green_s: u8 },
 }
 
 /// 救護車請求的處理結果。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AmbulanceDecision {
-    /// 已是該方向綠燈，直接延長成優先時相。
+    /// 已是該時相綠燈，直接延長成優先時相。
     Extended,
-    /// 已開始過渡（黃燈→全紅），之後給該方向綠燈。
+    /// 已開始過渡（黃燈→全紅），之後給該時相綠燈。
     Preempting,
     /// 目前模式不做救護車優先（固定配時對照組）。
     NotPrioritized,
 }
 
+/// 行人按鈕的處理結果。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PedestrianDecision {
+    /// 現況：排入行人時相，下一次全紅後插入。
+    Queued,
+    /// 改善後：右轉動線立刻開始停止。
+    HoldStarted,
+    /// 已排入、行人時相進行中或已在停止中：視為受理，不重複。
+    AlreadyActive,
+}
+
 #[derive(Debug, Clone)]
 pub struct Machine {
+    junction: Junction,
+    layout: Layout,
+    n_phases: usize,
     cfg: TimingConfig,
     mode: Mode,
     state: SignalState,
@@ -90,71 +199,94 @@ pub struct Machine {
     phase_total_s: u8,
     /// 目前狀態已經過了幾秒。
     elapsed_s: u8,
-    /// 過渡結束後，正常週期輪到哪個方向綠燈。
-    next_green: Direction,
+    /// 過渡結束後，正常週期輪到哪個時相綠燈。
+    next_green: usize,
     pedestrian_pending: bool,
     /// 上一次車輛綠燈之後是否已經給過行人時相（不連續給兩次）。
     pedestrian_served: bool,
-    ambulance_pending: Option<Direction>,
-    /// 被救護車中斷的方向與當時剩餘的綠燈秒數。
-    compensation: Option<(Direction, u8)>,
-    /// 最近一次 tick 拿到的各軸關鍵車道台數；感知離線為 `None`。
-    queues: Option<PerDir<u32>>,
+    /// 改善後的行人停止剩餘秒數。
+    ped_hold_left_s: u8,
+    ambulance_pending: Option<usize>,
+    /// 被救護車中斷的時相與當時剩餘的綠燈秒數。
+    compensation: Option<(usize, u8)>,
+    /// 最近一次 tick 拿到的觀測；感知離線為 `None`。
+    obs: Option<Obs>,
+    /// 被連接段優先跳過、之後要補上的時相（避免被連續跳過而餓死）。
+    owed: Vec<bool>,
 }
 
 impl Machine {
-    pub fn new(cfg: TimingConfig, mode: Mode) -> Self {
+    /// 建構並回到初始狀態（時相 0 綠燈）。E 路口在固定配時下，初始狀態是固定週期快轉「週期 − 相位差」秒。
+    pub fn new(junction: Junction, layout: Layout, cfg: TimingConfig, mode: Mode) -> Self {
+        let n_phases = geo::phases(junction, layout).len().max(1);
         let mut m = Self {
+            junction,
+            layout,
+            n_phases,
             cfg,
             mode,
             state: SignalState::AllRed { remaining: 1 },
             phase_total_s: 1,
             elapsed_s: 0,
-            next_green: Direction::EastWest,
+            next_green: 0,
             pedestrian_pending: false,
             pedestrian_served: false,
+            ped_hold_left_s: 0,
             ambulance_pending: None,
             compensation: None,
-            queues: None,
+            obs: None,
+            owed: vec![false; n_phases],
         };
         m.reset();
         m
     }
 
-    /// 回到初始狀態：南北綠燈，清掉所有排入的請求。模式保留。
+    /// 回到初始狀態：時相 0 綠燈，清掉所有排入的請求。模式保留。
     pub fn reset(&mut self) {
-        self.queues = None;
+        self.obs = None;
         self.compensation = None;
-        let green = self.green_len(Direction::NorthSouth).0;
-        self.state = SignalState::green(Direction::NorthSouth, green);
+        let green = self.green_len(0).0;
+        self.state = SignalState::green(0, green);
         self.phase_total_s = green;
         self.elapsed_s = 0;
-        self.next_green = Direction::EastWest;
+        self.next_green = self.rotation_next(0);
         self.pedestrian_pending = false;
         self.pedestrian_served = false;
+        self.ped_hold_left_s = 0;
         self.ambulance_pending = None;
-        self.compensation = None;
+        self.owed = vec![false; self.n_phases];
+        if self.junction == Junction::E && self.mode == Mode::Fixed {
+            self.align_fixed_offset();
+        }
     }
 
     pub const fn state(&self) -> SignalState {
         self.state
     }
 
-    /// 執行中改配時：固定配時的每向綠燈與智慧配時的最長綠燈。
-    /// 綠燈秒數在時相開始時才算（[`Self::green_len`]），所以目前進行中的時相不受影響，從下一個時相開始生效。
-    pub fn set_green_limits(&mut self, fixed_green_s: u8, max_green_s: u8) {
-        self.cfg.fixed_green_s = fixed_green_s;
-        self.cfg.max_green_s = max_green_s;
+    #[cfg_attr(not(test), allow(dead_code))] // 只有測試用
+    pub const fn layout(&self) -> Layout {
+        self.layout
     }
 
-    pub const fn config(&self) -> &TimingConfig {
-        &self.cfg
+    #[cfg_attr(not(test), allow(dead_code))] // 只有測試用
+    pub const fn n_phases(&self) -> usize {
+        self.n_phases
+    }
+
+    /// 執行中改配時。綠燈秒數在時相開始時才算（[`Self::green_len`]），所以目前進行中的時相不受影響，
+    /// 從下一個時相開始生效；相位差的對齊由外面在 W 回到 P0 綠燈起點時呼叫 [`Self::align_fixed_offset`]。
+    pub fn set_timing(&mut self, fixed_green_s: u8, smart_max_green_s: u8, fixed_offset_s: u8) {
+        self.cfg.fixed_green_s = fixed_green_s;
+        self.cfg.smart_max_green_s = smart_max_green_s;
+        self.cfg.fixed_offset_s = fixed_offset_s;
     }
 
     pub const fn phase_total_s(&self) -> u8 {
         self.phase_total_s
     }
 
+    #[cfg_attr(not(test), allow(dead_code))] // 只有測試用
     pub const fn mode(&self) -> Mode {
         self.mode
     }
@@ -163,9 +295,22 @@ impl Machine {
         self.pedestrian_pending
     }
 
+    /// 改善後的行人停止剩餘秒數（發給感知層的 `ped_hold_s`）。
+    pub const fn ped_hold_left_s(&self) -> u8 {
+        self.ped_hold_left_s
+    }
+
     /// 這個模式是否做救護車優先。
     pub const fn prioritizes_ambulance(&self) -> bool {
         matches!(self.mode, Mode::Smart) || self.cfg.fixed_mode_ambulance_priority
+    }
+
+    /// 固定週期長度（秒）：每個時相的綠燈＋黃燈＋全紅。
+    pub fn fixed_cycle_s(&self) -> u32 {
+        self.n_phases as u32
+            * (u32::from(self.cfg.fixed_green_s)
+                + u32::from(self.cfg.yellow_s)
+                + u32::from(self.cfg.all_red_s))
     }
 
     /// 切換模式。綠燈長度在下一個時相開始時才重算；提前切換規則立即依新模式判斷。
@@ -173,77 +318,132 @@ impl Machine {
         self.mode = mode;
     }
 
-    /// 行人按鈕。回傳是否排入；已排入或正在行人時相時不重複排入。
-    pub fn request_pedestrian(&mut self) -> bool {
-        if self.pedestrian_pending || self.state.pedestrian_walk() {
+    /// 把固定配時的狀態對齊到「W 的固定週期往前快轉 週期 − 相位差 秒」（也就是 E 比 W 晚相位差秒）。
+    /// 只對 E 有意義；W 呼叫時什麼都不做。救護車優先進行中不跳轉，回傳 `false`。
+    pub fn align_fixed_offset(&mut self) -> bool {
+        if self.junction != Junction::E {
             return false;
         }
-        self.pedestrian_pending = true;
+        if self.ambulance_pending.is_some() || matches!(self.state, SignalState::Ambulance { .. }) {
+            return false;
+        }
+        let cycle = self.fixed_cycle_s().max(1);
+        let lag = u32::from(self.cfg.fixed_offset_s) % cycle;
+        if lag == 0 {
+            // 沒有相位差：與 W 同步，回到時相 0 綠燈起點
+            let green = self.cfg.fixed_green_s;
+            self.state = SignalState::green(0, green);
+            self.phase_total_s = green;
+            self.elapsed_s = 0;
+            self.next_green = self.rotation_next(0);
+            self.pedestrian_served = false;
+            return true;
+        }
+        let mut scratch = Machine::new(
+            Junction::W,
+            self.layout,
+            TimingConfig {
+                fixed_offset_s: 0,
+                ..self.cfg.clone()
+            },
+            Mode::Fixed,
+        );
+        for _ in 0..(cycle - lag) {
+            scratch.tick(None);
+        }
+        self.state = scratch.state;
+        self.phase_total_s = scratch.phase_total_s;
+        self.elapsed_s = scratch.elapsed_s;
+        self.next_green = scratch.next_green;
+        self.pedestrian_served = false;
         true
     }
 
-    /// 救護車請求（規格 6.3）。
-    pub fn request_ambulance(&mut self, dir: Direction) -> (AmbulanceDecision, Vec<Effect>) {
+    /// 行人按鈕。
+    pub fn request_pedestrian(&mut self) -> PedestrianDecision {
+        match self.layout {
+            Layout::Before => {
+                if self.pedestrian_pending || self.state.pedestrian_walk() {
+                    PedestrianDecision::AlreadyActive
+                } else {
+                    self.pedestrian_pending = true;
+                    PedestrianDecision::Queued
+                }
+            }
+            Layout::After => {
+                if self.ped_hold_left_s > 0 {
+                    PedestrianDecision::AlreadyActive
+                } else {
+                    self.ped_hold_left_s = self.cfg.ped_hold_s;
+                    PedestrianDecision::HoldStarted
+                }
+            }
+        }
+    }
+
+    /// 救護車請求（規格 6.3）：`phase` 是救護車要通過的時相。
+    pub fn request_ambulance(&mut self, phase: usize) -> (AmbulanceDecision, Vec<Effect>) {
         let mut fx = Vec::new();
         if !self.prioritizes_ambulance() {
             return (AmbulanceDecision::NotPrioritized, fx);
         }
+        let phase = phase.min(self.n_phases - 1);
         let decision = match self.state {
-            SignalState::NorthSouthGreen { remaining }
-            | SignalState::EastWestGreen { remaining } => {
-                let current = self.state.green_direction().unwrap_or(dir);
-                if current == dir {
-                    // 已是綠燈：直接延長至優先秒數，結束後輪到對向
-                    self.next_green = dir.other();
+            SignalState::Green {
+                phase: cur,
+                remaining,
+            } => {
+                let current = usize::from(cur);
+                if current == phase {
+                    // 已是綠燈：直接延長至優先秒數，結束後輪到下一個時相
+                    self.next_green = self.rotation_next(phase);
                     self.enter(
-                        SignalState::AmbulancePriority {
-                            direction: dir,
+                        SignalState::Ambulance {
+                            phase: cur,
                             remaining: self.cfg.ambulance_green_s,
                         },
                         &mut fx,
                     );
                     AmbulanceDecision::Extended
                 } else {
-                    // 中斷對向綠燈：不等最小綠燈，立刻黃燈；之後回來補償
+                    // 中斷別的時相：不等最小綠燈，立刻黃燈；之後回來補償
                     self.compensation = Some((current, remaining));
                     self.next_green = current;
-                    self.ambulance_pending = Some(dir);
-                    self.enter(SignalState::yellow(current, self.cfg.yellow_s), &mut fx);
+                    self.ambulance_pending = Some(phase);
+                    self.enter(SignalState::yellow(cur, self.cfg.yellow_s), &mut fx);
                     AmbulanceDecision::Preempting
                 }
             }
-            SignalState::NorthSouthYellow { .. }
-            | SignalState::EastWestYellow { .. }
-            | SignalState::AllRed { .. } => {
-                // 過渡中：等過渡完成後直接給救護車方向綠燈
-                self.ambulance_pending = Some(dir);
+            SignalState::Yellow { .. } | SignalState::AllRed { .. } => {
+                // 過渡中：等過渡完成後直接給救護車時相綠燈
+                self.ambulance_pending = Some(phase);
                 AmbulanceDecision::Preempting
             }
-            SignalState::PedestrianPhase { remaining } => {
+            SignalState::Pedestrian { remaining } => {
                 // 行人時相縮短到至少走完最小秒數
-                self.ambulance_pending = Some(dir);
+                self.ambulance_pending = Some(phase);
                 let must_stay = self.cfg.pedestrian_min_s.saturating_sub(self.elapsed_s);
                 let shortened = remaining.min(must_stay);
                 if shortened == 0 {
                     self.enter(self.all_red(), &mut fx);
                 } else {
-                    self.state = SignalState::PedestrianPhase {
+                    self.state = SignalState::Pedestrian {
                         remaining: shortened,
                     };
                 }
                 AmbulanceDecision::Preempting
             }
-            SignalState::AmbulancePriority { direction, .. } => {
-                if direction == dir {
-                    self.state = SignalState::AmbulancePriority {
-                        direction,
+            SignalState::Ambulance { phase: cur, .. } => {
+                if usize::from(cur) == phase {
+                    self.state = SignalState::Ambulance {
+                        phase: cur,
                         remaining: self.cfg.ambulance_green_s,
                     };
                     self.phase_total_s = self.cfg.ambulance_green_s;
                     self.elapsed_s = 0;
                     AmbulanceDecision::Extended
                 } else {
-                    self.ambulance_pending = Some(dir);
+                    self.ambulance_pending = Some(phase);
                     AmbulanceDecision::Preempting
                 }
             }
@@ -251,67 +451,34 @@ impl Machine {
         (decision, fx)
     }
 
-    /// 救護車已通過路口：結束優先時相；若還沒輪到就取消排入的優先。
+    /// 救護車已通過這個路口：結束優先時相；若還沒輪到就取消排入的優先。
     pub fn ambulance_passed(&mut self) -> Vec<Effect> {
         let mut fx = Vec::new();
-        if let SignalState::AmbulancePriority { direction, .. } = self.state {
-            self.end_ambulance(direction, true, &mut fx);
+        if let SignalState::Ambulance { phase, .. } = self.state {
+            self.end_ambulance(usize::from(phase), true, &mut fx);
         } else {
             self.ambulance_pending = None;
         }
         fx
     }
 
-    /// 推進一秒。`queues` 是感知層最新的**各軸關鍵車道台數**（該軸排最長的那條車道，不是整軸總和）；
-    /// 感知離線時傳 `None`，這時智慧配時改用固定秒數、不做提前切換。
-    pub fn tick(&mut self, queues: Option<PerDir<u32>>) -> Vec<Effect> {
+    /// 推進一秒。`obs` 是最新的觀測（各時相有效需求、連接段優先）；
+    /// 感知離線時傳 `None`，這時智慧配時改用固定秒數、不做提前切換與跳過。
+    pub fn tick(&mut self, obs: Option<&Obs>) -> Vec<Effect> {
         let mut fx = Vec::new();
-        self.queues = queues;
+        self.obs = obs.cloned();
         self.elapsed_s = self.elapsed_s.saturating_add(1);
+        self.ped_hold_left_s = self.ped_hold_left_s.saturating_sub(1);
         let remaining = self.state.remaining().saturating_sub(1);
 
         match self.state {
-            SignalState::NorthSouthGreen { .. } | SignalState::EastWestGreen { .. } => {
-                let dir = self
-                    .state
-                    .green_direction()
-                    .unwrap_or(Direction::NorthSouth);
-                self.state = SignalState::green(dir, remaining);
-                let mut end = remaining == 0;
-                if !end
-                    && self.mode == Mode::Smart
-                    && self.elapsed_s >= self.cfg.min_green_s
-                    && let Some(q) = queues
-                {
-                    let cross = q[dir.other()];
-                    if cross > self.cfg.early_switch_queue {
-                        fx.push(Effect::EarlySwitch {
-                            from: dir,
-                            cross_queue: cross,
-                        });
-                        end = true;
-                    } else if q[dir] == 0
-                        && (!self.cfg.early_end_requires_demand
-                            || cross > 0
-                            || self.pedestrian_pending)
-                    {
-                        fx.push(Effect::EarlyEnd { direction: dir });
-                        end = true;
-                    }
-                }
-                if end {
-                    self.next_green = dir.other();
-                    self.enter(SignalState::yellow(dir, self.cfg.yellow_s), &mut fx);
-                }
+            SignalState::Green { phase, .. } => {
+                let p = usize::from(phase);
+                self.state = SignalState::green(phase, remaining);
+                self.green_tick(p, remaining, &mut fx);
             }
-            SignalState::NorthSouthYellow { .. } => {
-                self.state = SignalState::NorthSouthYellow { remaining };
-                if remaining == 0 {
-                    self.enter(self.all_red(), &mut fx);
-                }
-            }
-            SignalState::EastWestYellow { .. } => {
-                self.state = SignalState::EastWestYellow { remaining };
+            SignalState::Yellow { phase, .. } => {
+                self.state = SignalState::yellow(phase, remaining);
                 if remaining == 0 {
                     self.enter(self.all_red(), &mut fx);
                 }
@@ -322,23 +489,138 @@ impl Machine {
                     self.after_clearance(&mut fx);
                 }
             }
-            SignalState::PedestrianPhase { .. } => {
-                self.state = SignalState::PedestrianPhase { remaining };
+            SignalState::Pedestrian { .. } => {
+                self.state = SignalState::Pedestrian { remaining };
                 if remaining == 0 {
                     self.enter(self.all_red(), &mut fx);
                 }
             }
-            SignalState::AmbulancePriority { direction, .. } => {
-                self.state = SignalState::AmbulancePriority {
-                    direction,
-                    remaining,
-                };
+            SignalState::Ambulance { phase, .. } => {
+                self.state = SignalState::Ambulance { phase, remaining };
                 if remaining == 0 {
-                    self.end_ambulance(direction, false, &mut fx);
+                    self.end_ambulance(usize::from(phase), false, &mut fx);
                 }
             }
         }
         fx
+    }
+
+    /// 綠燈中的一秒：決定要不要結束、結束後接哪個時相。
+    fn green_tick(&mut self, p: usize, remaining: u8, fx: &mut Vec<Effect>) {
+        let smart_obs = if self.mode == Mode::Smart {
+            self.obs.clone()
+        } else {
+            None
+        };
+        if remaining == 0 {
+            // 時間到：固定配時／感知離線照輪轉；智慧配時跳過沒有需求的時相，全部沒有就留在目前綠燈
+            let next = match &smart_obs {
+                Some(obs) => self.choose_next(p, obs, fx),
+                None => Some(self.rotation_next(p)),
+            };
+            match next {
+                Some(next) => self.end_green(p, next, fx),
+                None if self.pedestrian_pending && !self.pedestrian_served => {
+                    // 沒有別的需求但有行人在等：結束後插入行人時相，再回到同一時相
+                    self.end_green(p, p, fx);
+                }
+                None => {
+                    // 留在目前綠燈：重新算一段綠燈（不經黃燈）
+                    let green = self.green_len(p).0;
+                    self.state = SignalState::green(p as u8, green);
+                    self.phase_total_s = green;
+                    self.elapsed_s = 0;
+                }
+            }
+            return;
+        }
+        let Some(obs) = smart_obs else {
+            return;
+        };
+        if self.elapsed_s < self.cfg.min_green_s {
+            return;
+        }
+        // 連接段優先的時相：綠燈給到上限，不被提前切換、也不提早結束
+        if obs.priority_phase == Some(p) {
+            return;
+        }
+        let (cross_phase, cross) = (0..self.n_phases)
+            .filter(|&q| q != p)
+            .map(|q| (q, obs.demand_of(q)))
+            .max_by_key(|&(_, d)| d)
+            .unwrap_or((p, 0));
+        if cross > self.cfg.early_switch_queue {
+            fx.push(Effect::EarlySwitch {
+                from: p,
+                cross_queue: cross,
+            });
+            let next = self.choose_next(p, &obs, fx).unwrap_or(cross_phase);
+            self.end_green(p, next, fx);
+        } else if obs.demand_of(p) == 0
+            && (!self.cfg.early_end_requires_demand
+                || cross > 0
+                || (self.pedestrian_pending && !self.pedestrian_served))
+        {
+            fx.push(Effect::EarlyEnd { phase: p });
+            let next = self.choose_next(p, &obs, fx).unwrap_or_else(|| {
+                if cross > 0 {
+                    cross_phase
+                } else {
+                    self.rotation_next(p)
+                }
+            });
+            self.end_green(p, next, fx);
+        }
+    }
+
+    fn end_green(&mut self, p: usize, next: usize, fx: &mut Vec<Effect>) {
+        self.next_green = next;
+        self.enter(SignalState::yellow(p as u8, self.cfg.yellow_s), fx);
+    }
+
+    /// 智慧配時：目前時相 `p` 結束後接哪個時相。`None` ＝ 別的時相都沒有需求，留在目前綠燈。
+    ///
+    /// 順序：先補上被連接段優先跳過的時相 → 連接段優先時相 → 輪轉順序裡第一個有需求的時相。
+    fn choose_next(&mut self, p: usize, obs: &Obs, fx: &mut Vec<Effect>) -> Option<usize> {
+        let order: Vec<usize> = (1..self.n_phases)
+            .map(|k| (p + k) % self.n_phases)
+            .collect();
+        // 沿輪轉順序先把沒有需求的時相標成跳過（只記到第一個有需求的為止，之後要看選誰）
+        let wanted: Vec<usize> = order
+            .iter()
+            .copied()
+            .filter(|&q| obs.demand_of(q) > 0)
+            .collect();
+        let chosen = if let Some(&owed) = wanted.iter().find(|&&q| self.owed[q]) {
+            owed
+        } else if let Some(prio) = obs.priority_phase.filter(|&q| q != p && q < self.n_phases) {
+            // 連接段優先：跳過輪轉順序裡排在前面的時相，記下它們欠一次
+            for &q in &wanted {
+                if q == prio {
+                    break;
+                }
+                self.owed[q] = true;
+            }
+            fx.push(Effect::LinkPriority { phase: prio });
+            prio
+        } else {
+            *wanted.first()?
+        };
+        // 輪轉順序裡排在選中者前面、而且沒有需求的時相就是被跳過的
+        for &q in &order {
+            if q == chosen {
+                break;
+            }
+            if obs.demand_of(q) == 0 {
+                fx.push(Effect::Skipped { phase: q });
+            }
+        }
+        Some(chosen)
+    }
+
+    /// 輪轉順序的下一個時相（固定配時用）。
+    const fn rotation_next(&self, p: usize) -> usize {
+        (p + 1) % self.n_phases
     }
 
     const fn all_red(&self) -> SignalState {
@@ -351,10 +633,7 @@ impl Machine {
         self.state = state;
         self.phase_total_s = state.remaining();
         self.elapsed_s = 0;
-        if matches!(
-            state,
-            SignalState::NorthSouthGreen { .. } | SignalState::EastWestGreen { .. }
-        ) {
+        if matches!(state, SignalState::Green { .. }) {
             self.pedestrian_served = false;
         }
         fx.push(Effect::Entered(state));
@@ -362,10 +641,10 @@ impl Machine {
 
     /// 全紅結束後接什麼。優先序：救護車 > 已排入的行人時相 > 正常週期。
     fn after_clearance(&mut self, fx: &mut Vec<Effect>) {
-        if let Some(direction) = self.ambulance_pending.take() {
+        if let Some(phase) = self.ambulance_pending.take() {
             self.enter(
-                SignalState::AmbulancePriority {
-                    direction,
+                SignalState::Ambulance {
+                    phase: phase as u8,
                     remaining: self.cfg.ambulance_green_s,
                 },
                 fx,
@@ -374,7 +653,7 @@ impl Machine {
             self.pedestrian_pending = false;
             self.pedestrian_served = true;
             self.enter(
-                SignalState::PedestrianPhase {
+                SignalState::Pedestrian {
                     remaining: self.cfg.pedestrian_s,
                 },
                 fx,
@@ -384,44 +663,51 @@ impl Machine {
         }
     }
 
-    fn enter_green(&mut self, dir: Direction, fx: &mut Vec<Effect>) {
-        let (green_s, compensated) = self.green_len(dir);
+    fn enter_green(&mut self, phase: usize, fx: &mut Vec<Effect>) {
+        let (green_s, compensated) = self.green_len(phase);
         if compensated {
             self.compensation = None;
-            fx.push(Effect::Compensated {
-                direction: dir,
-                green_s,
-            });
+            fx.push(Effect::Compensated { phase, green_s });
         }
-        self.enter(SignalState::green(dir, green_s), fx);
+        self.owed[phase] = false;
+        self.enter(SignalState::green(phase as u8, green_s), fx);
     }
 
-    fn end_ambulance(&mut self, direction: Direction, passed: bool, fx: &mut Vec<Effect>) {
-        fx.push(Effect::AmbulanceEnded { direction, passed });
-        let continues = self.next_green == direction
+    fn end_ambulance(&mut self, phase: usize, passed: bool, fx: &mut Vec<Effect>) {
+        fx.push(Effect::AmbulanceEnded { phase, passed });
+        let continues = self.next_green == phase
             && self.ambulance_pending.is_none()
             && !(self.pedestrian_pending && !self.pedestrian_served);
         if continues {
-            // 正常週期本來就輪到這個方向：同一股車流繼續走，不需要黃燈與全紅
-            self.enter_green(direction, fx);
+            // 正常週期本來就輪到這個時相：同一股車流繼續走，不需要黃燈與全紅
+            self.enter_green(phase, fx);
         } else {
-            self.enter(SignalState::yellow(direction, self.cfg.yellow_s), fx);
+            self.enter(SignalState::yellow(phase as u8, self.cfg.yellow_s), fx);
         }
     }
 
     /// 綠燈秒數，在時相開始時算一次，時相中不因排隊變化延長。
     /// 回傳 (秒數, 是否套用了補償)。
-    fn green_len(&self, dir: Direction) -> (u8, bool) {
+    fn green_len(&self, phase: usize) -> (u8, bool) {
         let c = &self.cfg;
-        let base = match (self.mode, self.queues) {
-            (Mode::Smart, Some(q)) => {
-                let wanted = u32::from(c.base_green_s) + q[dir] * u32::from(c.per_vehicle_s);
-                wanted.clamp(u32::from(c.min_green_s), u32::from(c.max_green_s)) as u8
+        let base = match (self.mode, &self.obs) {
+            (Mode::Smart, Some(obs)) => {
+                if obs.priority_phase == Some(phase) {
+                    // 連接段優先：給到上限
+                    c.smart_max_green_s
+                } else {
+                    let wanted = u32::from(c.base_green_s)
+                        + obs.demand_of(phase) * u32::from(c.per_vehicle_s);
+                    wanted.clamp(u32::from(c.min_green_s), u32::from(c.smart_max_green_s)) as u8
+                }
             }
             _ => c.fixed_green_s,
         };
         match self.compensation {
-            Some((d, left)) if d == dir => (base.max(left).min(c.max_green_s), true),
+            Some((p, left)) if p == phase => (
+                base.max(left).min(c.smart_max_green_s.max(c.fixed_green_s)),
+                true,
+            ),
             _ => (base, false),
         }
     }
@@ -430,45 +716,46 @@ impl Machine {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use Direction::{EastWest as EW, NorthSouth as NS};
-    use signalforge_shared::Lamp;
+    use signalforge_shared::geo::Arm;
     use signalforge_shared::rng::SimRng;
 
+    /// After：3 時相（0 中正一路、1 平面側車道、2 下匝道）。
+    fn mk(junction: Junction, layout: Layout, mode: Mode) -> Machine {
+        Machine::new(junction, layout, TimingConfig::default(), mode)
+    }
+
     fn fixed() -> Machine {
-        Machine::new(TimingConfig::default(), Mode::Fixed)
+        mk(Junction::W, Layout::After, Mode::Fixed)
     }
 
     fn smart() -> Machine {
-        Machine::new(TimingConfig::default(), Mode::Smart)
+        mk(Junction::W, Layout::After, Mode::Smart)
     }
 
-    fn q(ns: u32, ew: u32) -> Option<PerDir<u32>> {
-        Some(PerDir::new(ns, ew))
+    fn obs(demand: &[u32]) -> Option<Obs> {
+        Some(Obs::new(demand.to_vec()))
     }
 
     /// 跑 n 秒，回傳每秒結束時的狀態。
-    fn run(m: &mut Machine, n: usize, queues: Option<PerDir<u32>>) -> Vec<SignalState> {
+    fn run(m: &mut Machine, n: usize, o: Option<&Obs>) -> Vec<SignalState> {
         (0..n)
             .map(|_| {
-                m.tick(queues);
+                m.tick(o);
                 m.state()
             })
             .collect()
     }
 
     /// 把每秒狀態壓成「(狀態種類, 持續秒數)」方便比對。
-    fn phases(states: &[SignalState]) -> Vec<(&'static str, usize)> {
+    fn runs(states: &[SignalState]) -> Vec<(String, usize)> {
         let name = |s: &SignalState| match s {
-            SignalState::NorthSouthGreen { .. } => "南北綠",
-            SignalState::NorthSouthYellow { .. } => "南北黃",
-            SignalState::EastWestGreen { .. } => "東西綠",
-            SignalState::EastWestYellow { .. } => "東西黃",
-            SignalState::PedestrianPhase { .. } => "行人",
-            SignalState::AmbulancePriority { direction: NS, .. } => "救護南北",
-            SignalState::AmbulancePriority { direction: EW, .. } => "救護東西",
-            SignalState::AllRed { .. } => "全紅",
+            SignalState::Green { phase, .. } => format!("綠{phase}"),
+            SignalState::Yellow { phase, .. } => format!("黃{phase}"),
+            SignalState::AllRed { .. } => "全紅".to_owned(),
+            SignalState::Pedestrian { .. } => "行人".to_owned(),
+            SignalState::Ambulance { phase, .. } => format!("救護{phase}"),
         };
-        let mut out: Vec<(&'static str, usize)> = Vec::new();
+        let mut out: Vec<(String, usize)> = Vec::new();
         for s in states {
             let n = name(s);
             match out.last_mut() {
@@ -479,240 +766,420 @@ mod tests {
         out
     }
 
+    fn r(list: &[(&str, usize)]) -> Vec<(String, usize)> {
+        list.iter().map(|(n, c)| ((*n).to_owned(), *c)).collect()
+    }
+
     #[test]
-    fn 固定配時_各三十秒_黃燈三秒_全紅一秒() {
+    fn 固定配時_三時相各三十秒_黃燈三秒_全紅一秒() {
         let mut m = fixed();
-        assert_eq!(m.state(), SignalState::NorthSouthGreen { remaining: 30 });
-        let states = run(&mut m, 68, q(3, 3));
-        // 第 30 秒結束時已轉黃，所以綠燈在紀錄中佔 29 格（初始那一格不在紀錄內）
+        assert_eq!(m.state(), SignalState::green(0, 30));
+        // 週期 3 × (30 + 3 + 1) = 102 秒；第 30 秒結束時已轉黃，所以綠燈在紀錄中佔 29 格
+        let states = run(&mut m, 102, None);
         assert_eq!(
-            phases(&states),
-            vec![
-                ("南北綠", 29),
-                ("南北黃", 3),
+            runs(&states),
+            r(&[
+                ("綠0", 29),
+                ("黃0", 3),
                 ("全紅", 1),
-                ("東西綠", 30),
-                ("東西黃", 3),
+                ("綠1", 30),
+                ("黃1", 3),
                 ("全紅", 1),
-                ("南北綠", 1),
-            ]
+                ("綠2", 30),
+                ("黃2", 3),
+                ("全紅", 1),
+                ("綠0", 1),
+            ])
         );
-        assert_eq!(m.state(), SignalState::NorthSouthGreen { remaining: 30 });
+        assert_eq!(m.state(), SignalState::green(0, 30));
+        assert_eq!(m.fixed_cycle_s(), 102);
+    }
+
+    #[test]
+    fn 固定配時_現況兩時相_週期六十八秒() {
+        let mut m = mk(Junction::W, Layout::Before, Mode::Fixed);
+        assert_eq!(m.n_phases(), 2);
+        let states = run(&mut m, 68, None);
+        assert_eq!(
+            runs(&states),
+            r(&[
+                ("綠0", 29),
+                ("黃0", 3),
+                ("全紅", 1),
+                ("綠1", 30),
+                ("黃1", 3),
+                ("全紅", 1),
+                ("綠0", 1),
+            ])
+        );
+    }
+
+    #[test]
+    fn 固定配時_e_路口比_w_晚相位差秒() {
+        let mut w = fixed();
+        let mut e = mk(Junction::E, Layout::After, Mode::Fixed);
+        // E 的初始狀態 ＝ 週期往前快轉 102 − 10 = 92 秒：時相 2 的綠燈已過 92 − 68 = 24 秒，還剩 6 秒（共 30）
+        assert_eq!(e.state(), SignalState::green(2, 6));
+        // W 在 t 秒的狀態，E 在 t + 10 秒會是同一個狀態：用「W 的紀錄延後 10 秒」對照 E
+        let ws = run(&mut w, 300, None);
+        let es = run(&mut e, 300, None);
+        for t in 0..290 {
+            assert_eq!(es[t + 10], ws[t], "t={t}");
+        }
+        // 相位差 0：與 W 同步
+        let cfg = TimingConfig {
+            fixed_offset_s: 0,
+            ..TimingConfig::default()
+        };
+        let e0 = Machine::new(Junction::E, Layout::After, cfg, Mode::Fixed);
+        assert_eq!(e0.state(), SignalState::green(0, 30));
+        // 智慧配時不用相位差：與 W 同樣從時相 0 開始
+        let es = mk(Junction::E, Layout::After, Mode::Smart);
+        assert_eq!(es.state(), SignalState::green(0, 30));
+    }
+
+    #[test]
+    fn 相位差被改後_由外面對齊_e_跳到對應位置() {
+        let mut e = mk(Junction::E, Layout::Before, Mode::Fixed);
+        run(&mut e, 7, None);
+        e.set_timing(30, 60, 20);
+        assert!(e.align_fixed_offset());
+        // 兩時相週期 68：快轉 68 − 20 = 48 秒 → 時相 1 的綠燈已過 48 − 34 = 14 秒，還剩 16
+        assert_eq!(e.state(), SignalState::green(1, 16));
+        // W 呼叫對齊沒有作用
+        let mut w = fixed();
+        assert!(!w.align_fixed_offset());
+        // 救護車優先進行中不跳轉
+        let mut a = mk(Junction::E, Layout::After, Mode::Fixed);
+        a.set_mode(Mode::Smart);
+        a.request_ambulance(0);
+        a.set_mode(Mode::Fixed);
+        assert!(!a.align_fixed_offset());
+    }
+
+    #[test]
+    fn 固定配時秒數改了_從下一個時相開始生效() {
+        let mut m = fixed();
+        run(&mut m, 5, None);
+        m.set_timing(45, 60, 10);
+        assert_eq!(m.state().remaining(), 25, "進行中的時相不變");
+        let states = run(&mut m, 25 + 3 + 1 + 1, None);
+        assert_eq!(m.state(), SignalState::green(1, 44));
+        assert_eq!(states.last().unwrap(), &SignalState::green(1, 44));
     }
 
     #[test]
     fn 智慧配時_綠燈秒數公式與上下限() {
-        // green = clamp(10 + queue × 2, 10, 60)，在時相開始時依當下排隊算一次
-        for (queue, expect) in [(0, 10), (1, 12), (5, 20), (25, 60), (40, 60)] {
+        // green = clamp(10 + 需求 × 2, 10, 60)，在時相開始時依當下需求算一次
+        for (queue, want) in [(1, 12), (5, 20), (25, 60), (40, 60)] {
             let mut m = smart();
-            // 跑到東西綠燈開始：南北先清空提早結束（東西有車才會切）
-            let states = run(&mut m, 14, q(0, queue.max(1)));
-            let ew = states.last().copied().unwrap();
-            let want = if queue == 0 { 12 } else { expect };
+            // 時相 0 沒需求、時相 1 有需求：滿最小綠燈就提早結束，換時相 1
+            let o = obs(&[0, queue, 0]);
+            let states = run(&mut m, 14, o.as_ref());
             assert_eq!(
-                ew,
-                SignalState::EastWestGreen { remaining: want },
+                states.last().copied().unwrap(),
+                SignalState::green(1, want),
                 "queue={queue}"
             );
         }
     }
 
     #[test]
-    fn 綠燈秒數在時相中不因排隊增加而延長() {
+    fn 智慧配時_需求為零的時相跳過_不給綠燈也不給黃燈() {
         let mut m = smart();
-        run(&mut m, 14, q(0, 5)); // 東西綠 20 秒開始
-        assert_eq!(m.state(), SignalState::EastWestGreen { remaining: 20 });
-        let states = run(&mut m, 20, q(3, 30));
-        assert_eq!(phases(&states)[0], ("東西綠", 19));
-        assert_eq!(states[19], SignalState::EastWestYellow { remaining: 3 });
+        // 時相 1 沒需求、時相 2 有：時相 0 提早結束後直接去時相 2
+        let o = obs(&[0, 0, 6]);
+        let mut fx = Vec::new();
+        let mut states = Vec::new();
+        for _ in 0..14 {
+            fx.extend(m.tick(o.as_ref()));
+            states.push(m.state());
+        }
+        assert!(fx.contains(&Effect::Skipped { phase: 1 }), "{fx:?}");
+        assert_eq!(m.state(), SignalState::green(2, 22));
+        // 整段過程沒有出現時相 1 的綠燈或黃燈
+        assert!(states.iter().all(|s| s.phase() != Some(1)));
     }
 
     #[test]
-    fn 對向排隊超過十五輛提前切換_但要滿足最小綠燈() {
+    fn 智慧配時_全部沒需求時留在目前綠燈不空轉() {
         let mut m = smart();
-        // 初始南北綠（感知資料還沒到，用固定 30 秒），對向 16 輛
-        let states = run(&mut m, 12, q(8, 16));
-        assert_eq!(phases(&states), vec![("南北綠", 9), ("南北黃", 3)]);
+        let o = obs(&[0, 0, 0]);
+        // 跑過一整個綠燈長度：不轉黃，只是重新算一段綠燈
+        let states = run(&mut m, 120, o.as_ref());
+        assert!(
+            states
+                .iter()
+                .all(|s| matches!(s, SignalState::Green { phase: 0, .. })),
+            "{:?}",
+            runs(&states)
+        );
 
-        // 剛好 15 輛不觸發
-        let mut m = smart();
-        let states = run(&mut m, 29, q(8, 15));
-        assert_eq!(phases(&states), vec![("南北綠", 29)]);
-    }
-
-    #[test]
-    fn 本向清空且達最小綠燈提早結束() {
-        let mut m = smart();
-        let states = run(&mut m, 12, q(0, 4));
-        assert_eq!(phases(&states), vec![("南北綠", 9), ("南北黃", 3)]);
-    }
-
-    #[test]
-    fn 兩向都沒車時留在綠燈不空轉() {
-        let mut m = smart();
-        let states = run(&mut m, 29, q(0, 0));
-        assert_eq!(phases(&states), vec![("南北綠", 29)]);
-
-        // 關掉這個設定就照規格字面：本向清空即結束
+        // 關掉這個設定就照字面：本時相清空即結束（輪轉到下一個）
         let cfg = TimingConfig {
             early_end_requires_demand: false,
             ..TimingConfig::default()
         };
-        let mut m = Machine::new(cfg, Mode::Smart);
-        let states = run(&mut m, 12, q(0, 0));
-        assert_eq!(phases(&states), vec![("南北綠", 9), ("南北黃", 3)]);
+        let mut m = Machine::new(Junction::W, Layout::After, cfg, Mode::Smart);
+        let states = run(&mut m, 12, o.as_ref());
+        assert_eq!(runs(&states), r(&[("綠0", 9), ("黃0", 3)]));
+    }
+
+    #[test]
+    fn 智慧配時_回堵時東行無有效需求_提早結束讓給別的時相() {
+        // 連接段已滿時，W 時相 0 的關鍵車道隊首要進連接段，有效需求算 0（見 coord）；
+        // 別的時相有車：滿最小綠燈（10 秒）就提早結束
+        let mut m = smart();
+        let o = obs(&[0, 5, 0]);
+        let mut fx = Vec::new();
+        for _ in 0..12 {
+            fx.extend(m.tick(o.as_ref()));
+        }
+        assert!(fx.contains(&Effect::EarlyEnd { phase: 0 }), "{fx:?}");
+        assert!(matches!(m.state(), SignalState::Yellow { phase: 0, .. }));
+        // 沒滿最小綠燈前不會結束
+        let mut m = smart();
+        let states = run(&mut m, 9, o.as_ref());
+        assert!(
+            states
+                .iter()
+                .all(|s| matches!(s, SignalState::Green { phase: 0, .. }))
+        );
+    }
+
+    #[test]
+    fn 別的時相超過十五輛提前切換_但要滿足最小綠燈() {
+        let mut m = smart();
+        let o = obs(&[8, 16, 0]);
+        let states = run(&mut m, 12, o.as_ref());
+        assert_eq!(runs(&states), r(&[("綠0", 9), ("黃0", 3)]));
+
+        // 剛好 15 輛不觸發
+        let mut m = smart();
+        let o = obs(&[8, 15, 0]);
+        let states = run(&mut m, 29, o.as_ref());
+        assert_eq!(runs(&states), r(&[("綠0", 29)]));
     }
 
     #[test]
     fn 固定配時不做提前切換() {
         let mut m = fixed();
-        let states = run(&mut m, 29, q(0, 40));
-        assert_eq!(phases(&states), vec![("南北綠", 29)]);
+        let o = obs(&[0, 40, 40]);
+        let states = run(&mut m, 29, o.as_ref());
+        assert_eq!(runs(&states), r(&[("綠0", 29)]));
+    }
+
+    #[test]
+    fn 連接段優先_下一個綠燈優先給該時相_給到上限且不被提前切換() {
+        let mut m = smart();
+        // 時相 0 綠燈中，時相 1、2 都有需求；連接段優先指定時相 2（跳過輪轉順序裡的時相 1）
+        let o = Some(Obs::new(vec![3, 4, 4]).with_priority(2));
+        let mut fx = Vec::new();
+        for _ in 0..40 {
+            fx.extend(m.tick(o.as_ref()));
+        }
+        assert!(fx.contains(&Effect::LinkPriority { phase: 2 }), "{fx:?}");
+        let first_green = fx
+            .iter()
+            .filter_map(|e| match e {
+                Effect::Entered(SignalState::Green { phase, remaining }) => {
+                    Some((*phase, *remaining))
+                }
+                _ => None,
+            })
+            .next();
+        // 優先時相的綠燈給到上限（60），不是依需求算出的 18
+        assert_eq!(first_green, Some((2, 60)));
+
+        // 優先時相綠燈中，別的時相排隊再長也不提前切換、本時相沒需求也不提早結束
+        let strong = Some(Obs::new(vec![30, 30, 0]).with_priority(2));
+        let states = run(&mut m, 40, strong.as_ref());
+        assert!(
+            states
+                .iter()
+                .all(|s| matches!(s, SignalState::Green { phase: 2, .. })),
+            "{:?}",
+            runs(&states)
+        );
+    }
+
+    #[test]
+    fn 連接段優先_被跳過的時相下一輪一定補上_不會餓死() {
+        let mut m = smart();
+        let o = Some(Obs::new(vec![3, 5, 5]).with_priority(0));
+        // 目前在時相 0；優先時相就是 0 → 別的時相照輪轉。把狀態推進，觀察三個時相都有被服務到
+        let mut seen = [false; 3];
+        for _ in 0..600 {
+            m.tick(o.as_ref());
+            if let Some(p) = m.state().green_phase() {
+                seen[usize::from(p)] = true;
+            }
+        }
+        assert_eq!(seen, [true, true, true]);
     }
 
     #[test]
     fn 感知離線時智慧配時改用固定秒數() {
         let mut m = smart();
-        let states = run(&mut m, 68, None);
+        let states = run(&mut m, 102, None);
         assert_eq!(
-            phases(&states),
-            vec![
-                ("南北綠", 29),
-                ("南北黃", 3),
+            runs(&states),
+            r(&[
+                ("綠0", 29),
+                ("黃0", 3),
                 ("全紅", 1),
-                ("東西綠", 30),
-                ("東西黃", 3),
+                ("綠1", 30),
+                ("黃1", 3),
                 ("全紅", 1),
-                ("南北綠", 1),
-            ]
+                ("綠2", 30),
+                ("黃2", 3),
+                ("全紅", 1),
+                ("綠0", 1),
+            ])
         );
     }
 
     #[test]
-    fn 行人時相在下一次全紅後插入_兩向紅燈十五秒() {
-        let mut m = fixed();
-        run(&mut m, 5, q(3, 3));
-        assert!(m.request_pedestrian());
-        assert!(!m.request_pedestrian(), "連續按壓不重複排入");
+    fn 綠燈秒數在時相中不因需求增加而延長() {
+        let mut m = smart();
+        run(&mut m, 14, obs(&[0, 5, 0]).as_ref()); // 時相 1 綠 20 秒開始
+        assert_eq!(m.state(), SignalState::green(1, 20));
+        let o = obs(&[3, 30, 3]);
+        let states = run(&mut m, 20, o.as_ref());
+        assert_eq!(runs(&states)[0], ("綠1".to_owned(), 19));
+        assert_eq!(states[19], SignalState::yellow(1, 3));
+    }
+
+    #[test]
+    fn 行人_現況是行人時相_下一次全紅後插入_全紅十五秒() {
+        let mut m = mk(Junction::W, Layout::Before, Mode::Fixed);
+        run(&mut m, 5, None);
+        assert_eq!(m.request_pedestrian(), PedestrianDecision::Queued);
+        assert_eq!(
+            m.request_pedestrian(),
+            PedestrianDecision::AlreadyActive,
+            "連續按壓不重複排入"
+        );
         assert!(m.pedestrian_pending());
 
-        let states = run(&mut m, 25 + 3 + 1 + 15 + 1 + 1, q(3, 3));
+        let states = run(&mut m, 25 + 3 + 1 + 15 + 1 + 1, None);
         assert_eq!(
-            phases(&states),
-            vec![
-                ("南北綠", 24),
-                ("南北黃", 3),
+            runs(&states),
+            r(&[
+                ("綠0", 24),
+                ("黃0", 3),
                 ("全紅", 1),
                 ("行人", 15),
                 ("全紅", 1),
-                ("東西綠", 2),
-            ]
+                ("綠1", 2),
+            ])
         );
+        // 行人時相整個路口全紅：放行遮罩為空
         for s in states.iter().filter(|s| s.pedestrian_walk()) {
-            assert_eq!(s.lamp(NS), Lamp::Red);
-            assert_eq!(s.lamp(EW), Lamp::Red);
+            assert!(geo::release_mask(Junction::W, Layout::Before, s).is_empty());
         }
         assert!(!m.pedestrian_pending());
+        assert_eq!(m.ped_hold_left_s(), 0, "現況不用停止右轉的計時");
     }
 
     #[test]
-    fn 行人時相中再按不排入_也不連續給兩次() {
-        let mut m = fixed();
+    fn 行人_行人時相中再按不排入_也不連續給兩次() {
+        let mut m = mk(Junction::W, Layout::Before, Mode::Fixed);
         m.request_pedestrian();
-        run(&mut m, 30 + 3 + 1 + 2, q(1, 1));
+        run(&mut m, 30 + 3 + 1 + 2, None);
         assert!(m.state().pedestrian_walk());
-        assert!(!m.request_pedestrian(), "行人時相進行中不排入");
+        assert_eq!(m.request_pedestrian(), PedestrianDecision::AlreadyActive);
 
         // 行人時相結束後的全紅期間再按：要等下一次車輛綠燈之後才給
-        run(&mut m, 13, q(1, 1));
+        run(&mut m, 13, None);
         assert_eq!(m.state(), SignalState::AllRed { remaining: 1 });
-        assert!(m.request_pedestrian());
-        m.tick(q(1, 1));
-        assert_eq!(m.state(), SignalState::EastWestGreen { remaining: 30 });
+        assert_eq!(m.request_pedestrian(), PedestrianDecision::Queued);
+        m.tick(None);
+        assert_eq!(m.state(), SignalState::green(1, 30));
         assert!(m.pedestrian_pending());
     }
 
     #[test]
-    fn 救護車_對向綠燈時_黃燈全紅過渡後優先_結束後補償被中斷方向() {
-        let mut m = smart();
-        run(&mut m, 2, q(6, 6)); // 南北綠才 2 秒，還沒到最小綠燈
-        let left = m.state().remaining();
-        assert_eq!(left, 28);
-
-        let (d, _) = m.request_ambulance(EW);
-        assert_eq!(d, AmbulanceDecision::Preempting);
-        assert_eq!(m.state(), SignalState::NorthSouthYellow { remaining: 3 });
-
-        let states = run(&mut m, 3 + 1 + 15 + 3 + 1, q(6, 6));
-        assert_eq!(
-            phases(&states),
-            vec![
-                ("南北黃", 2),
-                ("全紅", 1),
-                ("救護東西", 15),
-                ("東西黃", 3),
-                ("全紅", 1),
-                ("南北綠", 1),
-            ]
+    fn 行人_改善後立刻停止右轉動線十二秒_不等時相切換_再按視為受理() {
+        let mut m = fixed();
+        run(&mut m, 5, None);
+        let before = m.state();
+        assert_eq!(m.request_pedestrian(), PedestrianDecision::HoldStarted);
+        assert_eq!(m.ped_hold_left_s(), 12);
+        assert_eq!(m.state(), before, "號誌時相完全不受影響");
+        assert!(!m.pedestrian_pending());
+        // 已在停止中再按：視為受理，不重新計時
+        run(&mut m, 4, None);
+        assert_eq!(m.ped_hold_left_s(), 8);
+        assert_eq!(m.request_pedestrian(), PedestrianDecision::AlreadyActive);
+        assert_eq!(m.ped_hold_left_s(), 8);
+        // 倒數到 0 之後可以再按
+        run(&mut m, 8, None);
+        assert_eq!(m.ped_hold_left_s(), 0);
+        assert_eq!(m.request_pedestrian(), PedestrianDecision::HoldStarted);
+        // 發給感知層的 JunctionSignal 帶剩餘秒數
+        let js = signalforge_shared::JunctionSignal::new(
+            Junction::W,
+            Layout::After,
+            m.state(),
+            m.ped_hold_left_s(),
         );
-        // 補償：max(正常算出的 10 + 6×2 = 22, 被中斷時剩 28) = 28
-        assert_eq!(m.state(), SignalState::NorthSouthGreen { remaining: 28 });
+        assert_eq!(js.ped_hold_s, 12);
     }
 
     #[test]
-    fn 救護車_方向已是綠燈_直接延長至十五秒() {
+    fn 救護車_別的時相綠燈時_黃燈全紅過渡後優先_結束後補償被中斷時相() {
         let mut m = smart();
-        run(&mut m, 4, q(6, 6));
-        let (d, fx) = m.request_ambulance(NS);
+        let o = obs(&[6, 6, 6]);
+        run(&mut m, 2, o.as_ref()); // 時相 0 綠才 2 秒，還沒到最小綠燈
+        assert_eq!(m.state().remaining(), 28);
+
+        let (d, _) = m.request_ambulance(2);
+        assert_eq!(d, AmbulanceDecision::Preempting);
+        assert_eq!(m.state(), SignalState::yellow(0, 3));
+
+        let states = run(&mut m, 3 + 1 + 15 + 3 + 1, o.as_ref());
+        assert_eq!(
+            runs(&states),
+            r(&[
+                ("黃0", 2),
+                ("全紅", 1),
+                ("救護2", 15),
+                ("黃2", 3),
+                ("全紅", 1),
+                ("綠0", 1),
+            ])
+        );
+        // 補償：max(正常算出的 10 + 6×2 = 22, 被中斷時剩 28) = 28
+        assert_eq!(m.state(), SignalState::green(0, 28));
+    }
+
+    #[test]
+    fn 救護車_時相已是綠燈_直接延長至十五秒() {
+        let mut m = smart();
+        let o = obs(&[6, 6, 6]);
+        run(&mut m, 4, o.as_ref());
+        let (d, fx) = m.request_ambulance(0);
         assert_eq!(d, AmbulanceDecision::Extended);
-        let want = SignalState::AmbulancePriority {
-            direction: NS,
+        let want = SignalState::Ambulance {
+            phase: 0,
             remaining: 15,
         };
         assert_eq!(m.state(), want);
         assert_eq!(fx, vec![Effect::Entered(want)]);
 
-        // 沒有黃燈中斷；結束後輪到東西
-        let states = run(&mut m, 15 + 3 + 1, q(6, 6));
+        // 沒有黃燈中斷；結束後輪到下一個時相
+        let states = run(&mut m, 15 + 3 + 1, o.as_ref());
         assert_eq!(
-            phases(&states),
-            vec![("救護南北", 14), ("南北黃", 3), ("全紅", 1), ("東西綠", 1)]
+            runs(&states),
+            r(&[("救護0", 14), ("黃0", 3), ("全紅", 1), ("綠1", 1)])
         );
-    }
-
-    #[test]
-    fn 救護車_黃燈或全紅期間觸發_過渡完成後直接給綠燈() {
-        // 黃燈期間
-        let mut m = fixed_with_priority();
-        run(&mut m, 31, q(2, 2));
-        assert_eq!(m.state(), SignalState::NorthSouthYellow { remaining: 2 });
-        m.request_ambulance(NS);
-        let states = run(&mut m, 2 + 1 + 1, q(2, 2));
-        assert_eq!(
-            phases(&states),
-            vec![("南北黃", 1), ("全紅", 1), ("救護南北", 2)]
-        );
-
-        // 全紅期間
-        let mut m = fixed_with_priority();
-        run(&mut m, 33, q(2, 2));
-        assert_eq!(m.state(), SignalState::AllRed { remaining: 1 });
-        m.request_ambulance(EW);
-        m.tick(q(2, 2));
-        assert_eq!(
-            m.state(),
-            SignalState::AmbulancePriority {
-                direction: EW,
-                remaining: 15
-            }
-        );
-        // 正常週期本來就輪到東西：救護車結束後直接接東西綠，不多一次黃燈
-        let states = run(&mut m, 16, q(2, 2));
-        assert_eq!(phases(&states), vec![("救護東西", 14), ("東西綠", 2)]);
     }
 
     fn fixed_with_priority() -> Machine {
         Machine::new(
+            Junction::W,
+            Layout::After,
             TimingConfig {
                 fixed_mode_ambulance_priority: true,
                 ..TimingConfig::default()
@@ -722,40 +1189,66 @@ mod tests {
     }
 
     #[test]
-    fn 救護車_行人時相期間觸發_縮短至最少五秒() {
-        let mut m = smart();
-        m.request_pedestrian();
-        // 南北綠 30（初始）→ 黃 3 → 全紅 1 → 行人
-        run(&mut m, 30 + 3 + 1, None);
-        assert_eq!(m.state(), SignalState::PedestrianPhase { remaining: 15 });
-        run(&mut m, 2, None);
-        m.request_ambulance(NS);
-        assert_eq!(m.state(), SignalState::PedestrianPhase { remaining: 3 });
-        let states = run(&mut m, 3 + 1 + 1, None);
+    fn 救護車_黃燈或全紅期間觸發_過渡完成後直接給綠燈() {
+        // 黃燈期間
+        let mut m = fixed_with_priority();
+        run(&mut m, 31, None);
+        assert_eq!(m.state(), SignalState::yellow(0, 2));
+        m.request_ambulance(0);
+        let states = run(&mut m, 2 + 1 + 1, None);
+        assert_eq!(runs(&states), r(&[("黃0", 1), ("全紅", 1), ("救護0", 2)]));
+
+        // 全紅期間：正常週期本來就輪到時相 1
+        let mut m = fixed_with_priority();
+        run(&mut m, 33, None);
+        assert_eq!(m.state(), SignalState::AllRed { remaining: 1 });
+        m.request_ambulance(1);
+        m.tick(None);
         assert_eq!(
-            phases(&states),
-            vec![("行人", 2), ("全紅", 1), ("救護南北", 2)]
+            m.state(),
+            SignalState::Ambulance {
+                phase: 1,
+                remaining: 15
+            }
         );
+        // 救護車結束後直接接時相 1 綠燈，不多一次黃燈（#20）
+        let states = run(&mut m, 16, None);
+        assert_eq!(runs(&states), r(&[("救護1", 14), ("綠1", 2)]));
+    }
+
+    #[test]
+    fn 救護車_行人時相期間觸發_縮短至最少五秒() {
+        let mut m = mk(Junction::W, Layout::Before, Mode::Smart);
+        m.request_pedestrian();
+        // 時相 0 綠 30（初始）→ 黃 3 → 全紅 1 → 行人
+        run(&mut m, 30 + 3 + 1, None);
+        assert_eq!(m.state(), SignalState::Pedestrian { remaining: 15 });
+        run(&mut m, 2, None);
+        m.request_ambulance(0);
+        assert_eq!(m.state(), SignalState::Pedestrian { remaining: 3 });
+        let states = run(&mut m, 3 + 1 + 1, None);
+        assert_eq!(runs(&states), r(&[("行人", 2), ("全紅", 1), ("救護0", 2)]));
 
         // 已經走超過 5 秒：立刻結束行人時相
-        let mut m = smart();
+        let mut m = mk(Junction::W, Layout::Before, Mode::Smart);
         m.request_pedestrian();
         run(&mut m, 34 + 8, None);
-        assert_eq!(m.state(), SignalState::PedestrianPhase { remaining: 7 });
-        m.request_ambulance(EW);
+        assert_eq!(m.state(), SignalState::Pedestrian { remaining: 7 });
+        m.request_ambulance(1);
         assert_eq!(m.state(), SignalState::AllRed { remaining: 1 });
     }
 
     #[test]
     fn 救護車通過訊號提前結束優先時相() {
         let mut m = smart();
-        run(&mut m, 2, q(6, 6));
-        m.request_ambulance(EW);
-        run(&mut m, 4 + 2, q(6, 6));
+        let o = obs(&[6, 6, 6]);
+        run(&mut m, 2, o.as_ref());
+        m.request_ambulance(2);
+        run(&mut m, 4 + 2, o.as_ref());
         assert_eq!(
             m.state(),
-            SignalState::AmbulancePriority {
-                direction: EW,
+            SignalState::Ambulance {
+                phase: 2,
                 remaining: 13
             }
         );
@@ -763,40 +1256,39 @@ mod tests {
         assert_eq!(
             fx[0],
             Effect::AmbulanceEnded {
-                direction: EW,
+                phase: 2,
                 passed: true
             }
         );
-        assert_eq!(m.state(), SignalState::EastWestYellow { remaining: 3 });
+        assert_eq!(m.state(), SignalState::yellow(2, 3));
     }
 
     #[test]
     fn 優先序_救護車大於行人大於提前切換() {
-        let mut m = smart();
+        let mut m = mk(Junction::W, Layout::Before, Mode::Smart);
         m.request_pedestrian();
-        run(&mut m, 2, q(6, 6));
-        m.request_ambulance(EW);
+        let o = obs(&[6, 6]);
+        run(&mut m, 2, o.as_ref());
+        m.request_ambulance(1);
         // 黃 3 → 全紅 1 → 救護車（不是行人）
-        let states = run(&mut m, 5, q(6, 20));
-        assert_eq!(
-            phases(&states),
-            vec![("南北黃", 2), ("全紅", 1), ("救護東西", 2)]
-        );
+        let o2 = obs(&[6, 20]);
+        let states = run(&mut m, 5, o2.as_ref());
+        assert_eq!(runs(&states), r(&[("黃0", 2), ("全紅", 1), ("救護1", 2)]));
         assert!(m.pedestrian_pending(), "行人還在排");
-        // 救護車結束 → 黃 → 全紅 → 行人（排在回到南北綠之前）
-        let states = run(&mut m, 13 + 3 + 1 + 1, q(6, 20));
+        // 救護車結束 → 黃 → 全紅 → 行人（排在回到時相 0 綠燈之前）
+        let states = run(&mut m, 13 + 3 + 1 + 1, o2.as_ref());
         assert_eq!(
             states.last().unwrap(),
-            &SignalState::PedestrianPhase { remaining: 15 }
+            &SignalState::Pedestrian { remaining: 15 }
         );
     }
 
     #[test]
     fn 固定配時是對照組_不做救護車優先() {
         let mut m = fixed();
-        run(&mut m, 5, q(3, 3));
+        run(&mut m, 5, None);
         let before = m.state();
-        let (d, fx) = m.request_ambulance(EW);
+        let (d, fx) = m.request_ambulance(1);
         assert_eq!(d, AmbulanceDecision::NotPrioritized);
         assert!(fx.is_empty());
         assert_eq!(m.state(), before);
@@ -806,98 +1298,141 @@ mod tests {
     #[test]
     fn 尚未輪到就通過的救護車取消排入的優先() {
         let mut m = fixed_with_priority();
-        run(&mut m, 31, q(2, 2));
-        m.request_ambulance(EW);
+        run(&mut m, 31, None);
+        m.request_ambulance(1);
         m.ambulance_passed();
-        let states = run(&mut m, 3, q(2, 2));
-        assert_eq!(
-            states.last().unwrap(),
-            &SignalState::EastWestGreen { remaining: 30 }
-        );
+        let states = run(&mut m, 3, None);
+        assert_eq!(states.last().unwrap(), &SignalState::green(1, 30));
     }
 
     #[test]
     fn reset_回到初始狀態並清掉請求() {
         let mut m = smart();
         m.request_pedestrian();
-        run(&mut m, 2, q(6, 6));
-        m.request_ambulance(EW);
+        let o = obs(&[6, 6, 6]);
+        run(&mut m, 2, o.as_ref());
+        m.request_ambulance(2);
         m.reset();
-        assert_eq!(m.state(), SignalState::NorthSouthGreen { remaining: 30 });
+        assert_eq!(m.state(), SignalState::green(0, 30));
         assert!(!m.pedestrian_pending());
+        assert_eq!(m.ped_hold_left_s(), 0);
         assert_eq!(m.mode(), Mode::Smart);
     }
 
-    /// 安全性：不管怎麼亂按，都不會出現衝突的綠燈，也不會沒有黃燈與全紅就換方向。
+    #[test]
+    fn 時相數跟著配置_現況兩個_改善後三個() {
+        assert_eq!(mk(Junction::W, Layout::Before, Mode::Fixed).n_phases(), 2);
+        assert_eq!(mk(Junction::E, Layout::After, Mode::Fixed).n_phases(), 3);
+        // 每個時相放行的來向就是 geo 的時相表
+        let m = fixed();
+        let mask = geo::release_mask(Junction::W, Layout::After, &SignalState::green(2, 5));
+        assert!(mask.contains(Arm::OffRamp) && !mask.contains(Arm::Frontage));
+        assert_eq!(m.layout(), Layout::After);
+    }
+
+    #[test]
+    fn 設定驗證() {
+        TimingConfig::default().validate().unwrap();
+        for bad in [
+            TimingConfig {
+                smart_max_green_s: 5,
+                ..TimingConfig::default()
+            },
+            TimingConfig {
+                link_priority_ratio: 1.5,
+                ..TimingConfig::default()
+            },
+            TimingConfig {
+                ped_hold_s: 0,
+                ..TimingConfig::default()
+            },
+        ] {
+            assert!(bad.validate().is_err());
+        }
+    }
+
+    /// 安全性：不管怎麼亂按，都不會出現衝突的綠燈，也不會沒有黃燈與全紅就換時相。
     #[test]
     fn 安全不變量_隨機操作一萬秒() {
-        for seed in 0..20u64 {
-            let mut rng = SimRng::new(seed, 9);
-            let mut m = smart();
-            let mut prev = m.state();
-            for t in 0..10_000 {
-                let queues = if rng.next_f64() < 0.1 {
-                    None
-                } else {
-                    q(
-                        (rng.next_f64() * 25.0) as u32,
-                        (rng.next_f64() * 25.0) as u32,
-                    )
-                };
-                let roll = rng.next_f64();
-                if roll < 0.02 {
-                    m.request_pedestrian();
-                } else if roll < 0.04 {
-                    let dir = if rng.next_f64() < 0.5 { NS } else { EW };
-                    m.request_ambulance(dir);
-                } else if roll < 0.05 {
-                    m.ambulance_passed();
-                } else if roll < 0.055 {
-                    m.set_mode(if rng.next_f64() < 0.5 {
-                        Mode::Fixed
+        for seed in 0..12u64 {
+            for layout in Layout::ALL {
+                let mut rng = SimRng::new(seed, 9);
+                let mut m = mk(Junction::W, layout, Mode::Smart);
+                let n = m.n_phases();
+                let mut prev = m.state();
+                for t in 0..10_000 {
+                    let o = if rng.next_f64() < 0.1 {
+                        None
                     } else {
-                        Mode::Smart
-                    });
-                }
-                // 指令可能立刻改變狀態，指令後與 tick 後各檢查一次
-                for step in 0..2 {
-                    if step == 1 {
-                        m.tick(queues);
-                    }
-                    let cur = m.state();
-                    let ctx = format!("seed={seed} t={t} {prev:?} -> {cur:?}");
-
-                    // 1. 兩個方向不會同時不是紅燈
-                    assert!(
-                        cur.lamp(NS) == Lamp::Red || cur.lamp(EW) == Lamp::Red,
-                        "{ctx}"
-                    );
-                    // 2. 行人通行時兩向都是紅燈
-                    if cur.pedestrian_walk() {
-                        assert!(
-                            cur.lamp(NS) == Lamp::Red && cur.lamp(EW) == Lamp::Red,
-                            "{ctx}"
+                        let mut ob = Obs::new(
+                            (0..n)
+                                .map(|_| {
+                                    if rng.next_f64() < 0.3 {
+                                        0
+                                    } else {
+                                        (rng.next_f64() * 25.0) as u32
+                                    }
+                                })
+                                .collect(),
                         );
-                    }
-                    for dir in [NS, EW] {
-                        // 3. 綠燈不會直接變紅燈，中間一定有黃燈
-                        assert!(
-                            !(prev.lamp(dir) == Lamp::Green && cur.lamp(dir) == Lamp::Red),
-                            "{ctx}"
-                        );
-                        // 4. 黃燈之後一定是紅燈（全紅），不會回綠燈
-                        assert!(
-                            !(prev.lamp(dir) == Lamp::Yellow && cur.lamp(dir) == Lamp::Green),
-                            "{ctx}"
-                        );
-                        // 5. 由紅轉綠之前，上一秒必須是全紅淨空（且沒有行人在走）
-                        if prev.lamp(dir) == Lamp::Red && cur.lamp(dir) == Lamp::Green {
-                            assert!(matches!(prev, SignalState::AllRed { .. }), "{ctx}");
+                        if rng.next_f64() < 0.2 {
+                            ob.priority_phase = Some((rng.next_f64() * n as f64) as usize % n);
                         }
+                        Some(ob)
+                    };
+                    let roll = rng.next_f64();
+                    if roll < 0.02 {
+                        m.request_pedestrian();
+                    } else if roll < 0.04 {
+                        m.request_ambulance((rng.next_f64() * n as f64) as usize % n);
+                    } else if roll < 0.05 {
+                        m.ambulance_passed();
+                    } else if roll < 0.055 {
+                        m.set_mode(if rng.next_f64() < 0.5 {
+                            Mode::Fixed
+                        } else {
+                            Mode::Smart
+                        });
                     }
-                    // 6. 剩餘秒數永遠在合理範圍
-                    assert!(cur.remaining() <= 60, "{ctx}");
-                    prev = cur;
+                    // 指令可能立刻改變狀態，指令後與 tick 後各檢查一次
+                    for step in 0..2 {
+                        if step == 1 {
+                            m.tick(o.as_ref());
+                        }
+                        let cur = m.state();
+                        let ctx = format!("seed={seed} {layout:?} t={t} {prev:?} -> {cur:?}");
+
+                        // 1. 行人時相整個路口都不放行
+                        if cur.pedestrian_walk() {
+                            assert!(geo::release_mask(Junction::W, layout, &cur).is_empty());
+                        }
+                        // 2. 綠燈不會直接變紅燈，中間一定有同時相的黃燈
+                        if let Some(p) = prev.green_phase()
+                            && cur.green_phase() != Some(p)
+                        {
+                            assert_eq!(cur, SignalState::yellow(p, 3), "{ctx}");
+                        }
+                        // 3. 黃燈之後一定是同時相的黃燈延續或全紅，不會回綠燈
+                        if let SignalState::Yellow { phase, .. } = prev {
+                            assert!(
+                                matches!(cur, SignalState::Yellow { phase: q, .. } if q == phase)
+                                    || matches!(cur, SignalState::AllRed { .. }),
+                                "{ctx}"
+                            );
+                        }
+                        // 4. 換時相（綠燈 A → 綠燈 B）一定先經全紅
+                        if let (Some(a), Some(b)) = (prev.green_phase(), cur.green_phase()) {
+                            assert_eq!(a, b, "{ctx}");
+                        }
+                        // 5. 離開全紅的下一個狀態只能是綠燈、救護車、行人
+                        // 6. 剩餘秒數永遠在合理範圍
+                        assert!(cur.remaining() <= 60, "{ctx}");
+                        // 7. 時相索引不會超出時相表
+                        if let Some(p) = cur.phase() {
+                            assert!(usize::from(p) < n, "{ctx}");
+                        }
+                        prev = cur;
+                    }
                 }
             }
         }

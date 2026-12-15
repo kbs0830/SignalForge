@@ -1,6 +1,7 @@
 //! DuckDB 分析與匯出。
 //!
-//! 每次實驗開一個 in-memory DuckDB，用 Appender 把同一批每秒時序與逐台紀錄載入，
+//! 每次實驗開一個 in-memory DuckDB，用 Appender 把同一批每秒時序與逐台紀錄載入（欄位同 SQLite 的新欄位，
+//! 舊模型的欄位不存在），
 //! 用 SQL 算出兩個模式的 [`ModeMetrics`]，再用 `COPY ... TO` 匯出 Parquet 與 CSV。
 //!
 //! - **DuckDB 是同步 API**：呼叫端要放在 `spawn_blocking` 裡跑（見 `mod.rs`），不可卡住 async runtime。
@@ -16,11 +17,13 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use duckdb::{Config, Connection, params};
 use signalforge_shared::Mode;
-use signalforge_shared::api::{HistogramBin, ModeMetrics, TurnWaits, WAIT_HISTOGRAM_BIN_S};
+use signalforge_shared::api::{
+    HistogramBin, ModeMetrics, PerJunction, PerLink, RouteWait, WAIT_HISTOGRAM_BIN_S,
+};
+use signalforge_shared::geo::RouteClass;
 use signalforge_shared::sim::VehicleKind;
 
-use super::batch::{BatchResult, approach_name, direction_name, kind_name, mode_name, turn_name};
-use signalforge_shared::PerDir;
+use super::batch::{BatchResult, dest_name, kind_name, mode_name};
 
 /// 匯出檔的基本檔名（不含副檔名）。
 pub const VEHICLES_FILE: &str = "vehicles";
@@ -66,15 +69,18 @@ fn open() -> Result<Connection> {
 fn load(conn: &Connection, batch: &BatchResult) -> Result<()> {
     conn.execute_batch(
         "CREATE TABLE ticks (
-            mode VARCHAR NOT NULL, t INTEGER NOT NULL, signal VARCHAR NOT NULL, remaining INTEGER NOT NULL,
-            queue_ns INTEGER NOT NULL, queue_ew INTEGER NOT NULL,
-            arrivals_ns INTEGER NOT NULL, arrivals_ew INTEGER NOT NULL,
-            passed_ns BIGINT NOT NULL, passed_ew BIGINT NOT NULL
+            mode VARCHAR NOT NULL, t INTEGER NOT NULL,
+            signal_w VARCHAR NOT NULL, remaining_w INTEGER NOT NULL, phase_w INTEGER,
+            signal_e VARCHAR NOT NULL, remaining_e INTEGER NOT NULL, phase_e INTEGER,
+            queue_w INTEGER NOT NULL, queue_e INTEGER NOT NULL,
+            link_eb_occupancy INTEGER NOT NULL, link_wb_occupancy INTEGER NOT NULL,
+            link_eb_full_s INTEGER NOT NULL, link_wb_full_s INTEGER NOT NULL,
+            weaving_conflicts BIGINT NOT NULL, arrivals INTEGER NOT NULL, passed BIGINT NOT NULL
         );
         CREATE TABLE vehicles (
-            mode VARCHAR NOT NULL, vehicle_id BIGINT NOT NULL, direction VARCHAR NOT NULL,
-            approach VARCHAR NOT NULL, lane INTEGER NOT NULL, turn VARCHAR NOT NULL, kind VARCHAR NOT NULL,
-            arrival_s INTEGER NOT NULL, departure_s INTEGER, wait_s INTEGER
+            mode VARCHAR NOT NULL, vehicle_id BIGINT NOT NULL, route_class VARCHAR NOT NULL,
+            kind VARCHAR NOT NULL, arrival_s INTEGER NOT NULL, departure_s INTEGER,
+            wait_w_s INTEGER, wait_e_s INTEGER, wait_s INTEGER, final_dest VARCHAR
         );",
     )
     .context("建立 DuckDB 資料表")?;
@@ -90,14 +96,21 @@ fn load(conn: &Connection, batch: &BatchResult) -> Result<()> {
                 .append_row(params![
                     mode,
                     r.t as i32,
-                    r.signal,
-                    i32::from(r.remaining),
-                    r.queue.ns as i32,
-                    r.queue.ew as i32,
-                    r.arrivals.ns as i32,
-                    r.arrivals.ew as i32,
-                    r.passed.ns as i64,
-                    r.passed.ew as i64,
+                    r.signal.w,
+                    i32::from(r.remaining.w),
+                    r.phase.w.map(i32::from),
+                    r.signal.e,
+                    i32::from(r.remaining.e),
+                    r.phase.e.map(i32::from),
+                    r.queue.w as i32,
+                    r.queue.e as i32,
+                    r.link_occupancy.eastbound as i32,
+                    r.link_occupancy.westbound as i32,
+                    r.link_full_s.eastbound as i32,
+                    r.link_full_s.westbound as i32,
+                    r.weaving_conflicts as i64,
+                    r.arrivals as i32,
+                    r.passed as i64,
                 ])
                 .context("載入 ticks")?;
         }
@@ -106,14 +119,14 @@ fn load(conn: &Connection, batch: &BatchResult) -> Result<()> {
                 .append_row(params![
                     mode,
                     v.vehicle_id as i64,
-                    direction_name(v.direction),
-                    approach_name(v.approach),
-                    i32::from(v.lane),
-                    turn_name(v.turn),
+                    v.class.key(),
                     kind_name(v.kind),
                     v.arrival_s as i32,
                     v.departure_s.map(|d| d as i32),
+                    v.wait_w_s.map(|w| w as i32),
+                    v.wait_e_s.map(|w| w as i32),
                     v.wait_s().map(|w| w as i32),
+                    v.final_dest.map(dest_name),
                 ])
                 .context("載入 vehicles")?;
         }
@@ -129,7 +142,7 @@ fn metrics(conn: &Connection, mode: Mode) -> Result<ModeMetrics> {
     let car = kind_name(VehicleKind::Car);
     let amb = kind_name(VehicleKind::Ambulance);
 
-    // 一般車輛的等待：avg、quantile_cont、max 都忽略 NULL（沒駛離的車）
+    // 一般車輛的等待（各停止線排隊秒數的總和）：avg、quantile_cont、max 都忽略 NULL（沒離開系統的車）
     let sql = format!(
         "SELECT
             count(*) FILTER (WHERE kind = '{car}'),
@@ -143,10 +156,7 @@ fn metrics(conn: &Connection, mode: Mode) -> Result<ModeMetrics> {
             count(*) FILTER (WHERE kind = '{amb}'),
             count(*) FILTER (WHERE kind = '{amb}' AND departure_s IS NOT NULL),
             avg(wait_s) FILTER (WHERE kind = '{amb}'),
-            max(wait_s) FILTER (WHERE kind = '{amb}'),
-            avg(wait_s) FILTER (WHERE kind = '{car}' AND turn = 'left'),
-            avg(wait_s) FILTER (WHERE kind = '{car}' AND turn = 'straight'),
-            avg(wait_s) FILTER (WHERE kind = '{car}' AND turn = 'right')
+            max(wait_s) FILTER (WHERE kind = '{amb}')
          FROM vehicles WHERE mode = ?"
     );
     let (
@@ -162,9 +172,6 @@ fn metrics(conn: &Connection, mode: Mode) -> Result<ModeMetrics> {
         ambulances_passed,
         ambulance_avg_s,
         ambulance_max_s,
-        wait_left,
-        wait_straight,
-        wait_right,
     ) = conn
         .query_row(&sql, [name], |r| {
             Ok((
@@ -180,9 +187,6 @@ fn metrics(conn: &Connection, mode: Mode) -> Result<ModeMetrics> {
                 r.get::<_, i64>(9)?,
                 r.get::<_, Option<f64>>(10)?,
                 r.get::<_, Option<i32>>(11)?,
-                r.get::<_, Option<f64>>(12)?,
-                r.get::<_, Option<f64>>(13)?,
-                r.get::<_, Option<f64>>(14)?,
             ))
         })
         .with_context(|| format!("計算 {name} 的等待指標"))?;
@@ -213,13 +217,47 @@ fn metrics(conn: &Connection, mode: Mode) -> Result<ModeMetrics> {
         .collect::<std::result::Result<Vec<_>, _>>()
         .context("讀取等待分布")?;
 
-    let (q_ns, q_ew) = conn
+    // 依路線類別的平均等待（只算已離開系統的一般車輛）；12 類都列，沒有車的 n = 0、平均 None
+    let mut stmt = conn
+        .prepare(&format!(
+            "SELECT route_class, count(wait_s), avg(wait_s) FROM vehicles
+             WHERE mode = ? AND kind = '{car}' GROUP BY route_class"
+        ))
+        .context("準備路線類別查詢")?;
+    let by_class: Vec<(String, i64, Option<f64>)> = stmt
+        .query_map([name], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .with_context(|| format!("計算 {name} 的各路線平均等待"))?
+        .collect::<std::result::Result<_, _>>()
+        .context("讀取各路線平均等待")?;
+    let avg_wait_by_route = RouteClass::ALL
+        .iter()
+        .map(|&class| {
+            let found = by_class.iter().find(|(key, _, _)| key == class.key());
+            RouteWait::new(
+                class,
+                found.map_or(0, |(_, n, _)| *n as u64),
+                found.and_then(|(_, _, avg)| *avg),
+            )
+        })
+        .collect();
+
+    // 最大排隊、連接段累計滿載秒數、交織衝突（累計值取最大＝最後一秒）
+    let (q_w, q_e, full_eb, full_wb, weaving) = conn
         .query_row(
-            "SELECT max(queue_ns), max(queue_ew) FROM ticks WHERE mode = ?",
+            "SELECT max(queue_w), max(queue_e), max(link_eb_full_s), max(link_wb_full_s), max(weaving_conflicts)
+             FROM ticks WHERE mode = ?",
             [name],
-            |r| Ok((r.get::<_, Option<i32>>(0)?, r.get::<_, Option<i32>>(1)?)),
+            |r| {
+                Ok((
+                    r.get::<_, Option<i32>>(0)?,
+                    r.get::<_, Option<i32>>(1)?,
+                    r.get::<_, Option<i32>>(2)?,
+                    r.get::<_, Option<i32>>(3)?,
+                    r.get::<_, Option<i64>>(4)?,
+                ))
+            },
         )
-        .with_context(|| format!("計算 {name} 的最大排隊"))?;
+        .with_context(|| format!("計算 {name} 的排隊與連接段指標"))?;
 
     Ok(ModeMetrics {
         mode,
@@ -232,16 +270,22 @@ fn metrics(conn: &Connection, mode: Mode) -> Result<ModeMetrics> {
         p99_wait_s,
         max_wait_s: max_wait_s.map(|w| w as u32),
         wait_histogram,
-        max_queue: PerDir::new(q_ns.unwrap_or(0) as u32, q_ew.unwrap_or(0) as u32),
+        max_queue: Default::default(),
         ambulances: ambulances as u32,
         ambulances_passed: ambulances_passed as u32,
         ambulance_avg_s,
         ambulance_max_s: ambulance_max_s.map(|w| w as u32),
-        avg_wait_by_turn: TurnWaits {
-            left: wait_left,
-            straight: wait_straight,
-            right: wait_right,
+        avg_wait_by_turn: Default::default(),
+        max_queue_by_junction: PerJunction {
+            w: q_w.unwrap_or(0) as u32,
+            e: q_e.unwrap_or(0) as u32,
         },
+        link_full_s: PerLink {
+            eastbound: full_eb.unwrap_or(0) as u32,
+            westbound: full_wb.unwrap_or(0) as u32,
+        },
+        weaving_conflicts: weaving.unwrap_or(0) as u64,
+        avg_wait_by_route,
     })
 }
 
@@ -313,6 +357,7 @@ pub fn parquet_row_count(path: &Path) -> Result<u64> {
 mod tests {
     use signalforge_shared::Scenario;
     use signalforge_shared::api::ExperimentRequest;
+    use signalforge_shared::geo::Layout;
 
     use super::super::batch::{compute_metrics, run_batch};
     use super::super::test_support::temp_dir;
@@ -321,12 +366,17 @@ mod tests {
     use signalforge_shared::sim::SimConfig;
 
     fn batch(scenario: Scenario, seed: u64, duration_s: u32) -> BatchResult {
+        batch_with(scenario, seed, duration_s, Layout::After)
+    }
+
+    fn batch_with(scenario: Scenario, seed: u64, duration_s: u32, layout: Layout) -> BatchResult {
         run_batch(
             &ExperimentRequest {
                 scenario,
                 seed,
                 duration_s,
                 ambulance_every_s: 120,
+                layout,
             },
             &TimingConfig::default(),
             &SimConfig::default(),
@@ -353,36 +403,30 @@ mod tests {
         assert_close(sql.p99_wait_s, rust.p99_wait_s, "p99");
         assert_eq!(sql.max_wait_s, rust.max_wait_s);
         assert_eq!(sql.wait_histogram, rust.wait_histogram);
-        assert_eq!(sql.max_queue, rust.max_queue);
+        assert_eq!(sql.max_queue_by_junction, rust.max_queue_by_junction);
+        assert_eq!(sql.link_full_s, rust.link_full_s);
+        assert_eq!(sql.weaving_conflicts, rust.weaving_conflicts);
         assert_eq!(sql.ambulances, rust.ambulances);
         assert_eq!(sql.ambulances_passed, rust.ambulances_passed);
         assert_close(sql.ambulance_avg_s, rust.ambulance_avg_s, "救護車平均");
         assert_eq!(sql.ambulance_max_s, rust.ambulance_max_s);
-        assert_close(
-            sql.avg_wait_by_turn.left,
-            rust.avg_wait_by_turn.left,
-            "左轉",
-        );
-        assert_close(
-            sql.avg_wait_by_turn.straight,
-            rust.avg_wait_by_turn.straight,
-            "直行",
-        );
-        assert_close(
-            sql.avg_wait_by_turn.right,
-            rust.avg_wait_by_turn.right,
-            "右轉",
-        );
+        assert_eq!(sql.avg_wait_by_route.len(), 12);
+        assert_eq!(sql.avg_wait_by_route.len(), rust.avg_wait_by_route.len());
+        for (a, b) in sql.avg_wait_by_route.iter().zip(&rust.avg_wait_by_route) {
+            assert_eq!((a.class, a.n, &a.label), (b.class, b.n, &b.label));
+            assert_close(a.avg_wait_s, b.avg_wait_s, a.class.key());
+        }
     }
 
     #[test]
     fn duckdb_算的指標與_rust_算的一致() {
-        for (scenario, seed) in [
-            (Scenario::PeakAsymmetric, 20261222),
-            (Scenario::OffPeakBalanced, 20261222),
-            (Scenario::PeakAsymmetric, 1),
+        for (scenario, seed, layout) in [
+            (Scenario::PeakAsymmetric, 20261222, Layout::Before),
+            (Scenario::PeakAsymmetric, 20261222, Layout::After),
+            (Scenario::OffPeakBalanced, 20261222, Layout::After),
+            (Scenario::PeakAsymmetric, 1, Layout::After),
         ] {
-            let b = batch(scenario, seed, 600);
+            let b = batch_with(scenario, seed, 600, layout);
             let dir = temp_dir("analysis");
             let a = analyze(&b, &dir).unwrap();
             assert_same_metrics(&a.fixed, &compute_metrics(&b.fixed));
@@ -392,8 +436,8 @@ mod tests {
     }
 
     #[test]
-    fn 長時間的指標也一致_含未駛離的車() {
-        let b = batch(Scenario::PeakAsymmetric, 42, 3600);
+    fn 長時間的指標也一致_含沒離開系統的車() {
+        let b = batch_with(Scenario::PeakAsymmetric, 42, 3600, Layout::Before);
         let dir = temp_dir("analysis-long");
         let a = analyze(&b, &dir).unwrap();
         assert_same_metrics(&a.fixed, &compute_metrics(&b.fixed));
@@ -416,7 +460,7 @@ mod tests {
     }
 
     #[test]
-    fn 匯出的_csv_有表頭_筆數一致() {
+    fn 匯出的_csv_有表頭_欄位與筆數一致() {
         let b = batch(Scenario::OffPeakBalanced, 9, 300);
         let dir = temp_dir("export-csv");
         analyze(&b, &dir).unwrap();
@@ -425,7 +469,8 @@ mod tests {
         let mut lines = ticks.lines();
         assert_eq!(
             lines.next().unwrap(),
-            "mode,t,signal,remaining,queue_ns,queue_ew,arrivals_ns,arrivals_ew,passed_ns,passed_ew"
+            "mode,t,signal_w,remaining_w,phase_w,signal_e,remaining_e,phase_e,queue_w,queue_e,\
+             link_eb_occupancy,link_wb_occupancy,link_eb_full_s,link_wb_full_s,weaving_conflicts,arrivals,passed"
         );
         assert_eq!(lines.count() as u64, b.tick_rows());
 
@@ -433,12 +478,15 @@ mod tests {
         let mut lines = vehicles.lines();
         assert_eq!(
             lines.next().unwrap(),
-            "mode,vehicle_id,direction,approach,lane,turn,kind,arrival_s,departure_s,wait_s"
+            "mode,vehicle_id,route_class,kind,arrival_s,departure_s,wait_w_s,wait_e_s,wait_s,final_dest"
         );
         let rows: Vec<_> = lines.collect();
         assert_eq!(rows.len() as u64, b.vehicle_rows());
-        // 還沒駛離的車：departure_s 與 wait_s 是空值（CSV 的空欄位）
-        let unfinished = rows.iter().filter(|l| l.ends_with(",,")).count() as u64;
+        // 還沒離開系統的車：離開時間、總等待、去向是空值（CSV 的空欄位）；總等待與去向是最後兩欄；只數一般車輛（救護車另計）
+        let unfinished = rows
+            .iter()
+            .filter(|l| l.contains(",car,") && l.ends_with(",,"))
+            .count() as u64;
         assert_eq!(
             unfinished,
             compute_metrics(&b.fixed).unfinished + compute_metrics(&b.smart).unfinished

@@ -6,28 +6,27 @@
 //! | `SF_SIM_SERVER` | `127.0.0.1:5684` | controller 的 CoAP（UDP）位址，`ip:port` |
 //! | `SF_SIM_SEED` | `20261222` | 車流亂數種子 |
 //! | `SF_SIM_SCENARIO` | `peak_asymmetric` | 啟動時的情境（之後以 controller 下行指令為準） |
-//! | `SF_SIM_LANES` | `2` | 每個來向的車道數（1–3） |
-//! | `SF_SIM_TURN_LEFT`／`SF_SIM_TURN_RIGHT` | `0.20`／`0.15` | 左轉、右轉車占比（0–1，相加須小於 1） |
-//! | `SF_SIM_LEFT_HEADWAY_S` | `4` | 許可式左轉：對向有直行或右轉車在排隊時，左轉車的放行間隔（秒） |
+//! | `SF_SIM_LAYOUT` | `after` | 啟動時的車道配置：`before`（現況）或 `after`（改善後）；連上 controller 後以它的下行指令為準 |
+//! | `SF_SIM_LINK_TRAVEL_S` | `8` | 連接段行駛時間（秒） |
+//! | `SF_SIM_LINK_STORAGE` | `9` | 連接段每車道儲車量（台） |
 //! | `SF_DTLS_CERT_B64`／`SF_DTLS_KEY_B64`／`SF_DTLS_PEER_SHA256` | 無 | DTLS 身分與 controller 指紋（只讀 env 檔或環境變數，必填） |
 //!
-//! 其餘模擬參數（放行間隔、突發壅塞等）用 [`SimConfig::default`]。車道與轉向設定會經健康回報告訴 controller，
-//! 與 controller 自己的 `[sim]` 設定不同時它會記警告（即時模式以這裡的為準）。
+//! 其餘模擬參數（放行間隔、去向機率、突發壅塞等）用 [`SimConfig::default`]。車道配置與連接段參數會經健康回報告訴
+//! controller，與 controller 自己的 `[sim]` 設定不同時它會記警告（即時模式以這裡的為準）。
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
 
 use anyhow::{Context, Result, anyhow, bail};
-use signalforge_shared::Scenario;
 use signalforge_shared::sim::SimConfig;
+use signalforge_shared::{Layout, Scenario};
 
 pub const ENV_SERVER: &str = "SF_SIM_SERVER";
 pub const ENV_SEED: &str = "SF_SIM_SEED";
 pub const ENV_SCENARIO: &str = "SF_SIM_SCENARIO";
-pub const ENV_LANES: &str = "SF_SIM_LANES";
-pub const ENV_TURN_LEFT: &str = "SF_SIM_TURN_LEFT";
-pub const ENV_TURN_RIGHT: &str = "SF_SIM_TURN_RIGHT";
-pub const ENV_LEFT_HEADWAY: &str = "SF_SIM_LEFT_HEADWAY_S";
+pub const ENV_LAYOUT: &str = "SF_SIM_LAYOUT";
+pub const ENV_LINK_TRAVEL: &str = "SF_SIM_LINK_TRAVEL_S";
+pub const ENV_LINK_STORAGE: &str = "SF_SIM_LINK_STORAGE";
 
 const DEFAULT_SERVER: &str = "127.0.0.1:5684";
 const DEFAULT_SEED: u64 = 20_261_222;
@@ -75,32 +74,27 @@ impl SimulatorConfig {
                 )
             })?;
         }
-        if let Some(raw) = get(ENV_LANES) {
-            cfg.sim.lanes_per_approach = raw
-                .trim()
-                .parse()
-                .map_err(|_| anyhow!("{ENV_LANES} 需為 1–3 的整數，目前是 {raw:?}"))?;
+        if let Some(raw) = get(ENV_LAYOUT) {
+            cfg.sim.layout = match raw.trim() {
+                "before" => Layout::Before,
+                "after" => Layout::After,
+                _ => bail!("{ENV_LAYOUT} 需為 before 或 after，目前是 {raw:?}"),
+            };
         }
         for (name, field) in [
-            (ENV_TURN_LEFT, &mut cfg.sim.turn_left),
-            (ENV_TURN_RIGHT, &mut cfg.sim.turn_right),
+            (ENV_LINK_TRAVEL, &mut cfg.sim.link_travel_s),
+            (ENV_LINK_STORAGE, &mut cfg.sim.link_storage_per_lane),
         ] {
             if let Some(raw) = get(name) {
                 *field = raw
                     .trim()
                     .parse()
-                    .map_err(|_| anyhow!("{name} 需為 0–1 的小數，目前是 {raw:?}"))?;
+                    .map_err(|_| anyhow!("{name} 需為正整數，目前是 {raw:?}"))?;
             }
         }
-        if let Some(raw) = get(ENV_LEFT_HEADWAY) {
-            cfg.sim.left_turn_headway_s = raw
-                .trim()
-                .parse()
-                .map_err(|_| anyhow!("{ENV_LEFT_HEADWAY} 需為正整數秒，目前是 {raw:?}"))?;
-        }
-        cfg.sim
-            .validate()
-            .map_err(|e| anyhow!("車道與轉向設定不合法（{ENV_LANES}、{ENV_TURN_LEFT}、{ENV_TURN_RIGHT}、{ENV_LEFT_HEADWAY}）：{e}"))?;
+        cfg.sim.validate().map_err(|e| {
+            anyhow!("模擬設定不合法（{ENV_LAYOUT}、{ENV_LINK_TRAVEL}、{ENV_LINK_STORAGE}）：{e}")
+        })?;
         Ok(cfg)
     }
 }
@@ -174,37 +168,28 @@ mod tests {
     }
 
     #[test]
-    fn 車道與轉向可以覆寫_不合法的被拒() {
+    fn 配置與連接段參數可以覆寫_不合法的被拒() {
         let cfg = SimulatorConfig::from_lookup(lookup(&[
-            (ENV_LANES, "3"),
-            (ENV_TURN_LEFT, "0.1"),
-            (ENV_TURN_RIGHT, "0.25"),
-            (ENV_LEFT_HEADWAY, "5"),
+            (ENV_LAYOUT, "before"),
+            (ENV_LINK_TRAVEL, "12"),
+            (ENV_LINK_STORAGE, "6"),
         ]))
         .unwrap();
-        assert_eq!(cfg.sim.lanes_per_approach, 3);
-        assert_eq!((cfg.sim.turn_left, cfg.sim.turn_right), (0.1, 0.25));
-        assert_eq!(cfg.sim.left_turn_headway_s, 5);
+        assert_eq!(cfg.sim.layout, Layout::Before);
+        assert_eq!(cfg.sim.link_travel_s, 12);
+        assert_eq!(cfg.sim.link_storage_per_lane, 6);
         for (name, bad) in [
-            (ENV_LANES, "4"),
-            (ENV_LANES, "x"),
-            (ENV_TURN_LEFT, "1.2"),
-            (ENV_TURN_RIGHT, "abc"),
-            (ENV_LEFT_HEADWAY, "0"),
+            (ENV_LAYOUT, "middle"),
+            (ENV_LINK_TRAVEL, "0"),
+            (ENV_LINK_TRAVEL, "x"),
+            (ENV_LINK_STORAGE, "0"),
+            (ENV_LINK_STORAGE, "-3"),
         ] {
             let err = SimulatorConfig::from_lookup(lookup(&[(name, bad)]))
                 .unwrap_err()
                 .to_string();
             assert!(err.contains(name), "{name}={bad} → {err}");
         }
-        // 左轉＋右轉不得 ≥ 1
-        let err = SimulatorConfig::from_lookup(lookup(&[
-            (ENV_TURN_LEFT, "0.6"),
-            (ENV_TURN_RIGHT, "0.5"),
-        ]))
-        .unwrap_err()
-        .to_string();
-        assert!(err.contains("小於 1"), "{err}");
     }
 
     #[test]
