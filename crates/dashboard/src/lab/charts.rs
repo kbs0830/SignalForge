@@ -13,12 +13,18 @@ const LEFT: f64 = 8.0;
 /// 條的最長長度。
 const BAR_MAX: f64 = 190.0;
 const ROW_H: f64 = 74.0;
+/// 有機車或自行車的列多出來的高度：三條分車種延滯＋一行分車種衝突。
+const KIND_H: f64 = 58.0;
 const TOP: f64 = 6.0;
 
 const C_DELAY: &str = "#38bdf8";
 const C_CONF: &str = "#fbbf24";
 const C_RISKY: &str = "#a78bfa";
 const C_RED: &str = "#ff4d4f";
+/// 分車種延滯條的顏色：與動畫的車種色相一致（汽車藍、機車紫、自行車綠）。
+const C_CAR: &str = "#7dd3fc";
+const C_MOTO: &str = "#a78bfa";
+const C_BIKE: &str = "#34d399";
 
 pub fn esc(s: &str) -> String {
     s.replace('&', "&amp;")
@@ -31,8 +37,17 @@ fn scale(max: f64) -> f64 {
     if max > 0.0 { BAR_MAX / max } else { 0.0 }
 }
 
-pub fn figure_height(rows: usize) -> f64 {
-    TOP * 2.0 + ROW_H * rows as f64
+/// 這一列有沒有機車或自行車（有的話多畫分車種的延滯與衝突）。
+pub fn has_light(r: &ScenarioResult) -> bool {
+    r.mean.n_moto > 0.0 || r.mean.n_bike > 0.0
+}
+
+fn row_height(r: &ScenarioResult) -> f64 {
+    ROW_H + if has_light(r) { KIND_H } else { 0.0 }
+}
+
+pub fn figure_height(rows: &[&ScenarioResult]) -> f64 {
+    TOP * 2.0 + rows.iter().map(|r| row_height(r)).sum::<f64>()
 }
 
 /// 畫一張圖。`title` 給螢幕閱讀器。沒有資料回傳空字串。
@@ -56,13 +71,21 @@ pub fn figure_svg(title: &str, rows: &[&ScenarioResult]) -> String {
         scale(max_of(|r| r.mean.risky_gaps)),
         scale(max_of(|r| r.mean.red_entries)),
     );
-    let h = figure_height(rows.len());
+    let h = figure_height(&rows);
+    // 分車種延滯共用同一個比例尺（含汽車、機車、自行車的最大值）
+    let max_kind = rows
+        .iter()
+        .flat_map(|r| [r.mean.delay_car_s, r.mean.delay_moto_s, r.mean.delay_bike_s])
+        .fold(0.0, f64::max);
+    let kk = scale(max_kind);
+    let mut y_top = TOP;
     let mut s = format!(
         "<svg viewBox=\"0 0 {W} {h}\" width=\"100%\" xmlns=\"http://www.w3.org/2000/svg\" role=\"img\" aria-label=\"{}\" style=\"display:block;max-width:560px;margin:0 auto\" font-family=\"'Segoe UI','Microsoft JhengHei','PingFang TC',system-ui,sans-serif\">",
         esc(title)
     );
     for (i, r) in rows.iter().enumerate() {
-        let y0 = TOP + ROW_H * i as f64;
+        let y0 = y_top;
+        y_top += row_height(r);
         let (lo, hi) = delay_range(r);
         let m = &r.mean;
         // 底線
@@ -118,6 +141,40 @@ pub fn figure_svg(title: &str, rows: &[&ScenarioResult]) -> String {
                 "<rect x=\"{LEFT}\" y=\"{y:.1}\" width=\"{w:.1}\" height=\"7\" rx=\"1.5\" fill=\"{color}\"/><text x=\"{:.1}\" y=\"{:.1}\" font-size=\"10\" fill=\"#cbd5e1\">{name} {val:.dec$}</text>",
                 LEFT + w + 6.0,
                 y + 6.5
+            ));
+        }
+        if has_light(r) {
+            // 分車種：延滯（三條）與衝突（一行）
+            let base = y0 + ROW_H - 2.0;
+            for (k, (n, delay, color, name)) in [
+                (m.n_car, m.delay_car_s, C_CAR, "汽車"),
+                (m.n_moto, m.delay_moto_s, C_MOTO, "機車"),
+                (m.n_bike, m.delay_bike_s, C_BIKE, "自行車"),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let y = base + 12.0 * k as f64;
+                if n > 0.0 {
+                    let w = (delay * kk).max(0.0);
+                    s.push_str(&format!(
+                        "<rect x=\"{LEFT}\" y=\"{y:.1}\" width=\"{w:.1}\" height=\"7\" rx=\"1.5\" fill=\"{color}\"/><text x=\"{:.1}\" y=\"{:.1}\" font-size=\"10\" fill=\"#cbd5e1\">{name}延滯 {delay:.1} 秒（{n:.0} 輛）</text>",
+                        LEFT + w + 6.0,
+                        y + 6.5
+                    ));
+                } else {
+                    s.push_str(&format!(
+                        "<text x=\"{LEFT}\" y=\"{:.1}\" font-size=\"10\" fill=\"#64748b\">{name}：這個情境沒有</text>",
+                        y + 6.5
+                    ));
+                }
+            }
+            s.push_str(&format!(
+                "<text x=\"{LEFT}\" y=\"{:.1}\" font-size=\"10\" fill=\"#cbd5e1\">衝突分車種：汽車間 {:.1}／涉機車 {:.1}／涉自行車 {:.1}</text>",
+                base + 46.0,
+                m.conflicts_car,
+                m.conflicts_moto,
+                m.conflicts_bike
             ));
         }
     }
@@ -177,5 +234,31 @@ mod tests {
     fn 比例尺不被零除() {
         assert_eq!(scale(0.0), 0.0);
         assert!((scale(10.0) * 10.0 - BAR_MAX).abs() < 1e-9);
+    }
+
+    #[test]
+    fn 有機車自行車的列多畫分車種() {
+        use signalforge_shared::lab::compare::preset_group_a;
+        let sc: Vec<_> = preset_group_a()
+            .into_iter()
+            .filter(|s| {
+                s.name == "a_moto_none" || s.name == "a_bike_protected" || s.name == "a_shared"
+            })
+            .collect();
+        let mut job = Job::new(sc, &[1], 60.0);
+        let mut rs = Vec::new();
+        while !job.is_done() {
+            rs.extend(job.advance(5000));
+        }
+        let refs: Vec<&ScenarioResult> = rs.iter().collect();
+        let svg = figure_svg("測試", &refs);
+        assert!(
+            svg.contains("機車延滯") && svg.contains("自行車延滯") && svg.contains("衝突分車種")
+        );
+        assert!(svg.contains("機車：這個情境沒有") || svg.contains("自行車：這個情境沒有"));
+        // 兩列有輕型車（各多 KIND_H），一列沒有
+        let want = TOP * 2.0 + 3.0 * ROW_H + 2.0 * KIND_H;
+        assert!((figure_height(&refs) - want).abs() < 1e-9);
+        assert!(!svg.contains("NaN"));
     }
 }

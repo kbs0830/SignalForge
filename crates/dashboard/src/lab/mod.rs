@@ -8,6 +8,7 @@
 mod charts;
 mod compare_ui;
 mod conclusion;
+mod facility;
 mod fields;
 mod form;
 mod job;

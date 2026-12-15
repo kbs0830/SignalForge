@@ -7,7 +7,7 @@ use leptos::prelude::*;
 use signalforge_shared::lab::ScenarioResult;
 use signalforge_shared::lab::compare::{preset_group_a, preset_group_b, preset_group_c};
 
-use super::charts::figure_svg;
+use super::charts::{figure_svg, has_light};
 use super::conclusion;
 use super::job::{DURATION_S, Job, SEEDS};
 use super::raf;
@@ -89,7 +89,7 @@ fn group_title(g: &str) -> (&'static str, &'static str) {
     match g {
         "A" => (
             "A　標誌標線",
-            "號誌控制不變（或同一車流），只改路口的設計：車道怎麼畫、立什麼標誌。",
+            "號誌控制不變（或同一車流），只改路口的設計：車道怎麼畫、立什麼標誌、有沒有機車待轉區、停等區與自行車護島。",
         ),
         "B" => (
             "B　燈號控制",
@@ -97,7 +97,7 @@ fn group_title(g: &str) -> (&'static str, &'static str) {
         ),
         _ => (
             "C　各國設計並列",
-            "直接取各模板與它的預設車流，車流不完全相同，所以只能看大概，不要逐項硬比。",
+            "直接取各模板與它的預設車流，車流與車種組成不完全相同，所以只能看大概，不要逐項硬比，更不是排名。",
         ),
     }
 }
@@ -133,6 +133,18 @@ fn subgroup_info(sub: &str) -> (&'static str, &'static str) {
             "單車道無號誌（較低流量）",
             "全向停車與圓環每進口 250–300 veh/h，兩向停車總流量 1200，流量不同不能直接比。",
         ),
+        "moto_facility" => (
+            "機車設施：待轉區與停等區（台灣）",
+            "同一組號誌、每進口 500 veh/h、機車占 40%；只改設施：沒有（對照）、機車停等區 3 m、機車兩段式左轉待轉區。機車在次車道並行、不被汽車擋住（模型簡化）。",
+        ),
+        "bike_facility" => (
+            "自行車設施：一般路口與保護型路口（荷蘭）",
+            "同樣單車道加左轉專用道、每進口 400 veh/h、自行車占 30%、有自行車專用道；只改護島與汽車停止線後退 5 m。自行車衝突的差距來自右轉死角機率的假設。",
+        ),
+        "light_vehicle" => (
+            "含機車或自行車的路口並列（車流各不相同）",
+            "台灣兩段式左轉、日本原付（有無二段階右折）、荷蘭保護型路口：車流、車道與車種比例不同，只是並列，不是排名。",
+        ),
         _ => ("其他", ""),
     }
 }
@@ -158,7 +170,7 @@ pub fn ComparePanel(results: RwSignal<Vec<ScenarioResult>>) -> impl IntoView {
         }
     };
     view! {
-        <Panel title="比較：標誌標線與燈號控制" hint="同車流・種子 1–5・各 600 秒" class="min-w-0">
+        <Panel title="比較：標誌標線、燈號控制與機車、自行車設施" hint="同車流・種子 1–5・各 600 秒" class="min-w-0">
             <p class="mb-3 text-sm leading-relaxed text-slate-300">
                 "按下去之後在這個瀏覽器分頁內把情境各跑 5 個種子（1、2、3、4、5），每個 600 秒；"
                 "同種子同結果，所以重跑會得到一樣的數字。"
@@ -228,11 +240,14 @@ fn Legend() -> impl IntoView {
             {chip("#fbbf24", "衝突（次）")}
             {chip("#a78bfa", "危險空檔（次）")}
             {chip("#ff4d4f", "闖紅燈（次）")}
+            {chip("#7dd3fc", "汽車延滯")}
+            {chip("#a78bfa", "機車延滯")}
+            {chip("#34d399", "自行車延滯")}
         </div>
     }
 }
 
-const CAPTION: &str = "量法：每個情境用種子 1–5 各跑 600 秒，取 5 次的平均；延滯＝實際行駛時間減自由流時間，白色誤差線是各個種子的平均延滯的最小到最大；衝突＝兩台車的中心同時進到同一個交會點 3.25 公尺內的事件，危險空檔＝讓行時接受的空檔不到 3 秒，闖紅燈＝紅燈時越過停止線（黃燈不算），三項都是每 600 秒的次數、是替代指標不是事故數；四種指標各用各的比例尺，只能在同一種指標內比長短。模型結果，非實地量測。";
+const CAPTION: &str = "量法：每個情境用種子 1–5 各跑 600 秒，取 5 次的平均；延滯＝實際行駛時間減自由流時間，白色誤差線是各個種子的平均延滯的最小到最大；衝突＝兩台車的中心同時進到同一個交會點 3.25 公尺內的事件，危險空檔＝讓行時接受的空檔不到 3 秒，闖紅燈＝紅燈時越過停止線（黃燈不算），三項都是每 600 秒的次數、是替代指標不是事故數；四種指標各用各的比例尺，只能在同一種指標內比長短。含機車或自行車的情境另外畫分車種的延滯（三種車共用一個比例尺）與分車種的衝突（一對衝突只算一類：涉自行車優先，其次涉機車，其餘是汽車之間）。模型結果，非實地量測。";
 
 #[component]
 fn GroupView(results: RwSignal<Vec<ScenarioResult>>, group: &'static str) -> impl IntoView {
@@ -275,6 +290,7 @@ fn Figure(sub: String, rows: Vec<ScenarioResult>) -> impl IntoView {
     let (title, note) = subgroup_info(&sub);
     let refs: Vec<&ScenarioResult> = rows.iter().collect();
     let svg = figure_svg(title, &refs);
+    let light = rows.iter().any(has_light);
     let trs = rows
         .iter()
         .map(|r| {
@@ -292,6 +308,19 @@ fn Figure(sub: String, rows: Vec<ScenarioResult>) -> impl IntoView {
                     <td>{format!("{:.1}", m.red_entries)}</td>
                     <td>{format!("{:.1}", m.risky_gaps)}</td>
                     <td>{format!("{:.0}", m.avg_cycle_s)}</td>
+                    {light
+                        .then(|| {
+                            let d = |n: f64, v: f64| if n > 0.0 { format!("{v:.1}") } else { "–".to_string() };
+                            view! {
+                                <td>{format!("{:.0}／{:.0}／{:.0}", m.n_car, m.n_moto, m.n_bike)}</td>
+                                <td>{d(m.n_car, m.delay_car_s)}</td>
+                                <td>{d(m.n_moto, m.delay_moto_s)}</td>
+                                <td>{d(m.n_bike, m.delay_bike_s)}</td>
+                                <td>{format!("{:.1}", m.conflicts_car)}</td>
+                                <td>{format!("{:.1}", m.conflicts_moto)}</td>
+                                <td>{format!("{:.1}", m.conflicts_bike)}</td>
+                            }
+                        })}
                 </tr>
             }
         })
@@ -319,6 +348,18 @@ fn Figure(sub: String, rows: Vec<ScenarioResult>) -> impl IntoView {
                                 <th scope="col">"闖紅燈"</th>
                                 <th scope="col">"危險空檔"</th>
                                 <th scope="col">"週期 s"</th>
+                                {light
+                                    .then(|| {
+                                        view! {
+                                            <th scope="col">"汽車／機車／自行車（輛）"</th>
+                                            <th scope="col">"汽車延滯 s"</th>
+                                            <th scope="col">"機車延滯 s"</th>
+                                            <th scope="col">"自行車延滯 s"</th>
+                                            <th scope="col">"汽車間衝突"</th>
+                                            <th scope="col">"涉機車衝突"</th>
+                                            <th scope="col">"涉自行車衝突"</th>
+                                        }
+                                    })}
                             </tr>
                         </thead>
                         <tbody>{trs}</tbody>
@@ -351,7 +392,8 @@ pub fn ConclusionPanel(results: RwSignal<Vec<ScenarioResult>>) -> impl IntoView 
                 let c = results.with(|r| conclusion::build(r));
                 let empty_a = c.marking.is_empty() && c.marking_lead.is_none();
                 let empty_b = c.signal.is_empty() && c.signal_lead.is_none();
-                if empty_a && empty_b {
+                let empty_c = c.light.is_empty() && c.light_lead.is_none();
+                if empty_a && empty_b && empty_c {
                     return view! {
                         <p class="text-sm text-slate-400">
                             "還沒有數字。先在上面按「全部跑」，這裡的句子會用跑出來的數字寫成；數字不照預期，句子就照實說沒有優勢。"
@@ -372,6 +414,14 @@ pub fn ConclusionPanel(results: RwSignal<Vec<ScenarioResult>>) -> impl IntoView 
                             block("燈號控制的影響", c.signal_lead.clone(), c.signal.clone()).into_any()
                         }}
                     </div>
+                    {(!empty_c)
+                        .then(|| {
+                            view! {
+                                <div class="mt-6">
+                                    {block("機車與自行車設施", c.light_lead.clone(), c.light.clone())}
+                                </div>
+                            }
+                        })}
                 }
                     .into_any()
             }}

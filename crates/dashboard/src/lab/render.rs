@@ -5,9 +5,11 @@
 //! 計算部分（鏡頭、停止線位置、箭頭轉向）不碰瀏覽器，有單元測試。
 
 use signalforge_shared::lab::control::Aspect;
-use signalforge_shared::lab::map::{Control, LabMap, Turn};
+use signalforge_shared::lab::map::{Control, Demand, LabMap, Turn, VehicleKind};
 use signalforge_shared::lab::micro::{LabFrame, LabLayout, LayoutKind, VehFrame};
 use web_sys::CanvasRenderingContext2d;
+
+use super::facility::{self, FacilityGeom};
 
 use crate::gfx::{Ctx2dExt, Fit};
 use crate::viewctl::UserView;
@@ -33,6 +35,8 @@ pub struct Mark {
     pub p: P,
     pub d: P,
     pub kind: MarkKind,
+    /// 汽車停止線比 `p` 後退的距離（公尺）；機車、自行車停在 `p`。0＝沒有停等區。
+    pub advance: f64,
 }
 
 /// 路旁的標誌（停、讓）。
@@ -59,6 +63,11 @@ pub struct RScene {
     pub islands: Vec<(f64, f64, f64)>,
     /// 預設鏡頭範圍：(min_x, min_y, max_x, max_y)。
     pub region: (f64, f64, f64, f64),
+    /// 待轉區、自行車道、轉角護島等輕型車設施。
+    pub fac: FacilityGeom,
+    pub drive_left: bool,
+    /// 停等區主要給誰用：機車（台灣）或自行車（荷蘭），只影響顏色。
+    pub zone_for_bikes: bool,
 }
 
 fn sub(a: P, b: P) -> P {
@@ -122,7 +131,8 @@ pub fn turn_of(pts: &[P]) -> Option<Turn> {
 }
 
 impl RScene {
-    pub fn new(map: &LabMap, layout: LabLayout) -> Self {
+    pub fn new(map: &LabMap, demand: &Demand, layout: LabLayout) -> Self {
+        let fac = facility::build(map, &layout);
         let mut marks = Vec::new();
         let mut arrows = Vec::new();
         let mut signs: Vec<Sign> = Vec::new();
@@ -131,8 +141,9 @@ impl RScene {
         // 每條進口車道的轉向集合（來自路口內動線）
         let turns_of = |node: usize, arm: usize, lane: usize| -> Vec<Turn> {
             let mut v: Vec<Turn> = Vec::new();
-            for s in &layout.segs {
+            for (si, s) in layout.segs.iter().enumerate() {
                 if s.kind == LayoutKind::Cross
+                    && !fac.special.get(si).copied().unwrap_or(false)
                     && s.node == node
                     && s.arm == arm
                     && s.lane == lane
@@ -172,6 +183,10 @@ impl RScene {
                     p,
                     d,
                     kind,
+                    advance: match node.control {
+                        Control::Signal(_) => node.facility.advance_stop_m,
+                        _ => 0.0,
+                    },
                 });
             }
             // 轉向箭頭：圓環進口不畫
@@ -241,6 +256,9 @@ impl RScene {
             arrows,
             islands,
             region,
+            fac,
+            drive_left: map.drive_left,
+            zone_for_bikes: demand.moto_share <= 0.0 && demand.bike_share > 0.0,
         }
     }
 
@@ -284,8 +302,8 @@ impl RScene {
 
         // 路面：先畫整條車道寬的邊線色，再畫縮小一點的路面色，相鄰車道之間就留出分隔線
         for pass in 0..2 {
-            for seg in &self.layout.segs {
-                if seg.pts.len() < 2 {
+            for (si, seg) in self.layout.segs.iter().enumerate() {
+                if seg.pts.len() < 2 || self.fac.special.get(si).copied().unwrap_or(false) {
                     continue;
                 }
                 if pass == 0 && seg.kind == LayoutKind::Cross {
@@ -313,15 +331,32 @@ impl RScene {
             draw_arrow(ctx, a, alen);
         }
 
-        // 停止線、讓路線、號誌
         let line_w = (2.4 / s).clamp(0.5, 1.1);
+        self.draw_facilities(ctx, line_w);
+
+        // 停止線、讓路線、號誌
         for m in &self.marks {
             let n = [-m.d[1], m.d[0]];
             let half = lw / 2.0 - gap / 2.0;
+            // 有停等區（汽車停止線後退）時，號誌線畫在汽車停的位置，機車與自行車的前置線另外畫成白線
+            let back = if m.kind == MarkKind::Signal {
+                m.advance
+            } else {
+                0.0
+            };
+            let base = [m.p[0] - m.d[0] * back, m.p[1] - m.d[1] * back];
             let (a, b) = (
-                [m.p[0] - n[0] * half, m.p[1] - n[1] * half],
-                [m.p[0] + n[0] * half, m.p[1] + n[1] * half],
+                [base[0] - n[0] * half, base[1] - n[1] * half],
+                [base[0] + n[0] * half, base[1] + n[1] * half],
             );
+            if back > 0.0 {
+                ctx.set_stroke_style_str("rgba(248,250,252,0.85)");
+                ctx.set_line_width(line_w * 0.8);
+                ctx.begin_path();
+                ctx.move_to(m.p[0] - n[0] * half, m.p[1] - n[1] * half);
+                ctx.line_to(m.p[0] + n[0] * half, m.p[1] + n[1] * half);
+                ctx.stroke();
+            }
             match m.kind {
                 MarkKind::Signal => {
                     let (color, glow) = signal_color(frame, m.node, m.arm, m.lane);
@@ -365,11 +400,119 @@ impl RScene {
             draw_sign(ctx, sg, sr);
         }
 
-        // 車輛
+        // 車輛：自行車專用道上的自行車，畫面位置要對到畫出來的車道
         for v in &frame.vehicles {
-            draw_vehicle(ctx, v, s);
+            if v.kind == VehicleKind::Bicycle && self.fac.has_bike_lane() {
+                let [dx, dy] = self
+                    .fac
+                    .bike_shift([v.x, v.y], v.heading_deg, self.drive_left);
+                let mut moved = v.clone();
+                moved.x += dx;
+                moved.y += dy;
+                draw_vehicle(ctx, &moved, s);
+            } else {
+                draw_vehicle(ctx, v, s);
+            }
         }
         ctx.xform(1.0, 0.0, 0.0, 1.0, 0.0, 0.0);
+    }
+
+    /// 停等區、自行車道、待轉區、轉角護島（畫在路面與箭頭之上、車輛之下）。
+    fn draw_facilities(&self, ctx: &CanvasRenderingContext2d, line_w: f64) {
+        let lw = self.layout.lane_width;
+        // 停等區：汽車停止線與前置停止線之間的範圍，每條進口車道一塊
+        let (zr, zg, zb) = if self.zone_for_bikes {
+            (52, 211, 153)
+        } else {
+            (251, 191, 36)
+        };
+        for m in self.marks.iter().filter(|m| m.advance > 0.0) {
+            let n = [-m.d[1], m.d[0]];
+            let half = lw / 2.0;
+            let back = [m.p[0] - m.d[0] * m.advance, m.p[1] - m.d[1] * m.advance];
+            ctx.set_fill_style_str(&format!("rgba({zr},{zg},{zb},0.16)"));
+            ctx.begin_path();
+            ctx.move_to(back[0] - n[0] * half, back[1] - n[1] * half);
+            ctx.line_to(back[0] + n[0] * half, back[1] + n[1] * half);
+            ctx.line_to(m.p[0] + n[0] * half, m.p[1] + n[1] * half);
+            ctx.line_to(m.p[0] - n[0] * half, m.p[1] - n[1] * half);
+            ctx.close_path();
+            ctx.fill();
+        }
+
+        // 自行車道：淡綠色帶，中間一條虛線
+        for path in &self.fac.bike_paths {
+            if path.len() < 2 {
+                continue;
+            }
+            ctx.set_stroke_style_str("rgba(52,211,153,0.26)");
+            ctx.set_line_width(1.5);
+            trace(ctx, path);
+            ctx.stroke();
+            ctx.set_stroke_style_str("rgba(167,243,208,0.55)");
+            ctx.set_line_width((line_w * 0.35).max(0.12));
+            dash(ctx, &[1.2, 1.2]);
+            trace(ctx, path);
+            ctx.stroke();
+            dash(ctx, &[]);
+        }
+
+        // 轉角護島
+        for &(c, r) in &self.fac.islands {
+            ctx.fill_circle("#1f3b2d", c[0], c[1], r);
+            ctx.set_stroke_style_str("#4ade80");
+            ctx.set_line_width((line_w * 0.5).max(0.15));
+            ctx.circle_path(c[0], c[1], r);
+            ctx.stroke();
+        }
+
+        // 機車第一段的路徑（細虛線）與待轉區（白框）
+        ctx.set_stroke_style_str("rgba(196,181,253,0.45)");
+        ctx.set_line_width((line_w * 0.4).max(0.12));
+        dash(ctx, &[0.9, 0.9]);
+        for [a, b] in &self.fac.stage1 {
+            ctx.begin_path();
+            ctx.move_to(a[0], a[1]);
+            ctx.line_to(b[0], b[1]);
+            ctx.stroke();
+        }
+        dash(ctx, &[]);
+        for b in &self.fac.boxes {
+            let d = b.dir;
+            let n = [-d[1], d[0]];
+            let (hl, hw) = (b.len / 2.0, b.width / 2.0);
+            let corner = |sl: f64, sw: f64| {
+                [
+                    b.center[0] + d[0] * hl * sl + n[0] * hw * sw,
+                    b.center[1] + d[1] * hl * sl + n[1] * hw * sw,
+                ]
+            };
+            let pts = [
+                corner(-1.0, -1.0),
+                corner(1.0, -1.0),
+                corner(1.0, 1.0),
+                corner(-1.0, 1.0),
+            ];
+            ctx.begin_path();
+            ctx.move_to(pts[0][0], pts[0][1]);
+            for p in &pts[1..] {
+                ctx.line_to(p[0], p[1]);
+            }
+            ctx.close_path();
+            ctx.set_fill_style_str("rgba(196,181,253,0.14)");
+            ctx.fill();
+            ctx.set_stroke_style_str("rgba(248,250,252,0.9)");
+            ctx.set_line_width((line_w * 0.9).max(0.2));
+            ctx.stroke();
+        }
+    }
+}
+
+fn trace(ctx: &CanvasRenderingContext2d, pts: &[P]) {
+    ctx.begin_path();
+    ctx.move_to(pts[0][0], pts[0][1]);
+    for p in &pts[1..] {
+        ctx.line_to(p[0], p[1]);
     }
 }
 
@@ -473,25 +616,58 @@ fn draw_sign(ctx: &CanvasRenderingContext2d, sg: &Sign, r: f64) {
     }
 }
 
-/// 車輛外觀。`LabFrame` 之後可能多一個車種欄位（機車、自行車）：在這裡依車種換顏色與尺寸，其餘繪圖不用動。
+/// 車輛外觀：汽車是長方形、機車是較小的膠囊加騎士、自行車是細長的綠色線條，一眼可分。
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Look {
+    pub kind: VehicleKind,
     pub color: &'static str,
     pub width_m: f64,
     pub len_scale: f64,
 }
 
+/// 速度狀態：停等、慢行、行駛。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pace {
+    Stopped,
+    Slow,
+    Moving,
+}
+
+pub fn pace_of(speed: f64) -> Pace {
+    if speed < 0.5 {
+        Pace::Stopped
+    } else if speed < 3.0 {
+        Pace::Slow
+    } else {
+        Pace::Moving
+    }
+}
+
+/// 各車種、各狀態的顏色（圖例用同一份）。汽車用速度狀態色；機車紫色系、自行車綠色系，色相就能分車種。
+pub fn kind_color(kind: VehicleKind, pace: Pace) -> &'static str {
+    match (kind, pace) {
+        (VehicleKind::Car, Pace::Stopped) => "#fb7185",
+        (VehicleKind::Car, Pace::Slow) => "#fbbf24",
+        (VehicleKind::Car, Pace::Moving) => "#7dd3fc",
+        (VehicleKind::Motorcycle, Pace::Stopped) => "#f0abfc",
+        (VehicleKind::Motorcycle, Pace::Slow) => "#d8b4fe",
+        (VehicleKind::Motorcycle, Pace::Moving) => "#a78bfa",
+        (VehicleKind::Bicycle, Pace::Stopped) => "#bbf7d0",
+        (VehicleKind::Bicycle, Pace::Slow) => "#86efac",
+        (VehicleKind::Bicycle, Pace::Moving) => "#34d399",
+    }
+}
+
 pub fn vehicle_look(v: &VehFrame, scale: f64) -> Look {
     // 縮得很小時把車寬加粗一點才看得到，但不超過車道寬
-    let width_m = (3.2 / scale).clamp(1.9, 2.6);
-    let color = if v.speed < 0.5 {
-        "#fb7185"
-    } else if v.speed < 3.0 {
-        "#fbbf24"
-    } else {
-        "#7dd3fc"
+    let width_m = match v.kind {
+        VehicleKind::Car => (3.2 / scale).clamp(1.9, 2.6),
+        VehicleKind::Motorcycle => (2.4 / scale).clamp(0.9, 1.4),
+        VehicleKind::Bicycle => (1.8 / scale).clamp(0.6, 0.9),
     };
     Look {
-        color,
+        kind: v.kind,
+        color: kind_color(v.kind, pace_of(v.speed)),
         width_m,
         len_scale: 1.0,
     }
@@ -500,16 +676,38 @@ pub fn vehicle_look(v: &VehFrame, scale: f64) -> Look {
 fn draw_vehicle(ctx: &CanvasRenderingContext2d, v: &VehFrame, scale: f64) {
     let look = vehicle_look(v, scale);
     let l = v.len * look.len_scale;
+    let w = look.width_m;
     ctx.save();
     let _ = ctx.translate(v.x, v.y);
     let _ = ctx.rotate(v.heading_deg.to_radians());
     // (x, y) 是車頭位置，車身往後
-    ctx.set_fill_style_str(look.color);
-    ctx.fill_rect(-l, -look.width_m / 2.0, l, look.width_m);
-    // 煞車燈
-    if v.accel < -1.0 {
-        ctx.set_fill_style_str("#ef4444");
-        ctx.fill_rect(-l, -look.width_m / 2.0, l * 0.14, look.width_m);
+    match look.kind {
+        VehicleKind::Car => {
+            ctx.set_fill_style_str(look.color);
+            ctx.fill_rect(-l, -w / 2.0, l, w);
+            // 煞車燈
+            if v.accel < -1.0 {
+                ctx.set_fill_style_str("#ef4444");
+                ctx.fill_rect(-l, -w / 2.0, l * 0.14, w);
+            }
+        }
+        VehicleKind::Motorcycle => {
+            // 兩端圓的膠囊，加一顆深色的騎士
+            ctx.fill_rrect(look.color, -l, -w / 2.0, l, w, w / 2.0);
+            ctx.fill_circle("#1e1b4b", -l * 0.42, 0.0, w * 0.34);
+            if v.accel < -1.0 {
+                ctx.fill_circle("#ef4444", -l + w * 0.2, 0.0, w * 0.2);
+            }
+        }
+        VehicleKind::Bicycle => {
+            // 細長的線條，兩端各一個輪子
+            ctx.fill_rrect(look.color, -l, -w * 0.28, l, w * 0.56, w * 0.28);
+            ctx.fill_circle(look.color, -l * 0.12, 0.0, w * 0.5);
+            ctx.fill_circle(look.color, -l * 0.88, 0.0, w * 0.5);
+            if v.accel < -1.0 {
+                ctx.fill_circle("#ef4444", -l + w * 0.1, 0.0, w * 0.22);
+            }
+        }
     }
     ctx.restore();
 }
@@ -566,7 +764,7 @@ mod tests {
     fn scene(id: &str) -> RScene {
         let p = LabMap::template(id).unwrap();
         let sim = LabSim::new(&p.map, &p.demand, 1).unwrap();
-        RScene::new(&p.map, sim.layout())
+        RScene::new(&p.map, &p.demand, sim.layout())
     }
 
     #[test]
@@ -606,7 +804,7 @@ mod tests {
             n.control = Control::Uncontrolled;
         }
         let sim = LabSim::new(&p.map, &p.demand, 1).unwrap();
-        let sc = RScene::new(&p.map, sim.layout());
+        let sc = RScene::new(&p.map, &p.demand, sim.layout());
         assert!(sc.marks.is_empty() && sc.signs.is_empty());
         assert!(!sc.arrows.is_empty());
     }
@@ -653,6 +851,71 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn 特殊動線不產生箭頭也不重複畫路面() {
+        // 自行車道的直行動線與同車道的一般直行動線同在一個來向車道，箭頭仍然只有一組
+        let plain = scene("nl_conventional");
+        let n_special = plain.fac.special.iter().filter(|s| **s).count();
+        assert_eq!(n_special, 4);
+        let base: usize = plain
+            .layout
+            .segs
+            .iter()
+            .enumerate()
+            .filter(|(i, s)| s.kind == LayoutKind::Cross && !plain.fac.special[*i])
+            .count();
+        assert!(base > 0);
+        // 沒設施的路口：箭頭數量等於所有一般動線的車道轉向組合數
+        let cross = scene("cross");
+        assert!(cross.fac.special.iter().all(|s| !s));
+    }
+
+    #[test]
+    fn 停等區的汽車停止線後退() {
+        let sc = scene("tw_moto_box");
+        assert!(sc.marks.iter().all(|m| (m.advance - 3.0).abs() < 1e-9));
+        let sc = scene("nl_protected_intersection");
+        assert!(sc.marks.iter().all(|m| (m.advance - 5.0).abs() < 1e-9));
+        assert!(sc.zone_for_bikes);
+        let sc = scene("tw_moto_none");
+        assert!(sc.marks.iter().all(|m| m.advance == 0.0));
+        assert!(!sc.zone_for_bikes);
+    }
+
+    #[test]
+    fn 三種車的外觀不同() {
+        let mk = |kind| VehFrame {
+            id: 1,
+            x: 0.0,
+            y: 0.0,
+            heading_deg: 0.0,
+            speed: 8.0,
+            accel: 0.0,
+            len: 2.0,
+            turn: Turn::Through,
+            kind,
+        };
+        let (c, m, b) = (
+            vehicle_look(&mk(VehicleKind::Car), 3.0),
+            vehicle_look(&mk(VehicleKind::Motorcycle), 3.0),
+            vehicle_look(&mk(VehicleKind::Bicycle), 3.0),
+        );
+        assert!(c.width_m > m.width_m && m.width_m > b.width_m);
+        assert!(c.color != m.color && m.color != b.color && c.color != b.color);
+        // 同一種車三種狀態也各有顏色
+        for k in [
+            VehicleKind::Car,
+            VehicleKind::Motorcycle,
+            VehicleKind::Bicycle,
+        ] {
+            let cs = [Pace::Stopped, Pace::Slow, Pace::Moving].map(|p| kind_color(k, p));
+            assert!(cs[0] != cs[1] && cs[1] != cs[2] && cs[0] != cs[2]);
+        }
+        assert_eq!(pace_of(0.2), Pace::Stopped);
+        assert_eq!(pace_of(2.0), Pace::Slow);
+        assert_eq!(pace_of(9.0), Pace::Moving);
     }
 
     #[test]

@@ -8,6 +8,7 @@ use std::sync::atomic::AtomicBool;
 use leptos::html;
 use leptos::prelude::*;
 use signalforge_shared::lab::control::Stage;
+use signalforge_shared::lab::map::VehicleKind;
 use signalforge_shared::lab::micro::LabFrame;
 use signalforge_shared::lab::{Demand, LabMap, LabSim};
 
@@ -89,6 +90,46 @@ pub struct SigLine {
     pub t_in: f64,
 }
 
+/// 單一車種的即時數據。
+#[derive(Debug, Clone, PartialEq)]
+pub struct KindLive {
+    pub kind: VehicleKind,
+    /// 場內車輛數與其中停等的。
+    pub on_field: usize,
+    pub stopped: usize,
+    /// 到目前為止進入系統的輛數與平均延滯（秒）。
+    pub entered: f64,
+    pub delay: f64,
+    /// 涉及這個車種的衝突次數（汽車＝汽車之間；機車＝涉及機車不含自行車；自行車＝涉及自行車）。
+    pub conflicts: u32,
+}
+
+/// 依快照與指標算出三個車種的即時數據。
+pub fn kind_lines(fr: &LabFrame, m: &signalforge_shared::lab::RunMetrics) -> Vec<KindLive> {
+    let on = |k: VehicleKind| fr.vehicles.iter().filter(|v| v.kind == k).count();
+    let st = |k: VehicleKind| {
+        fr.vehicles
+            .iter()
+            .filter(|v| v.kind == k && v.speed < 0.5)
+            .count()
+    };
+    [
+        (VehicleKind::Car, m.n_car, m.delay_car_s, 0),
+        (VehicleKind::Motorcycle, m.n_moto, m.delay_moto_s, 1),
+        (VehicleKind::Bicycle, m.n_bike, m.delay_bike_s, 2),
+    ]
+    .into_iter()
+    .map(|(kind, entered, delay, i)| KindLive {
+        kind,
+        on_field: on(kind),
+        stopped: st(kind),
+        entered,
+        delay,
+        conflicts: fr.conflicts_by_kind[i],
+    })
+    .collect()
+}
+
 /// 每 0.4 秒結算一次的數據。
 #[derive(Debug, Clone, PartialEq)]
 pub struct Live {
@@ -103,6 +144,8 @@ pub struct Live {
     pub red: u32,
     pub risky: u32,
     pub sigs: Vec<SigLine>,
+    /// 分車種的數據；這個路口沒有機車也沒有自行車時是空的（不顯示）。
+    pub kinds: Vec<KindLive>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -177,7 +220,7 @@ impl SimCtl {
 
     fn load(self, map: LabMap, demand: Demand, seed: u64) -> Result<(), String> {
         let sim = LabSim::new(&map, &demand, seed).map_err(|e| e.0)?;
-        let scene = RScene::new(&map, sim.layout());
+        let scene = RScene::new(&map, &demand, sim.layout());
         self.title.set(map.name.clone());
         self.rt.update_value(|r| {
             r.sim = Some(sim);
@@ -273,6 +316,10 @@ impl SimCtl {
             {
                 r.last_live = ts;
                 let m = sim.metrics();
+                let has_light = r
+                    .demand
+                    .as_ref()
+                    .is_some_and(|d| d.moto_share > 0.0 || d.bike_share > 0.0);
                 let layout_phases = r.scene.as_ref().map(|s| &s.layout.phases);
                 let node_labels: Vec<String> = r
                     .map
@@ -309,6 +356,11 @@ impl SimCtl {
                     red: fr.red_entries,
                     risky: fr.risky_gaps,
                     sigs,
+                    kinds: if has_light {
+                        kind_lines(fr, &m)
+                    } else {
+                        Vec::new()
+                    },
                 };
                 let perf = r.frames.summary().map(|frame| PerfLine {
                     fps: fps.map(|f| f.median_fps),
@@ -342,4 +394,27 @@ pub fn drop_sim(ctl: SimCtl) {
         r.scene = None;
         r.frame = None;
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use signalforge_shared::lab::{LabMap, LabSim};
+
+    #[test]
+    fn 分車種數據加總等於總數() {
+        let p = LabMap::template("tw_moto_two_stage").unwrap();
+        let mut sim = LabSim::new(&p.map, &p.demand, 3).unwrap();
+        sim.run(120.0);
+        let (fr, m) = (sim.snapshot(), sim.metrics());
+        let ks = kind_lines(&fr, &m);
+        assert_eq!(ks.len(), 3);
+        assert_eq!(
+            ks.iter().map(|k| k.on_field).sum::<usize>(),
+            fr.vehicles.len()
+        );
+        assert_eq!(ks.iter().map(|k| k.conflicts).sum::<u32>(), fr.conflicts);
+        assert!(ks[1].on_field > 0 && ks[1].entered > 0.0, "有機車");
+        assert_eq!(ks[2].entered, 0.0, "沒有自行車");
+    }
 }

@@ -4,7 +4,7 @@
 //! 解析失敗與規格不合法都回中文訊息：後者直接用 `MapSpec::build` 回的 `LabError`。
 
 use signalforge_shared::lab::map::{
-    ControlKind, JunctionKind, LeftPhasing, MapSpec, SignalCfg, Timing,
+    ControlKind, Facility, JunctionKind, LeftPhasing, MapSpec, SignalCfg, Timing,
 };
 use signalforge_shared::lab::{Demand, LabMap};
 
@@ -38,6 +38,15 @@ pub struct SpecForm {
     pub approach_len: String,
     pub speed_kmh: String,
     pub drive_left: bool,
+    /// 設施：機車兩段式左轉待轉區、汽車停止線後退（公尺）、自行車專用道、轉角護島。
+    pub two_stage: bool,
+    pub advance_stop: String,
+    pub bike_lane: bool,
+    pub protected_corner: bool,
+    /// 機車、自行車占車流的百分比（0–100）；機車速度上限空字串＝不限。
+    pub moto_pct: String,
+    pub bike_pct: String,
+    pub moto_vmax: String,
 }
 
 impl Default for SpecForm {
@@ -71,6 +80,13 @@ impl Default for SpecForm {
             approach_len: num(d.approach_len_m),
             speed_kmh: num(d.speed_kmh),
             drive_left: d.drive_left,
+            two_stage: d.facility.two_stage_left,
+            advance_stop: num(d.facility.advance_stop_m),
+            bike_lane: d.facility.bike_lane,
+            protected_corner: d.facility.protected_corner,
+            moto_pct: num(d.moto_share * 100.0),
+            bike_pct: num(d.bike_share * 100.0),
+            moto_vmax: d.moto_vmax_kmh.map(num).unwrap_or_default(),
         }
     }
 }
@@ -131,6 +147,15 @@ impl SpecForm {
             speed_kmh: parse("速限", &self.speed_kmh)?,
             drive_left: self.drive_left,
             turbo: self.turbo,
+            facility: Facility {
+                two_stage_left: self.two_stage,
+                advance_stop_m: parse("汽車停止線後退", &self.advance_stop)?,
+                bike_lane: self.bike_lane,
+                protected_corner: self.protected_corner,
+            },
+            moto_share: parse("機車比例", &self.moto_pct)? / 100.0,
+            bike_share: parse("自行車比例", &self.bike_pct)? / 100.0,
+            moto_vmax_kmh: parse_opt("機車速度上限", &self.moto_vmax)?,
         })
     }
 
@@ -205,6 +230,50 @@ mod tests {
     }
 
     #[test]
+    fn 設施與車種欄位進到規格() {
+        let f = SpecForm {
+            two_stage: true,
+            advance_stop: "3".into(),
+            bike_lane: true,
+            protected_corner: true,
+            moto_pct: "40".into(),
+            bike_pct: "30".into(),
+            moto_vmax: "30".into(),
+            ..SpecForm::default()
+        };
+        let s = f.to_spec().unwrap();
+        assert!(s.facility.two_stage_left && s.facility.bike_lane && s.facility.protected_corner);
+        assert_eq!(s.facility.advance_stop_m, 3.0);
+        assert!((s.moto_share - 0.4).abs() < 1e-12 && (s.bike_share - 0.3).abs() < 1e-12);
+        assert_eq!(s.moto_vmax_kmh, Some(30.0));
+        assert!(f.build().is_ok());
+        // 預設是沒有機車、沒有速度上限
+        let d = SpecForm::default().to_spec().unwrap();
+        assert_eq!(d.moto_vmax_kmh, None);
+        assert_eq!(d.facility, Facility::default());
+    }
+
+    #[test]
+    fn 車種比例與設施範圍不合法給中文訊息() {
+        let f = SpecForm {
+            moto_pct: "70".into(),
+            bike_pct: "50".into(),
+            ..SpecForm::default()
+        };
+        assert!(f.build().unwrap_err().contains("合計不可超過"), "比例合計");
+        let f = SpecForm {
+            advance_stop: "9".into(),
+            ..SpecForm::default()
+        };
+        assert!(f.build().unwrap_err().contains("0–6"));
+        let f = SpecForm {
+            moto_vmax: "abc".into(),
+            ..SpecForm::default()
+        };
+        assert!(f.build().unwrap_err().contains("機車速度上限"));
+    }
+
+    #[test]
     fn 圓環與丁字都能生成() {
         let f = SpecForm {
             kind: JunctionKind::Roundabout,
@@ -216,5 +285,36 @@ mod tests {
             ..SpecForm::default()
         };
         assert!(f.build().is_ok());
+    }
+
+    #[test]
+    fn 各種路口加上機車自行車與設施都能跑() {
+        use signalforge_shared::lab::LabSim;
+        for kind in [
+            JunctionKind::Cross,
+            JunctionKind::Tee,
+            JunctionKind::Roundabout,
+        ] {
+            for control in [ControlKind::Signal, ControlKind::AllWayStop] {
+                let f = SpecForm {
+                    kind,
+                    control,
+                    two_stage: true,
+                    advance_stop: "3".into(),
+                    bike_lane: true,
+                    protected_corner: true,
+                    moto_pct: "30".into(),
+                    bike_pct: "20".into(),
+                    moto_vmax: "30".into(),
+                    drive_left: kind == JunctionKind::Tee,
+                    ..SpecForm::default()
+                };
+                let (map, demand) = f.build().unwrap_or_else(|e| panic!("{kind:?}: {e}"));
+                let mut sim = LabSim::new(&map, &demand, 1).unwrap();
+                sim.run(60.0);
+                let fr = sim.snapshot();
+                assert!(!fr.vehicles.is_empty(), "{kind:?}/{control:?}");
+            }
+        }
     }
 }
