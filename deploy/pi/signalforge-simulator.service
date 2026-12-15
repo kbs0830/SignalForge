@@ -20,7 +20,11 @@ RestartSec=5
 # 規格要求的資源上限
 Nice=10
 CPUQuota=30%
+# Raspberry Pi 的核心預設沒有啟用 memory cgroup（/sys/fs/cgroup/cgroup.controllers 裡沒有 memory），
+# 這時 MemoryMax 寫了也不會生效，而啟用它要改開機參數並重開機，會動到雷達，所以不做。
+# LimitAS 不靠 cgroup：位址空間硬上限 128 MB（比實體記憶體用量更嚴）。實測這支程式的位址空間約 5 MB。
 MemoryMax=128M
+LimitAS=128M
 
 # 不需要任何權限：用臨時的系統帳號跑，檔案系統唯讀
 DynamicUser=yes
