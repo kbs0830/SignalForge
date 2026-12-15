@@ -155,6 +155,44 @@ impl Default for SignalCfg {
     }
 }
 
+/// 車種。汽車之外的兩種「輕型車」在車道旁的次車道並行，不被汽車車隊擋住（見 LAB-MODEL.md §9）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VehicleKind {
+    #[default]
+    Car,
+    Motorcycle,
+    Bicycle,
+}
+
+impl VehicleKind {
+    pub const fn label(self) -> &'static str {
+        match self {
+            VehicleKind::Car => "汽車",
+            VehicleKind::Motorcycle => "機車",
+            VehicleKind::Bicycle => "自行車",
+        }
+    }
+}
+
+/// 路口的標誌標線與設施（只對號誌路口有效）。
+///
+/// 靠左行駛（`LabMap::drive_left`）時，模型內的「左轉」就是日本的右轉：
+/// `two_stage_left` 在日本對應原付的二段階右折，結果與台灣鏡像相同。
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Facility {
+    /// 機車二段式左轉：機車先直行到前方的待轉區，等橫向綠燈再直行。
+    pub two_stage_left: bool,
+    /// 汽車停止線後退的距離（公尺）。機車停等區（台灣）或自行車前置停止線（荷蘭）：
+    /// 機車與自行車停在原本的停止線位置，汽車停在其後方這麼遠。0＝沒有。
+    pub advance_stop_m: f64,
+    /// 自行車專用道：自行車走獨立的直行動線，與右轉車、對向左轉車有明確的衝突點。
+    pub bike_lane: bool,
+    /// 轉角護島：右轉車看得到直行自行車（沒有右轉死角）。
+    pub protected_corner: bool,
+}
+
 /// 路口管制方式。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -209,6 +247,9 @@ pub struct Node {
     pub y: f64,
     pub control: Control,
     pub arms: Vec<Arm>,
+    /// 標誌標線與設施。
+    #[serde(default)]
+    pub facility: Facility,
 }
 
 /// 兩個路口之間的連接段：A 的出口接 B 的進口，B 的出口接 A 的進口。
@@ -302,6 +343,12 @@ impl LabMap {
                     }
                 }
             }
+            if !(0.0..=6.0).contains(&n.facility.advance_stop_m) {
+                return err(format!(
+                    "路口「{}」汽車停止線後退距離必須在 0–6 公尺",
+                    n.label
+                ));
+            }
             match &n.control {
                 Control::Roundabout {
                     radius_m,
@@ -392,6 +439,15 @@ pub struct EntryFlow {
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct Demand {
     pub flows: Vec<EntryFlow>,
+    /// 各進入點的車輛中，機車所占比例（0–1）。預設 0＝全是汽車（結果與加入車種之前逐位相同）。
+    #[serde(default)]
+    pub moto_share: f64,
+    /// 自行車所占比例（0–1）。機車與自行車比例合計不可超過 1；總流量不變，只是把一部分汽車換成輕型車。
+    #[serde(default)]
+    pub bike_share: f64,
+    /// 機車速度上限（km/h）。日本原付法定 30 km/h；`None`＝不限（跟汽車一樣）。
+    #[serde(default)]
+    pub moto_vmax_kmh: Option<f64>,
 }
 
 impl Demand {
@@ -421,7 +477,10 @@ impl Demand {
                 });
             }
         }
-        Self { flows }
+        Self {
+            flows,
+            ..Self::default()
+        }
     }
 
     /// 全部流量乘上倍率（保留轉向比例）。
@@ -443,6 +502,17 @@ impl Demand {
     }
 
     pub fn validate(&self, map: &LabMap) -> Result<(), LabError> {
+        if !(0.0..=1.0).contains(&self.moto_share) || !(0.0..=1.0).contains(&self.bike_share) {
+            return err("機車與自行車比例必須在 0–1");
+        }
+        if self.moto_share + self.bike_share > 1.0 + 1e-9 {
+            return err("機車與自行車比例合計不可超過 1");
+        }
+        if let Some(v) = self.moto_vmax_kmh
+            && !(10.0..=100.0).contains(&v)
+        {
+            return err("機車速度上限必須在 10–100 km/h");
+        }
         for f in &self.flows {
             let Some(a) = map.nodes.get(f.node).and_then(|n| n.arms.get(f.arm)) else {
                 return err("車流指向不存在的來向");
@@ -517,6 +587,12 @@ pub struct MapSpec {
     pub drive_left: bool,
     /// 圓環：渦輪式。
     pub turbo: bool,
+    /// 號誌路口的標誌標線設施。
+    pub facility: Facility,
+    /// 機車、自行車占各進入點車流的比例；機車速度上限。
+    pub moto_share: f64,
+    pub bike_share: f64,
+    pub moto_vmax_kmh: Option<f64>,
 }
 
 impl Default for MapSpec {
@@ -540,6 +616,10 @@ impl Default for MapSpec {
             speed_kmh: 50.0,
             drive_left: false,
             turbo: false,
+            facility: Facility::default(),
+            moto_share: 0.0,
+            bike_share: 0.0,
+            moto_vmax_kmh: None,
         }
     }
 }
@@ -611,13 +691,16 @@ impl MapSpec {
         self.validate()?;
         let map = self.build_map();
         map.validate()?;
-        let demand = Demand::uniform(
+        let mut demand = Demand::uniform(
             &map,
             self.major_vph,
             self.minor_vph,
             self.left_share,
             self.right_share,
         );
+        demand.moto_share = self.moto_share;
+        demand.bike_share = self.bike_share;
+        demand.moto_vmax_kmh = self.moto_vmax_kmh;
         demand.validate(&map)?;
         Ok((map, demand))
     }
@@ -742,6 +825,7 @@ impl MapSpec {
                 y: 0.0,
                 control: ctl,
                 arms,
+                facility: self.facility.clone(),
             }],
             links: vec![],
         }
@@ -868,6 +952,41 @@ pub fn templates() -> Vec<TemplateInfo> {
             id: "nl_turbo_roundabout",
             label: "荷蘭：渦輪式圓環（簡化）",
             description: "雙車道環道，進口車道決定環道車道、環道內不換道（簡化版；容量與安全參數未依 Fortuijn 校正）",
+        },
+        TemplateInfo {
+            id: "tw_moto_two_stage",
+            label: "台灣：機車兩段式左轉待轉區",
+            description: "一般十字路口，機車占 40%；左轉機車先直行到待轉區，等橫向綠燈再直行（設置規則第 191 條）",
+        },
+        TemplateInfo {
+            id: "tw_moto_box",
+            label: "台灣：機車停等區",
+            description: "同車流；機車停在停止線前方 3 公尺的停等區，汽車停在其後（設置規則第 174-2 條，縱深 2.5–6 公尺）；機車左轉仍與汽車同道",
+        },
+        TemplateInfo {
+            id: "tw_moto_none",
+            label: "台灣：機車（無待轉區、無停等區，對照）",
+            description: "同車流；機車與汽車同一條停止線，左轉機車直接左轉",
+        },
+        TemplateInfo {
+            id: "nl_protected_intersection",
+            label: "荷蘭：保護型路口",
+            description: "自行車專用道＋轉角護島＋汽車停止線後退 5 公尺；右轉車與對向左轉車讓直行自行車，且看得到自行車（模型假設）",
+        },
+        TemplateInfo {
+            id: "nl_conventional",
+            label: "荷蘭：一般路口（對照）",
+            description: "同車流、同自行車專用道，但沒有護島與退縮；右轉車有 20% 機率沒看到直行自行車（模型假設）",
+        },
+        TemplateInfo {
+            id: "jp_genpatsu_two_stage",
+            label: "日本：原付二段階右折",
+            description: "靠左行駛；原付（法定時速 30 公里）先直行到待轉位置，等橫向綠燈再直行；模型內是左右鏡像的二段式左轉",
+        },
+        TemplateInfo {
+            id: "jp_genpatsu_none",
+            label: "日本：原付（無二段階右折，對照）",
+            description: "同車流、同 30 公里速限的原付，但直接右轉",
         },
         TemplateInfo {
             id: "chongzheng",
@@ -1002,6 +1121,92 @@ fn spec_template(id: &str) -> Option<(MapSpec, f64)> {
             },
             500.0,
         ),
+        "tw_moto_two_stage" => (
+            MapSpec {
+                moto_share: 0.4,
+                facility: Facility {
+                    two_stage_left: true,
+                    ..Facility::default()
+                },
+                signal: sig(LeftPhasing::Permissive),
+                ..base
+            },
+            500.0,
+        ),
+        "tw_moto_box" => (
+            MapSpec {
+                moto_share: 0.4,
+                facility: Facility {
+                    advance_stop_m: 3.0,
+                    ..Facility::default()
+                },
+                signal: sig(LeftPhasing::Permissive),
+                ..base
+            },
+            500.0,
+        ),
+        "tw_moto_none" => (
+            MapSpec {
+                moto_share: 0.4,
+                signal: sig(LeftPhasing::Permissive),
+                ..base
+            },
+            500.0,
+        ),
+        "nl_protected_intersection" => (
+            MapSpec {
+                major_through_lanes: 1,
+                minor_through_lanes: 1,
+                bike_share: 0.3,
+                facility: Facility {
+                    advance_stop_m: 5.0,
+                    bike_lane: true,
+                    protected_corner: true,
+                    ..Facility::default()
+                },
+                signal: sig(LeftPhasing::Permissive),
+                ..base
+            },
+            400.0,
+        ),
+        "nl_conventional" => (
+            MapSpec {
+                major_through_lanes: 1,
+                minor_through_lanes: 1,
+                bike_share: 0.3,
+                facility: Facility {
+                    bike_lane: true,
+                    ..Facility::default()
+                },
+                signal: sig(LeftPhasing::Permissive),
+                ..base
+            },
+            400.0,
+        ),
+        "jp_genpatsu_two_stage" => (
+            MapSpec {
+                drive_left: true,
+                moto_share: 0.3,
+                moto_vmax_kmh: Some(30.0),
+                facility: Facility {
+                    two_stage_left: true,
+                    ..Facility::default()
+                },
+                signal: sig(LeftPhasing::Permissive),
+                ..base
+            },
+            500.0,
+        ),
+        "jp_genpatsu_none" => (
+            MapSpec {
+                drive_left: true,
+                moto_share: 0.3,
+                moto_vmax_kmh: Some(30.0),
+                signal: sig(LeftPhasing::Permissive),
+                ..base
+            },
+            500.0,
+        ),
         "nl_turbo_roundabout" => (
             MapSpec {
                 kind: JunctionKind::Roundabout,
@@ -1085,6 +1290,7 @@ fn chongzheng(split: bool) -> Preset {
             label: label.into(),
             x,
             y,
+            facility: Facility::default(),
             control: Control::Signal(sig),
             arms: vec![
                 // 0 外部端：W 的 Eb 進口 4 車道（直行×3＋直行右轉），出口往西 3 車道
@@ -1190,7 +1396,10 @@ fn chongzheng(split: bool) -> Preset {
     }
     Preset {
         map,
-        demand: Demand { flows },
+        demand: Demand {
+            flows,
+            ..Demand::default()
+        },
     }
 }
 

@@ -11,7 +11,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::map::Turn;
+use super::map::{Turn, VehicleKind};
 
 /// 一次模擬的結果。
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -40,6 +40,27 @@ pub struct RunMetrics {
     pub safety_events: f64,
     /// 號誌路口實際平均週期（秒，沒有號誌或不足兩個週期為 0）。
     pub avg_cycle_s: f64,
+    /// 各車種的車輛數（到目前為止產生並進入系統的）。
+    #[serde(default)]
+    pub n_car: f64,
+    #[serde(default)]
+    pub n_moto: f64,
+    #[serde(default)]
+    pub n_bike: f64,
+    /// 各車種的平均延滯（秒）。
+    #[serde(default)]
+    pub delay_car_s: f64,
+    #[serde(default)]
+    pub delay_moto_s: f64,
+    #[serde(default)]
+    pub delay_bike_s: f64,
+    /// 衝突依車種拆開（總和等於 `conflicts`）：汽車之間、涉及機車（不含自行車）、涉及自行車。
+    #[serde(default)]
+    pub conflicts_car: f64,
+    #[serde(default)]
+    pub conflicts_moto: f64,
+    #[serde(default)]
+    pub conflicts_bike: f64,
 }
 
 pub(crate) fn percentile(sorted: &[f64], p: f64) -> f64 {
@@ -57,6 +78,7 @@ pub(crate) struct VehRecord {
     pub stops: u32,
     pub turn: Turn,
     pub finished: bool,
+    pub kind: VehicleKind,
 }
 
 impl RunMetrics {
@@ -69,6 +91,7 @@ impl RunMetrics {
         red_entries: u32,
         risky_gaps: u32,
         avg_cycle_s: f64,
+        conflicts_by: [u32; 3],
     ) -> Self {
         let mut delays: Vec<f64> = recs.iter().map(|r| r.delay).collect();
         delays.extend_from_slice(pending_delays);
@@ -93,6 +116,22 @@ impl RunMetrics {
             }
         };
         let stops: u32 = recs.iter().map(|r| r.stops).sum();
+        let by_kind = |k: VehicleKind| {
+            let v: Vec<f64> = recs
+                .iter()
+                .filter(|r| r.kind == k)
+                .map(|r| r.delay)
+                .collect();
+            let mean = if v.is_empty() {
+                0.0
+            } else {
+                v.iter().sum::<f64>() / v.len() as f64
+            };
+            (v.len() as f64, mean)
+        };
+        let (n_car, delay_car_s) = by_kind(VehicleKind::Car);
+        let (n_moto, delay_moto_s) = by_kind(VehicleKind::Motorcycle);
+        let (n_bike, delay_bike_s) = by_kind(VehicleKind::Bicycle);
         Self {
             duration_s,
             spawned: n as f64,
@@ -117,6 +156,15 @@ impl RunMetrics {
             risky_gaps: f64::from(risky_gaps),
             safety_events: f64::from(conflicts + red_entries + risky_gaps),
             avg_cycle_s,
+            n_car,
+            n_moto,
+            n_bike,
+            delay_car_s,
+            delay_moto_s,
+            delay_bike_s,
+            conflicts_car: f64::from(conflicts_by[0]),
+            conflicts_moto: f64::from(conflicts_by[1]),
+            conflicts_bike: f64::from(conflicts_by[2]),
         }
     }
 
@@ -144,6 +192,15 @@ impl RunMetrics {
             risky_gaps: avg(|r| r.risky_gaps),
             safety_events: avg(|r| r.safety_events),
             avg_cycle_s: avg(|r| r.avg_cycle_s),
+            n_car: avg(|r| r.n_car),
+            n_moto: avg(|r| r.n_moto),
+            n_bike: avg(|r| r.n_bike),
+            delay_car_s: avg(|r| r.delay_car_s),
+            delay_moto_s: avg(|r| r.delay_moto_s),
+            delay_bike_s: avg(|r| r.delay_bike_s),
+            conflicts_car: avg(|r| r.conflicts_car),
+            conflicts_moto: avg(|r| r.conflicts_moto),
+            conflicts_bike: avg(|r| r.conflicts_bike),
         }
     }
 }

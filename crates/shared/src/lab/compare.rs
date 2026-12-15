@@ -209,7 +209,36 @@ pub fn preset_group_a() -> Vec<Scenario> {
             v.push(s);
         }
     }
+    // 輕型車設施：同車流（每進口 500／400 veh/h，機車占 40%、自行車占 30%），只改有無待轉區、停等區、護島。
+    for (name, tpl, sub) in [
+        ("a_moto_none", "tw_moto_none", "moto_facility"),
+        ("a_moto_box", "tw_moto_box", "moto_facility"),
+        ("a_moto_two_stage", "tw_moto_two_stage", "moto_facility"),
+        ("a_bike_conventional", "nl_conventional", "bike_facility"),
+        (
+            "a_bike_protected",
+            "nl_protected_intersection",
+            "bike_facility",
+        ),
+    ] {
+        if let Some(s) = from_template(name, "A", sub, tpl) {
+            v.push(s);
+        }
+    }
     v
+}
+
+fn from_template(name: &str, group: &str, sub: &str, tpl: &str) -> Option<Scenario> {
+    let p = LabMap::template(tpl).ok()?;
+    let label = p.map.name.clone();
+    Some(Scenario {
+        name: name.into(),
+        group: group.into(),
+        subgroup: sub.into(),
+        label,
+        map: p.map,
+        demand: p.demand,
+    })
 }
 
 /// B 組：燈號控制（路口設計固定：各進口 2 車道＋左轉專用道、每進口 500 veh/h）。
@@ -299,10 +328,12 @@ pub fn preset_group_b() -> Vec<Scenario> {
 /// - `signal_500`：每進口 500 veh/h、2 車道＋左（右）轉專用道的號誌路口與雙車道圓環。
 /// - `unsignalized_low`：單車道、較低車流（250–300 veh/h/進口）的停車再開與圓環。
 ///
-/// 日本模板靠左行駛（鏡像）；荷蘭只有渦輪式圓環（簡化版）；台灣二段式左轉待轉區與荷蘭保護型路口
-/// 尚未實作（見 docs/LAB-MODEL.md）。
+/// - `light_vehicle`：含機車或自行車的路口（台灣機車兩段式左轉、日本原付二段階右折、荷蘭保護型路口），
+///   車流與車種比例各模板不同，不完全可比。
+///
+/// 日本模板靠左行駛（鏡像）；荷蘭渦輪式圓環是簡化版（見 docs/LAB-MODEL.md）。
 pub fn preset_group_c() -> Vec<Scenario> {
-    let items: [(&str, &str, &str); 11] = [
+    let items: [(&str, &str, &str); 15] = [
         ("c_tw_offset", "offset_left_cross", "signal_500"),
         ("c_tw_pp", "cross", "signal_500"),
         ("c_jp_right_lane", "jp_right_turn_lane", "signal_500"),
@@ -314,6 +345,18 @@ pub fn preset_group_c() -> Vec<Scenario> {
         ("c_jp_all_way_stop", "jp_all_way_stop", "unsignalized_low"),
         ("c_jp_two_way_stop", "jp_two_way_stop", "unsignalized_low"),
         ("c_roundabout_1", "roundabout_1", "unsignalized_low"),
+        ("c_tw_moto_two_stage", "tw_moto_two_stage", "light_vehicle"),
+        ("c_jp_genpatsu_none", "jp_genpatsu_none", "light_vehicle"),
+        (
+            "c_jp_genpatsu_two_stage",
+            "jp_genpatsu_two_stage",
+            "light_vehicle",
+        ),
+        (
+            "c_nl_protected",
+            "nl_protected_intersection",
+            "light_vehicle",
+        ),
     ];
     items
         .iter()

@@ -88,6 +88,22 @@ pub(crate) struct Conf {
     pub rel: Rel,
 }
 
+/// 特殊動線：只有輕型車（機車、自行車）會走。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Special {
+    None,
+    /// 機車二段式左轉的第一段：直行到待轉區並停等。
+    /// `b_move` 是第二段借用的橫向直行動線，機車從它的 `box_s` 公尺處接續；
+    /// `skip_arm` 是待轉區所在的橫向來向。
+    TwoStage {
+        b_move: usize,
+        box_s: f64,
+        skip_arm: usize,
+    },
+    /// 自行車專用道的直行動線。
+    Bike,
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct Move {
     pub node: usize,
@@ -101,6 +117,7 @@ pub(crate) struct Move {
     pub seg_out: usize,
     pub len: f64,
     pub confs: Vec<Conf>,
+    pub special: Special,
 }
 
 #[derive(Debug, Clone)]
@@ -126,6 +143,12 @@ pub(crate) struct NodeNet {
     pub moves: Vec<usize>,
     pub opposite: Vec<Option<usize>>,
     pub ring: Option<Ring>,
+    /// 各來向的機車二段式左轉第一段動線。
+    pub two_stage: Vec<Option<usize>>,
+    /// 各來向的自行車專用道動線。
+    pub bike_mv: Vec<Option<usize>>,
+    /// 汽車停止線後退距離（機車停等區／自行車前置停止線）。
+    pub advance: f64,
 }
 
 #[derive(Debug, Clone)]
@@ -137,6 +160,8 @@ pub(crate) struct Net {
     pub lane_crosses: Vec<Vec<usize>>,
     /// Cross 路段 → 動線；其他為 NONE。
     pub seg_move: Vec<usize>,
+    /// 各路段上汽車停止線在路段終點之前多遠（輕型車停在終點）。
+    pub stop_off: Vec<f64>,
 }
 
 fn rad(d: f64) -> f64 {
@@ -223,6 +248,7 @@ impl Net {
             moves: vec![],
             lane_crosses: vec![],
             seg_move: vec![],
+            stop_off: vec![],
         };
         for (ni, n) in map.nodes.iter().enumerate() {
             net.nodes.push(NodeNet {
@@ -243,6 +269,13 @@ impl Net {
                 moves: vec![],
                 opposite: vec![None; n.arms.len()],
                 ring: None,
+                two_stage: vec![None; n.arms.len()],
+                bike_mv: vec![None; n.arms.len()],
+                advance: if matches!(n.control, Control::Signal(_)) {
+                    n.facility.advance_stop_m
+                } else {
+                    0.0
+                },
             });
             let _ = ni;
         }
@@ -263,8 +296,17 @@ impl Net {
                 net.build_ring(map, ni);
             } else {
                 net.build_moves(map, ni);
+                net.build_special(map, ni);
             }
         }
+        net.stop_off = net
+            .segs
+            .iter()
+            .map(|sg| match sg.kind {
+                SegKind::Approach { node, .. } => net.nodes[node].advance,
+                _ => 0.0,
+            })
+            .collect();
         net.lane_crosses = vec![vec![]; net.segs.len()];
         net.seg_move = vec![NONE; net.segs.len()];
         for (mi, m) in net.moves.iter().enumerate() {
@@ -274,6 +316,7 @@ impl Net {
         for ni in 0..map.nodes.len() {
             if net.nodes[ni].ring.is_none() {
                 net.build_conflicts(map, ni);
+                net.build_bike_conflicts(ni);
             }
         }
         net.fix_two_way();
@@ -417,6 +460,7 @@ impl Net {
                         seg_out: self.nodes[ni].out_seg[o][out_lane],
                         len,
                         confs: vec![],
+                        special: Special::None,
                     });
                     self.nodes[ni].moves.push(mi);
                 }
@@ -434,6 +478,25 @@ impl Net {
                 }
                 let (ma, mb) = (&self.moves[a], &self.moves[b]);
                 if ma.in_arm == mb.in_arm {
+                    continue;
+                }
+                // 自行車動線的衝突點另外明確指定（build_bike_conflicts）
+                if ma.special == Special::Bike || mb.special == Special::Bike {
+                    continue;
+                }
+                // 二段式左轉：兩條第一段互不相干；待轉區旁就是橫向來向，不算衝突
+                let two = |m: &Move| matches!(m.special, Special::TwoStage { .. });
+                if two(ma) && two(mb) {
+                    continue;
+                }
+                if let Special::TwoStage { skip_arm, .. } = ma.special
+                    && mb.in_arm == skip_arm
+                {
+                    continue;
+                }
+                if let Special::TwoStage { skip_arm, .. } = mb.special
+                    && ma.in_arm == skip_arm
+                {
                     continue;
                 }
                 // 對向兩個左轉：軌跡互相錯開，不算衝突
@@ -460,6 +523,176 @@ impl Net {
             }
         }
         let _ = map;
+    }
+
+    /// 號誌路口的輕型車專用動線：機車二段式左轉第一段、自行車專用道直行。
+    fn build_special(&mut self, map: &LabMap, ni: usize) {
+        let node = &map.nodes[ni];
+        let fac = &node.facility;
+        if !matches!(node.control, Control::Signal(_)) || !(fac.two_stage_left || fac.bike_lane) {
+            return;
+        }
+        let base: Vec<usize> = self.nodes[ni].moves.clone();
+        for a in 0..node.arms.len() {
+            let pick = |this: &Net, f: &dyn Fn(&Move) -> bool| -> Option<usize> {
+                base.iter()
+                    .copied()
+                    .filter(|&m| this.moves[m].in_arm == a && f(&this.moves[m]))
+                    .max_by_key(|&m| this.moves[m].in_lane)
+            };
+            let Some(thr) = pick(self, &|m| m.turn == Turn::Through) else {
+                continue;
+            };
+            let v_arm = node.arms[a].speed_kmh / 3.6;
+            if fac.two_stage_left {
+                let right = pick(self, &|m| m.turn == Turn::Right).map(|m| self.moves[m].out_arm);
+                let left = pick(self, &|m| m.turn == Turn::Left).map(|m| self.moves[m].out_arm);
+                if let (Some(c), Some(o)) = (right, left) {
+                    let b = base
+                        .iter()
+                        .copied()
+                        .filter(|&m| {
+                            self.moves[m].in_arm == c
+                                && self.moves[m].out_arm == o
+                                && self.moves[m].turn == Turn::Through
+                        })
+                        .max_by_key(|&m| self.moves[m].in_lane);
+                    if let Some(b) = b {
+                        let r = self.moves[thr].in_lane;
+                        let p0 = self.stop_point(map, ni, a, r);
+                        let (bx, by, _) = self.segs[self.moves[b].seg_cross].at(TWO_STAGE_BOX_S);
+                        let pts: Vec<P> = (0..=8)
+                            .map(|i| {
+                                let f = f64::from(i) / 8.0;
+                                [p0[0] + (bx - p0[0]) * f, p0[1] + (by - p0[1]) * f]
+                            })
+                            .collect();
+                        let mi = self.moves.len();
+                        let seg_cross = self.segs.len();
+                        self.segs.push(Seg::new(
+                            SegKind::Cross { mv: mi },
+                            pts,
+                            v_arm.min(SPEED_THROUGH_CAP),
+                            v_arm,
+                        ));
+                        let len = self.segs[seg_cross].len;
+                        self.moves.push(Move {
+                            node: ni,
+                            in_arm: a,
+                            in_lane: r,
+                            out_arm: NONE,
+                            out_lane: NONE,
+                            turn: Turn::Through,
+                            seg_in: self.nodes[ni].in_seg[a][r],
+                            seg_cross,
+                            seg_out: self.moves[b].seg_out,
+                            len,
+                            confs: vec![],
+                            special: Special::TwoStage {
+                                b_move: b,
+                                box_s: TWO_STAGE_BOX_S,
+                                skip_arm: c,
+                            },
+                        });
+                        self.nodes[ni].moves.push(mi);
+                        self.nodes[ni].two_stage[a] = Some(mi);
+                    }
+                }
+            }
+            if fac.bike_lane
+                && let Some(t) = self.nodes[ni].opposite[a]
+                && node.arms[t].out_lanes > 0
+            {
+                let r = self.moves[thr].in_lane;
+                let n_out = usize::from(node.arms[t].out_lanes);
+                let o_in = node.arms[a].in_lanes.len() as f64 * LANE_W + BIKE_LANE_EXTRA;
+                let o_out = n_out as f64 * LANE_W + BIKE_LANE_EXTRA;
+                let nn = &self.nodes[ni];
+                let u = unit(node.arms[a].angle_deg);
+                let ut = unit(node.arms[t].angle_deg);
+                let along_in = (nn.radius * nn.radius - o_in * o_in).max(1.0).sqrt();
+                let along_out = (nn.radius * nn.radius - o_out * o_out).max(1.0).sqrt();
+                let p0 = add(add(nn.center, u, along_in), [-u[1], u[0]], o_in);
+                let p3 = add(add(nn.center, ut, along_out), [ut[1], -ut[0]], o_out);
+                let pts: Vec<P> = (0..=8)
+                    .map(|i| {
+                        let f = f64::from(i) / 8.0;
+                        [p0[0] + (p3[0] - p0[0]) * f, p0[1] + (p3[1] - p0[1]) * f]
+                    })
+                    .collect();
+                let mi = self.moves.len();
+                let seg_cross = self.segs.len();
+                self.segs.push(Seg::new(
+                    SegKind::Cross { mv: mi },
+                    pts,
+                    v_arm.min(SPEED_THROUGH_CAP),
+                    v_arm,
+                ));
+                let len = self.segs[seg_cross].len;
+                let seg_out = self.nodes[ni].out_seg[t][n_out - 1];
+                self.moves.push(Move {
+                    node: ni,
+                    in_arm: a,
+                    in_lane: r,
+                    out_arm: NONE,
+                    out_lane: n_out - 1,
+                    turn: Turn::Through,
+                    seg_in: self.nodes[ni].in_seg[a][r],
+                    seg_cross,
+                    seg_out,
+                    len,
+                    confs: vec![],
+                    special: Special::Bike,
+                });
+                self.nodes[ni].moves.push(mi);
+                self.nodes[ni].bike_mv[a] = Some(mi);
+            }
+        }
+    }
+
+    /// 自行車直行與「同來向右轉車」「對向左轉車」的衝突：汽車讓自行車。
+    /// 衝突點取汽車動線終點在自行車路徑上的投影（車在轉完彎、駛入出口車道的位置）。
+    fn build_bike_conflicts(&mut self, ni: usize) {
+        let ids = self.nodes[ni].moves.clone();
+        for &k in &ids {
+            if self.moves[k].special != Special::Bike {
+                continue;
+            }
+            let (ka, kseg) = (self.moves[k].in_arm, self.moves[k].seg_cross);
+            let opp = self.nodes[ni].opposite[ka];
+            let (p0, p1) = {
+                let sg = &self.segs[kseg];
+                (sg.pts[0], sg.pts[sg.pts.len() - 1])
+            };
+            let (dx, dy) = (p1[0] - p0[0], p1[1] - p0[1]);
+            let klen = self.segs[kseg].len.max(1e-9);
+            for &r in &ids {
+                let m = &self.moves[r];
+                if m.special != Special::None {
+                    continue;
+                }
+                let hits = (m.in_arm == ka && m.turn == Turn::Right)
+                    || (Some(m.in_arm) == opp && m.turn == Turn::Left);
+                if !hits {
+                    continue;
+                }
+                let end = self.segs[m.seg_cross].pts[self.segs[m.seg_cross].pts.len() - 1];
+                let s_k = (((end[0] - p0[0]) * dx + (end[1] - p0[1]) * dy) / klen).clamp(0.0, klen);
+                let r_len = m.len;
+                self.moves[r].confs.push(Conf {
+                    other: k,
+                    s_self: r_len,
+                    s_other: s_k,
+                    rel: Rel::Gap(TC_BIKE_YIELD),
+                });
+                self.moves[k].confs.push(Conf {
+                    other: r,
+                    s_self: s_k,
+                    s_other: r_len,
+                    rel: Rel::Free,
+                });
+            }
+        }
     }
 
     fn build_ring(&mut self, map: &LabMap, ni: usize) {
