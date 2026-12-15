@@ -4,6 +4,7 @@
 //! - [`types`]：救護車路線、號誌狀態、模式、情境
 //! - [`sim`]：交流道車流模擬核心（即時與實驗批次共用）
 //! - [`node`]：感知節點邏輯（不含網路）
+//! - [`pi`]：Pi 主機數值（只給後台，經 CBOR 帶回 controller）
 //! - [`traffic`]：即時可調的車流設定與配時設定
 //! - [`wire`]：Pi ↔ controller 的訊息
 //! - [`api`]：controller ↔ 儀表板的 HTTP／SSE 資料格式
@@ -11,6 +12,7 @@
 pub mod api;
 pub mod geo;
 pub mod node;
+pub mod pi;
 pub mod rng;
 pub mod sim;
 pub mod traffic;

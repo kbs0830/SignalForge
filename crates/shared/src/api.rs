@@ -175,6 +175,9 @@ pub struct LiveState {
     /// 模擬感知層斷線還剩幾秒；0 ＝ 沒有在斷線。
     #[serde(default)]
     pub outage_left_s: u32,
+    /// 後台鎖定了公開控制（展示中）：控制端點回 423，前台顯示「展示中，控制已鎖定」。
+    #[serde(default)]
+    pub controls_locked: bool,
 }
 
 impl LiveState {
@@ -694,6 +697,7 @@ mod tests {
             traffic_applied: Some(TrafficSettings::default()),
             timing: TimingSetting::default(),
             outage_left_s: 0,
+            controls_locked: false,
         }
     }
 

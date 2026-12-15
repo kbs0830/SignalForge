@@ -467,6 +467,72 @@ mod tests {
         assert_eq!(receiver.parent_span_id, sender.span_context.span_id());
     }
 
+    /// 真的把 traceparent 放進 `QueueReport` 的 CBOR、解碼後再接上 controller 的 span：
+    /// 兩個「裝置」之間只經過線上格式，仍是同一條 trace。
+    #[test]
+    fn traceparent_經_queue_report_的_cbor_跨裝置串成同一條_trace() {
+        use signalforge_shared::Scenario;
+        use signalforge_shared::node::SensorNode;
+        use signalforge_shared::sim::SimConfig;
+        use signalforge_shared::wire::{cbor, decode_report};
+
+        let exporter = InMemorySpanExporter::default();
+        let provider = SdkTracerProvider::builder()
+            .with_simple_exporter(exporter.clone())
+            .build();
+        let subscriber =
+            tracing_subscriber::registry().with(OpenTelemetryLayer::new(provider.tracer("test")));
+
+        tracing::subscriber::with_default(subscriber, || {
+            // Pi：在 sensor.report span 內把 traceparent 放進上報，編成 CBOR
+            let mut node = SensorNode::new(SimConfig::default(), 1, 1, Scenario::PeakAsymmetric);
+            let mut report = node.tick(1_765_000_000_000).report;
+            let sender = tracing::info_span!("sensor.report");
+            sender.in_scope(|| {
+                report.traceparent = inject_traceparent().map(|b| b.to_vec());
+            });
+            drop(sender);
+            let wire = cbor::to_vec(&report);
+            assert!(
+                report
+                    .traceparent
+                    .as_ref()
+                    .is_some_and(|t| t.len() == TRACEPARENT_LEN)
+            );
+
+            // controller：只拿到線上位元組，解碼後建 coap.on_queue span 並接上遠端父節點
+            let decoded = decode_report(&wire).unwrap();
+            let receiver = tracing::info_span!("coap.on_queue", seq = decoded.seq);
+            assert!(set_remote_parent(
+                &receiver,
+                decoded.traceparent.as_deref().unwrap()
+            ));
+            // 引擎的子 span 也在同一條 trace 裡
+            receiver.in_scope(|| {
+                let _engine = tracing::info_span!("engine.report").entered();
+            });
+            drop(receiver);
+        });
+        provider.force_flush().unwrap();
+
+        let spans = exporter.get_finished_spans().unwrap();
+        let by = |n: &str| {
+            spans
+                .iter()
+                .find(|s| s.name == n)
+                .unwrap_or_else(|| panic!("缺 span {n}"))
+        };
+        let (pi, ctrl, engine) = (
+            by("sensor.report"),
+            by("coap.on_queue"),
+            by("engine.report"),
+        );
+        assert_eq!(ctrl.span_context.trace_id(), pi.span_context.trace_id());
+        assert_eq!(ctrl.parent_span_id, pi.span_context.span_id());
+        assert_eq!(engine.span_context.trace_id(), pi.span_context.trace_id());
+        assert_eq!(engine.parent_span_id, ctrl.span_context.span_id());
+    }
+
     #[test]
     fn instrument_的值都能被匯出() {
         let exporter = InMemoryMetricExporter::default();

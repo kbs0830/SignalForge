@@ -66,7 +66,7 @@ curl -s -o t.parquet "http://127.0.0.1:8787/api/experiments/1/export?format=parq
 duckdb -c "select count(*) from 'x.parquet'"
 ```
 
-- 實驗端點：token 未設定或少於 32 字元回 403、錯 token 401、同時只跑一個回 409；情境只接受 `peak_asymmetric`、`off_peak_balanced`（突發壅塞回 400）；時長 60–3600 秒。
+- 實驗端點（命令列用的公開路徑 `POST /api/experiments/run`，要 token）：token 未設定或少於 32 字元回 403、錯 token 401、同時只跑一個回 409；情境只接受 `peak_asymmetric`、`off_peak_balanced`（突發壅塞回 400）；時長 60–3600 秒。
 - 資料在 `data/signalforge.db`（已 gitignore），匯出檔在 `data/experiments/<id>/`。
 - controller release 冷編譯約 6 分鐘（含 DuckDB，執行檔約 51 MB）；執行中時 Windows 不能覆寫 exe，重建前先停掉自己啟動的 controller。
 
@@ -94,8 +94,29 @@ curl -s -X POST -H 'content-type: application/json' -d '{"direction":"east_west"
 ```
 
 - JSON 列舉值是 snake_case。
-- 救護車與情境切換有 20 秒全站冷卻（429 ＋ `Retry-After`）；`reset` 不會清掉冷卻，自己也有 20 秒冷卻。本機彩排想關掉冷卻可設環境變數 `SF__LIMITS__COOLDOWN_S=0`。
-- 其他端點：`/api/health`、`/api/control/*`（共五支）。同一 IP 連打超過 burst 10 次會 429。
+- 公開控制端點（每 IP 限流）：`/api/control/{mode,scenario,ambulance,pedestrian,traffic}`。救護車與情境切換有 20 秒全站冷卻（429 ＋ `Retry-After`）；同一 IP 連打超過 burst 10 次會 429。
+- **後台鎖定時**公開控制端點回 `423 Locked`（`error: "locked"`，訊息「展示中，控制已鎖定」）；`LiveState.controls_locked` 為 `true`。
+- 其他公開端點：`/api/health`、`/api/geometry`、`/api/experiments`（列表）、`/api/experiments/{id}/export`。
+- **timing、sensor-outage、reset 已不在公開端點**，搬到後台 `/api/admin/*`。
+
+## 後台（`/admin`、`/api/admin/*`）
+
+```
+# 本機直接打（loopback ＋ Host 是 127.0.0.1:埠 ＋ 沒有 cf-* 標頭 ＝ 放行，不需 JWT）
+curl -s http://127.0.0.1:8787/api/admin/overview
+curl -s -X POST -H 'content-type: application/json' -d '{"locked":true}' http://127.0.0.1:8787/api/admin/lock
+curl -s -X POST -H 'content-type: application/json' -d '{"fixed_green_s":45,"smart_max_green_s":80,"fixed_offset_s":20}' http://127.0.0.1:8787/api/admin/timing
+curl -s -X POST http://127.0.0.1:8787/api/admin/sensor-outage
+curl -s -X POST http://127.0.0.1:8787/api/admin/reset
+curl -s -X POST -H 'content-type: application/json' -d '{"scenario":"peak_asymmetric","seed":1,"duration_s":60}' http://127.0.0.1:8787/api/admin/experiments/run
+# 模擬外部請求：加 cf-connecting-ip 就不算本機，沒有有效的 Access JWT 一律 404
+curl -s -o /dev/null -w '%{http_code}\n' -H 'cf-connecting-ip: 203.0.113.9' http://127.0.0.1:8787/api/admin/overview
+```
+
+- 驗證：Cloudflare Access 的 JWT（`Cf-Access-Jwt-Assertion`）；`CF_ACCESS_TEAM`、`CF_ACCESS_AUD`、`ADMIN_EMAIL` 放在 `secrets\controller.env`（`--env-file` 讀進來）或環境變數，**不要印出內容**。沒設齊時外部一律 404，只有本機能進。驗不過一律 404，不透露有後台。
+- 後台操作不受 20 秒冷卻與控制鎖限制，但同一種操作 2 秒內再來回 `429 too_fast`。
+- `/admin` 是單一 HTML（`crates/controller/assets/admin.html`，`include_str!` 內嵌）；改了要重編 controller。每 2 秒輪詢 `/api/admin/overview`。
+- Pi 數值（溫度、時脈、負載、Wi-Fi、FR24）由 simulator 經 CoAP `sensors/health` 回報；Windows 上跑 simulator 讀不到，`pi.reporting` 是 `false`。降頻旗標這台 Pi 沒有 `get_throttled`，`pi.throttle.available` 是 `false`（畫面顯示「此裝置不提供」，不是 0）。
 
 ## 儀表板建置（已驗證）
 

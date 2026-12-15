@@ -14,11 +14,15 @@ use signalforge_link::coap::{
 };
 use signalforge_link::dtls::{ProtocolVersion, ServerEvent, fingerprint_hex};
 use signalforge_shared::geo::Junction;
-use signalforge_shared::wire::{WireError, cbor, decode_event, decode_health, decode_report};
+use signalforge_shared::wire::{
+    QueueReport, WireError, cbor, decode_event, decode_health, decode_report,
+};
 use tokio::sync::broadcast;
 use tokio::task::JoinHandle;
+use tracing::Instrument;
 
 use crate::engine::{EngineHandle, Handshake, WireSample};
+use crate::telemetry;
 
 /// 顯示在 `/api/health` 的連線方式。
 pub const LINK: &str = "CoAP over DTLS 1.3 ＋ CBOR";
@@ -129,12 +133,26 @@ async fn bad_payload(engine: &EngineHandle, req: &CoapRequest, error: &WireError
     CoapOutcome::BadRequest
 }
 
-#[tracing::instrument(name = "coap.on_queue", skip_all, fields(peer = %req.peer))]
+/// 排隊上報：先解碼，再建 `coap.on_queue` span 並接到 Pi 的 `sensor.report` span 底下
+/// （上報裡的 `traceparent`），之後引擎的處理也掛在這個 span 下，同一條 trace 跨兩台裝置。
 async fn on_queue(engine: &EngineHandle, req: &CoapRequest) -> CoapOutcome {
     let report = match decode_report(&req.payload) {
         Ok(r) => r,
         Err(e) => return bad_payload(engine, req, &e).await,
     };
+    let span = tracing::info_span!("coap.on_queue", peer = %req.peer, seq = report.seq);
+    if let Some(traceparent) = &report.traceparent {
+        // 沒啟用 OpenTelemetry 匯出時回 false、沒有副作用；traceparent 壞掉也只是不接而已
+        telemetry::set_remote_parent(&span, traceparent);
+    }
+    on_queue_decoded(engine, req, report).instrument(span).await
+}
+
+async fn on_queue_decoded(
+    engine: &EngineHandle,
+    req: &CoapRequest,
+    report: QueueReport,
+) -> CoapOutcome {
     let report_cbor_bytes = req.payload.len();
     // 只為了比較：同一筆資料用 JSON 編會多大（不會上線，也不是第二條資料路徑）
     let report_json_bytes = serde_json::to_vec(&report).map_or(0, |v| v.len());

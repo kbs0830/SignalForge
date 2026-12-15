@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
+use signalforge_shared::pi::{PiHealth, RadarHealth};
 
 /// fr24feed 本機監看頁的位址（只在本機）。
 pub const RADAR_MONITOR_ADDR: &str = "127.0.0.1:8754";
@@ -61,66 +62,30 @@ pub struct RadarStatus {
     pub shutdown_stuck: Option<bool>,
 }
 
-/// `get_throttled` 的位元定義（Raspberry Pi 官方）。
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct ThrottleFlags {
-    /// bit0：目前欠壓。
-    pub under_voltage_now: bool,
-    /// bit1：目前頻率被限制。
-    pub freq_capped_now: bool,
-    /// bit2：目前降頻。
-    pub throttled_now: bool,
-    /// bit3：目前達軟溫度上限。
-    pub soft_temp_limit_now: bool,
-    /// bit16：開機後曾欠壓。
-    pub under_voltage_past: bool,
-    /// bit17：開機後曾被限制頻率。
-    pub freq_capped_past: bool,
-    /// bit18：開機後曾降頻。
-    pub throttled_past: bool,
-    /// bit19：開機後曾達軟溫度上限。
-    pub soft_temp_limit_past: bool,
-}
+/// `get_throttled` 的位元定義：解碼與中文說明在 `signalforge-shared`（controller 端的後台也要用）。
+pub use signalforge_shared::pi::ThrottleFlags;
 
-impl ThrottleFlags {
-    /// 解 `get_throttled` 的值。
-    pub fn decode(raw: u32) -> Self {
-        let bit = |n: u32| raw & (1 << n) != 0;
-        Self {
-            under_voltage_now: bit(0),
-            freq_capped_now: bit(1),
-            throttled_now: bit(2),
-            soft_temp_limit_now: bit(3),
-            under_voltage_past: bit(16),
-            freq_capped_past: bit(17),
-            throttled_past: bit(18),
-            soft_temp_limit_past: bit(19),
+impl PiMetrics {
+    /// 轉成 CBOR 上報用的 [`PiHealth`]（欄位一一對應，缺值照舊是 `None`）。
+    pub fn to_wire(&self) -> PiHealth {
+        PiHealth {
+            temp_c10: self.temp_c10,
+            throttled: self.throttled,
+            undervolt_alarm: self.undervolt_alarm,
+            arm_mhz: self.arm_mhz,
+            load_x100: self.load_x100,
+            mem_total_mb: self.mem_total_mb,
+            mem_avail_mb: self.mem_avail_mb,
+            uptime_s: self.uptime_s,
+            wifi_link: self.wifi_link,
+            wifi_dbm: self.wifi_dbm,
+            radar: self.radar.as_ref().map(|r| RadarHealth {
+                feed_connected: r.feed_connected,
+                rx_connected: r.rx_connected,
+                aircraft_tracked: r.aircraft_tracked,
+                shutdown_stuck: r.shutdown_stuck,
+            }),
         }
-    }
-
-    /// 中文說明，一個旗標一句；全部正常回空陣列。
-    pub fn describe(&self) -> Vec<&'static str> {
-        [
-            (self.under_voltage_now, "目前欠壓"),
-            (self.freq_capped_now, "目前頻率受限"),
-            (self.throttled_now, "目前降頻"),
-            (self.soft_temp_limit_now, "目前達軟溫度上限"),
-            (self.under_voltage_past, "曾經欠壓"),
-            (self.freq_capped_past, "曾經頻率受限"),
-            (self.throttled_past, "曾經降頻"),
-            (self.soft_temp_limit_past, "曾經達軟溫度上限"),
-        ]
-        .into_iter()
-        .filter_map(|(on, text)| on.then_some(text))
-        .collect()
-    }
-
-    /// 現在有沒有任何問題（bit0–3）。
-    pub fn any_now(&self) -> bool {
-        self.under_voltage_now
-            || self.freq_capped_now
-            || self.throttled_now
-            || self.soft_temp_limit_now
     }
 }
 
@@ -561,5 +526,30 @@ mod tests {
         let t = Instant::now();
         assert_eq!(read_radar(addr, Duration::from_millis(400)), None);
         assert!(t.elapsed() < Duration::from_secs(2), "逾時要準時放棄");
+    }
+
+    #[test]
+    fn 轉成上報用的欄位時缺值照舊是_none() {
+        let empty = PiMetrics::default().to_wire();
+        assert_eq!(empty, PiHealth::default());
+        let m = PiMetrics {
+            temp_c10: Some(523),
+            throttled: None,
+            load_x100: Some([52, 40, 31]),
+            radar: Some(RadarStatus {
+                feed_connected: true,
+                rx_connected: Some(true),
+                aircraft_tracked: Some(7),
+                shutdown_stuck: None,
+            }),
+            ..Default::default()
+        };
+        let w = m.to_wire();
+        assert_eq!(w.temp_c10, Some(523));
+        assert_eq!(w.throttled, None, "沒有 get_throttled 檔就是 None，不是 0");
+        assert_eq!(w.load_x100, Some([52, 40, 31]));
+        let radar = w.radar.unwrap();
+        assert!(radar.feed_connected);
+        assert_eq!(radar.aircraft_tracked, Some(7));
     }
 }

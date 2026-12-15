@@ -405,3 +405,73 @@
 - 驗證：fmt、clippy（四個 crate＋dashboard wasm32，`-D warnings`）無警告；測試 shared 87、controller 152、link 46＋6＋17＋11、simulator 5＋3、dashboard 8。
 - **DTLS 洪水測試**：工人回報 `dtls_interop` 的「偽造來源的 ClientHello 洪水」逾時失敗，當時有多個工人同時編譯。2026-12-15 主 session 在負載較低時重跑：改版前（`0f751e3`）與目前版本都是 12/12 通過，判定為高負載下的時序敏感，不是程式錯誤。CI 若遇到再處理。
 - 實跑（debug、埠 18787／15684、scratchpad 資料夾）：DTLS 1.3 連上；traffic 切 layout（before↔after）、timing、兩種救護車、行人都成功；停掉 simulator 再開後自動重連（握手次數 1→2）。
+
+## 10. 後台與可觀測性（2026-12-15）
+
+目的：報告時展示「我能控制」，並看得到桌機主機與 Raspberry Pi 的各項數值。分工原則：**該抓去後段呈現的數值就由後端抓、經驗證後只給後台；該操控的就留在前端**。前台（公開儀表板）只留展示用的控制，管理類操作搬到後台。
+
+### 10.1 端點清單
+
+公開（不驗身分，`/api/control/*` 走每 IP 限流，鎖定時回 423）：
+
+| 端點 | 說明 |
+|---|---|
+| `GET /api/state`、`/api/stream`（SSE）、`/api/health`、`/api/geometry` | 即時狀態；`LiveState.controls_locked` 讓前台顯示「展示中，控制已鎖定」 |
+| `POST /api/control/{mode,scenario,ambulance,pedestrian,traffic}` | 模式、情境、救護車、行人、車流量與車道配置（before／after）。救護車、情境、車流設定仍有 20 秒全站冷卻 |
+| `GET /api/experiments`、`/api/experiments/{id}/export` | 實驗列表與匯出（唯讀） |
+| `POST /api/experiments/run` | **保留**，給命令列用：需管理 token（沒設定 403、錯 token 401）。後台另有免 token 的版本 |
+
+後台（全部在 Cloudflare Access ＋ controller 再驗一次 JWT 之後；驗不過一律 404；本機直接開放行）：
+
+| 端點 | 說明 |
+|---|---|
+| `GET /admin`（`/admin/`） | 後台頁面，單一 HTML（`crates/controller/assets/admin.html`，`include_str!` 內嵌，不載入外部資源） |
+| `GET /api/admin/overview` | 主機快照、Pi 數值（含降頻旗標中文、資料時間與多舊）、controller 內部統計、引擎統計、登入身分 |
+| `POST /api/admin/lock` `{locked}` | 鎖定／解鎖公開控制 |
+| `POST /api/admin/timing`、`/sensor-outage`、`/reset` | 從公開端點搬過來（原 `/api/control/{timing,sensor-outage,reset}` 已移除，回 404／405） |
+| `POST /api/admin/experiments/run` | 跑對照實驗，身分驗過就能跑，不需 token |
+
+後台操作不受 20 秒冷卻與控制鎖限制（引擎收到 `admin` 標記），但每種操作 2 秒內不重複（`429 too_fast`）；沒有每 IP 限流。取代定案 #41（重置不再公開）。
+
+### 10.2 鎖定行為
+
+- `POST /api/admin/lock {locked:true}` 後，公開的 mode／scenario／ambulance／pedestrian／traffic 一律回 `423 Locked`（`error: "locked"`，訊息「展示中，控制已鎖定」），不占冷卻；後台操作照常。
+- 鎖由引擎持有（單一 task，無鎖），重啟 controller 預設解鎖。`LiveState.controls_locked` 隨 SSE 推給前台。
+- `LiveState` 與其他公開回應沒有後台才有的資料（有測試：`/api/state`、`/api/health` 不含 `temp_c10`、`cpu_usage_pct`、`email` 等）。`Cooldowns` 與 `timing`、`outage_left_s` 保留在 `LiveState`（前台仍顯示目前配時與斷線倒數，且不動 `crates/dashboard`）。
+
+### 10.3 登入
+
+Cloudflare Access（Google 登入，`@nkust.edu.tw` ＋站長）擋在前面，範圍 `traffic.kbs0830.com/admin`、`/admin/*`、`/api/admin`、`/api/admin/*`；controller 的 `admin_auth.rs` 再驗一次（RS256、iss、aud、exp、nbf、email）。`CF_ACCESS_TEAM`、`CF_ACCESS_AUD`、`ADMIN_EMAIL` 由 `--env-file secrets\controller.env` 或環境變數提供（行程環境變數優先）；沒設齊時外部一律 404、只有本機能進。
+
+### 10.4 Pi 數值經 CoAP 回報（`HealthReport` n14 `pi`）
+
+- 新增 `shared::pi::PiHealth`（整數、全部 `Option`、缺值不編碼）與 `RadarHealth`；`ThrottleFlags` 從 simulator 移到 `shared::pi`，controller 才能用 `describe()`。
+- 欄位：`temp_c10`（0.1°C）、`throttled`（原始旗標）、`undervolt_alarm`、`arm_mhz`、`load_x100[3]`、`mem_total_mb`、`mem_avail_mb`、`uptime_s`、`wifi_link`、`wifi_dbm`、`radar{feed_connected, rx_connected, aircraft_tracked, shutdown_stuck}`。**沒有 `get_throttled` 檔的 Pi，`throttled` 是 `None`（畫面顯示「此裝置不提供」，不是 0）**。
+- **協定版本維持 2**：`HealthReport.pi`（n14）與 `QueueReport.traceparent`（n15）都是同版本內往後加編號的選用欄位；舊封包解得開、舊 controller 會忽略新欄位。仍是 DTLS 1.3 ＋ CBOR，沒有 JSON 路徑。
+- simulator 每 10 秒用 `spawn_blocking` 呼叫 `pi_metrics::read_all(&default_root(), RADAR_MONITOR_ADDR)`，最新一份帶進下一筆健康回報；Windows 上讀不到就全 `None`。controller 引擎只把 Pi 數值留在內部（`EngineStats`），**不進公開的 `Health`**，並記下收到的時間算「資料多舊」（超過 30 秒後台標紅）。
+- 大小（實測，`cargo test -p signalforge-shared -- --nocapture`）：`HealthReport` 最壞（Pi 全欄位、數字取最大、版本字串 40 字）198 B，沒有 Pi 數值 115 B；`QueueReport` 飽和（含 26 B traceparent）451 B；上限 1100 B 都有測試。
+
+### 10.5 OpenTelemetry 接線
+
+只有設了 `OTEL_EXPORTER_OTLP_ENDPOINT` 才匯出（沒設時 span 不接 OpenTelemetry、沒有額外成本）。
+
+| span | 在哪 | 屬性 |
+|---|---|---|
+| `sensor.report` | simulator `send_report`；內部 `inject_traceparent()` 把 26 位元組放進 `QueueReport.traceparent` | `seq` |
+| `coap.on_queue` | controller，解碼後建立並 `set_remote_parent`（接到 Pi 的 span 底下） | `peer`、`seq` |
+| `engine.report` | 引擎處理上報，掛在 `coap.on_queue` 底下（上報訊息帶著 span 過 channel） | `seq` |
+| `engine.decision` | 每次時相切換或智慧配時決策（提前切換、提早結束、跳過、連接段優先、救護車、補償） | `junction`、`kind`、`mode`、`tick_us` |
+| `sse.push` | 每次組一則 SSE 事件（每條連線各一） | `event`、`bytes` |
+
+metrics（instrument 名稱）：`signalforge.tick.duration`（ms，controller 每個 tick、simulator 每個節點 tick）、`signalforge.sse.subscribers`（`SseGuard` 建立／Drop 成對加減）、`signalforge.queue.length`（屬性 `approach` ＝ `w.eb`、`w.wb`、`w.frontage`、`w.off_ramp`、`e.*`，每次收到上報更新）、`signalforge.coap.retransmits`（`CoapClient::post` 結束時回報重傳次數）。`controller`、`simulator` 不再直接依賴 `tracing-subscriber`。
+
+### 10.6 Pi 沙箱
+
+`deploy/pi/signalforge-simulator.service` 逐項檢查後**沒有放寬任何一項**，只加註解寫明理由：只讀 `/sys`、`/proc`（`ProtectSystem=strict`、`ProtectKernelTunables` 只是唯讀不是隱藏）；連 `127.0.0.1:8754` 是 AF_INET，沒有 `PrivateNetwork`／`IPAddressDeny`／`InaccessiblePaths`；不呼叫 `vcgencmd`。**尚未部署到 Pi**，部署後要看後台 Pi 卡有沒有數值。
+
+### 10.7 驗證
+
+- fmt、clippy（四個 crate，`--all-targets -D warnings`）無警告；測試 shared 90、controller 173、link 57＋6＋17＋12、simulator 18＋3，全過。新增測試：後台路由未驗證／tunnel 無 JWT／假 JWT 一律 404（本機放行）、鎖定時公開控制 423 與解鎖恢復、公開端點已無 timing／outage／reset、公開回應不含後台資料、Pi 數值與降頻旗標、後台配時不受冷卻但 2 秒防連點、後台跑實驗不需 token、CBOR 最壞大小與缺值不編碼、`traceparent` 經 `QueueReport` 的 CBOR 跨裝置串成同一條 trace（in-memory exporter）。
+- 交叉編譯：`cargo build --release -p signalforge-simulator --target aarch64-unknown-linux-musl` 通過（4.36 MB）；`cargo tree -e normal` 沒有 openssl／native-tls／ring／aws-lc。
+- 實跑（debug、HTTP 28787、UDP 25684、scratchpad 資料夾）：DTLS 1.3 連上；本機 `/api/admin/overview` 有桌機數值；加 `cf-connecting-ip` 打 `/admin`、`/api/admin/*` 回 404；鎖定後 mode／scenario／ambulance／pedestrian／traffic 回 423、公開 `/api/control/{timing,sensor-outage,reset}` 回 405、解鎖後恢復。後台頁面在桌機與 375×812 實開，按過鎖定、配時、模擬斷線、60 秒實驗（固定／智慧各到達 117 輛，通過 63／76）。
+- **沒驗證到**：Pi 數值在 Windows 上全讀不到（顯示「尚未收到」），真實的 Pi 數值、FR24 欄位與 OTLP 匯出沒在實機上跑；`CF_ACCESS_*` 的 JWT 驗證只有單元測試，沒有真的經 Cloudflare 登入走一次。

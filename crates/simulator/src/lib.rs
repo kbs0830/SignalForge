@@ -6,7 +6,8 @@
 //! 1. 每秒一次：`SensorNode::tick`（整座交流道：兩個路口＋連接段）→ 填入上一筆的往返時間 → 送 `sensors/queue`
 //!    （只送一次、900 毫秒內沒回就算失敗）→ 成功就套用回應。**同一個 tick 內做完**，回應的燈號要先套用才進下一個 tick。
 //! 2. tick 產生的事件放進佇列，由另一個 task **依序**送 `sensors/event`（RFC 7252 重傳），不擋主迴圈。
-//! 3. 每 10 秒一筆健康回報送 `sensors/health`，同樣由另一個 task 送。
+//! 3. 每 10 秒一筆健康回報送 `sensors/health`，同樣由另一個 task 送；Pi 的主機數值（溫度、時脈、負載、Wi-Fi、FR24 雷達）
+//!    由背景取樣 task 每 10 秒用 `spawn_blocking` 讀一次，帶在健康回報裡（讀不到的欄位缺值，不影響上報）。
 //! 4. 連續 5 秒沒有成功的排隊回應，或送出時回連線層錯誤，就丟掉連線、重新握手
 //!    （重試間隔 1 → 2 → 4 秒、上限 5 秒）。斷線期間節點照常 tick；`SensorNode` 自己會在 5 秒後
 //!    停止放行（規格要求），連上後以 controller 的回應為準。啟動時 controller 還沒開也走同一套重試。
@@ -24,6 +25,7 @@ use signalforge_link::coap::{
 };
 use signalforge_link::dtls::DtlsConfig;
 use signalforge_shared::node::SensorNode;
+use signalforge_shared::pi::PiHealth;
 use signalforge_shared::wire::{
     EventReport, PROTO_VER, QueueReport, ReportAck, WireError, cbor, decode_ack,
 };
@@ -39,6 +41,8 @@ const REPORT_DEADLINE: Duration = Duration::from_millis(900);
 const RECONNECT_AFTER: Duration = Duration::from_secs(5);
 /// 每幾個 tick 送一次健康回報（第 1 個 tick 先送一次）。
 const HEALTH_EVERY_TICKS: u64 = 10;
+/// Pi 主機數值的取樣間隔。
+const PI_SAMPLE_EVERY: Duration = Duration::from_secs(10);
 const BACKOFF_START: Duration = Duration::from_secs(1);
 const BACKOFF_MAX: Duration = Duration::from_secs(5);
 
@@ -79,9 +83,11 @@ pub async fn run(cfg: &SimulatorConfig, dtls: DtlsConfig, shutdown: impl Future<
     let (client_tx, client_rx) = watch::channel::<Option<CoapClient>>(None);
     let (event_tx, event_rx) = mpsc::unbounded_channel::<Vec<u8>>();
     let (health_tx, health_rx) = watch::channel::<Option<Vec<u8>>>(None);
+    let (pi_tx, pi_rx) = watch::channel::<Option<PiHealth>>(None);
     let workers = [
         tokio::spawn(event_worker(event_rx, client_rx.clone())),
         tokio::spawn(health_worker(health_rx, client_rx)),
+        tokio::spawn(pi_sampler(pi_tx)),
     ];
 
     let mut uplink = Uplink {
@@ -95,6 +101,7 @@ pub async fn run(cfg: &SimulatorConfig, dtls: DtlsConfig, shutdown: impl Future<
         client_tx,
         event_tx,
         health_tx,
+        pi_rx,
         connecting: None,
         backoff: BACKOFF_START,
         retry_at: Instant::now(),
@@ -146,6 +153,8 @@ struct Uplink {
     client_tx: watch::Sender<Option<CoapClient>>,
     event_tx: mpsc::UnboundedSender<Vec<u8>>,
     health_tx: watch::Sender<Option<Vec<u8>>>,
+    /// 最新一次的 Pi 主機數值（背景取樣 task 更新）。
+    pi_rx: watch::Receiver<Option<PiHealth>>,
 
     /// 進行中的握手。握手可能要等很久（controller 沒開時），所以放背景跑，不擋每秒的 tick。
     connecting: Option<JoinHandle<Result<CoapClient, CoapError>>>,
@@ -217,18 +226,21 @@ impl Uplink {
 
     /// 把一筆最新的健康回報交給背景 task 送出（只留最新一筆）。
     fn queue_health(&mut self, now: u64) {
-        let health = self.node.health(
+        let mut health = self.node.health(
             now,
             self.started.elapsed().as_secs(),
             env!("CARGO_PKG_VERSION"),
         );
+        health.pi = self.pi_rx.borrow().clone();
         self.health_tx.send_replace(Some(cbor::to_vec(&health)));
     }
 
     async fn on_tick(&mut self) {
         self.ticks += 1;
         let now = now_ms();
+        let tick_started = Instant::now();
         let out = self.node.tick(now);
+        telemetry::instruments().record_tick(tick_started.elapsed());
 
         // 事件交給背景 task 依序送；健康回報也是
         for event in out.events {
@@ -257,8 +269,11 @@ impl Uplink {
 
     /// 送一筆排隊上報，成功就在這個 tick 內套用回應。
     #[tracing::instrument(name = "sensor.report", skip_all, fields(seq = report.seq))]
-    async fn send_report(&mut self, client: &CoapClient, report: QueueReport) {
+    async fn send_report(&mut self, client: &CoapClient, mut report: QueueReport) {
         let seq = report.seq;
+        // 把目前 span 的 traceparent（26 位元組）放進上報，controller 以它為父節點接成同一條 trace；
+        // 沒啟用 OpenTelemetry 匯出時是 None，CBOR 不編碼這個欄位
+        report.traceparent = telemetry::inject_traceparent().map(|b| b.to_vec());
         let known = (report.controller_boot_id, report.applied_command_id);
         let payload = cbor::to_vec(&report);
         let result = client
@@ -318,6 +333,31 @@ fn log_commands(ack: &ReportAck, known: (u32, u32)) {
     for cmd in &ack.commands {
         if ack.controller_boot_id != known_boot || cmd.id > applied {
             tracing::info!(id = cmd.id, kind = ?cmd.kind, "套用 controller 的下行指令");
+        }
+    }
+}
+
+/// 每 10 秒讀一次 Pi 的主機數值，放進 watch（健康回報帶最新的一份）。
+///
+/// 全是阻塞式 I/O（sysfs、procfs、fr24feed 監看頁），所以放 `spawn_blocking`；讀不到的欄位是 `None`，
+/// 在 Windows 上整組都是 `None`，不會出錯。
+async fn pi_sampler(tx: watch::Sender<Option<PiHealth>>) {
+    let mut interval = tokio::time::interval(PI_SAMPLE_EVERY);
+    interval.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    loop {
+        interval.tick().await;
+        let read = tokio::task::spawn_blocking(|| {
+            pi_metrics::read_all(
+                &pi_metrics::default_root(),
+                pi_metrics::RADAR_MONITOR_ADDR.parse().ok(),
+            )
+        })
+        .await;
+        match read {
+            Ok(metrics) => {
+                tx.send_replace(Some(metrics.to_wire()));
+            }
+            Err(e) => tracing::warn!(error = %e, "讀取 Pi 主機數值的 task 異常，略過這一次"),
         }
     }
 }

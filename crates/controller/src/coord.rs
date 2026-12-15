@@ -197,6 +197,7 @@ mod tests {
             discharging: true,
             last_rtt_us: None,
             traffic_applied: TrafficSettings::default(),
+            traceparent: None,
             proto_ver: PROTO_VER,
         }
     }

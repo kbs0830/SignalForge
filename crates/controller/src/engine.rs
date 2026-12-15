@@ -13,12 +13,14 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use serde::Serialize;
 use signalforge_shared::api::{
     AmbulanceView, ArmDeparture, ArmState, ControllerHealth, Cooldowns, EventKind, Health,
     HistoryPoint, IntersectionState, LaneState, LinkDirState, LinkState, LiveEvent, LiveState,
     SensorHealth, SensorView, StateSnapshot, TransportInfo,
 };
 use signalforge_shared::geo::{self, Arm, Junction, LINK_LANES, Layout, Link, PhaseView};
+use signalforge_shared::pi::PiHealth;
 use signalforge_shared::traffic::{TimingSetting, TrafficSettings};
 use signalforge_shared::wire::{
     CommandKind, DownCommand, EventReport, HealthReport, PROTO_VER, QueueReport, ReportAck,
@@ -31,12 +33,18 @@ use tokio::time::{Instant, MissedTickBehavior};
 use crate::config::Config;
 use crate::coord::{self, CoordParams};
 use crate::machine::{AmbulanceDecision, Effect, Machine, Obs, PedestrianDecision, TimingConfig};
+use crate::telemetry::instruments;
 
 /// 超過這麼久沒收到上報就判定感知離線（規格第 5 節）。
 const SENSOR_OFFLINE_AFTER: Duration = Duration::from_secs(5);
 /// 救護車事件最久掛多久；超過代表通過訊號遺失，清掉避免橫幅卡住。
 const AMBULANCE_STALE_AFTER: Duration = Duration::from_secs(180);
 const HEALTH_EVERY_TICKS: u64 = 5;
+/// OpenTelemetry `signalforge.queue.length` 的 `approach` 屬性值，依 [`Junction::index`] 與 [`Arm::ALL`] 的順序。
+const QUEUE_APPROACH: [[&str; 4]; 2] = [
+    ["w.eb", "w.wb", "w.frontage", "w.off_ramp"],
+    ["e.eb", "e.wb", "e.frontage", "e.off_ramp"],
+];
 
 pub fn now_ms() -> u64 {
     SystemTime::now()
@@ -59,6 +67,8 @@ pub enum Control {
     SetTiming(TimingSetting),
     /// 模擬感知層斷線：一段時間內丟掉感知層送來的所有 datagram。
     SensorOutage,
+    /// 鎖定或解鎖公開的控制端點（只有後台身分能送；鎖定時公開端點回 423）。
+    SetLocked(bool),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -71,12 +81,17 @@ pub enum ControlError {
     Invalid(String),
     /// 感知層是舊版（協定版本不符），不認得新的下行指令，所以不送。
     SensorOutdated,
+    /// 後台鎖定了公開控制（展示中）。
+    Locked,
 }
 
 enum Msg {
-    Control(Control, oneshot::Sender<Result<String, ControlError>>),
+    /// 第二個欄位 `admin`：來自後台（已驗過身分）。後台操作不受冷卻限制、不受控制鎖影響。
+    Control(Control, bool, oneshot::Sender<Result<String, ControlError>>),
     Snapshot(oneshot::Sender<StateSnapshot>),
-    Report(Box<QueueReport>, oneshot::Sender<ReportAck>),
+    /// 第二個欄位是收到上報時的 tracing span（`coap.on_queue`），引擎處理時掛在它底下，trace 才串得起來。
+    Report(Box<QueueReport>, tracing::Span, oneshot::Sender<ReportAck>),
+    AdminStats(oneshot::Sender<Box<EngineStats>>),
     SensorEvent(EventReport),
     SensorHealth(HealthReport),
     Handshake(Handshake),
@@ -190,9 +205,26 @@ pub struct EngineHandle {
 }
 
 impl EngineHandle {
+    /// 公開控制端點用：受冷卻與控制鎖限制。
     pub async fn control(&self, c: Control) -> Option<Result<String, ControlError>> {
+        self.send_control(c, false).await
+    }
+
+    /// 後台用（呼叫端已驗過身分）：不受冷卻與控制鎖限制。
+    pub async fn control_admin(&self, c: Control) -> Option<Result<String, ControlError>> {
+        self.send_control(c, true).await
+    }
+
+    async fn send_control(&self, c: Control, admin: bool) -> Option<Result<String, ControlError>> {
         let (tx, rx) = oneshot::channel();
-        self.tx.send(Msg::Control(c, tx)).await.ok()?;
+        self.tx.send(Msg::Control(c, admin, tx)).await.ok()?;
+        rx.await.ok()
+    }
+
+    /// 後台總覽用的引擎內部數值（Pi 數值、連線統計、控制鎖等）。
+    pub async fn admin_stats(&self) -> Option<Box<EngineStats>> {
+        let (tx, rx) = oneshot::channel();
+        self.tx.send(Msg::AdminStats(tx)).await.ok()?;
         rx.await.ok()
     }
 
@@ -205,7 +237,11 @@ impl EngineHandle {
     /// 感知層上報；回傳要帶回給 Pi 的回應（兩個路口的燈號與指令）。
     pub async fn report(&self, report: QueueReport) -> Option<ReportAck> {
         let (tx, rx) = oneshot::channel();
-        self.tx.send(Msg::Report(Box::new(report), tx)).await.ok()?;
+        // 帶著目前的 span 過去：引擎在另一個 task 處理，不帶的話 trace 會斷在這裡
+        self.tx
+            .send(Msg::Report(Box::new(report), tracing::Span::current(), tx))
+            .await
+            .ok()?;
         rx.await.ok()
     }
 
@@ -244,10 +280,16 @@ impl EngineHandle {
         self.events.subscribe()
     }
 
-    /// SSE 連線計數：回傳的 guard 被丟掉時自動減一。
+    /// SSE 連線計數：回傳的 guard 被丟掉時自動減一（OpenTelemetry 的訂閱數也是成對加減）。
     pub fn sse_guard(&self) -> SseGuard {
         self.sse_clients.fetch_add(1, Ordering::Relaxed);
+        instruments().sse_subscribed();
         SseGuard(self.sse_clients.clone())
+    }
+
+    /// 目前的 SSE 連線數。
+    pub fn sse_clients(&self) -> u32 {
+        self.sse_clients.load(Ordering::Relaxed)
     }
 }
 
@@ -256,7 +298,45 @@ pub struct SseGuard(Arc<AtomicU32>);
 impl Drop for SseGuard {
     fn drop(&mut self) {
         self.0.fetch_sub(1, Ordering::Relaxed);
+        instruments().sse_unsubscribed();
     }
+}
+
+/// 後台總覽要的引擎內部數值（只給後台，不出現在公開 API）。
+#[derive(Debug, Clone, Serialize)]
+pub struct EngineStats {
+    /// 公開控制是否被後台鎖定。
+    pub controls_locked: bool,
+    pub mode: Mode,
+    pub layout: Layout,
+    pub scenario_desired: Scenario,
+    pub scenario_applied: Option<Scenario>,
+    pub timing: TimingSetting,
+    pub traffic_desired: TrafficSettings,
+    pub tick: u64,
+    pub uptime_s: u64,
+    pub sensor_online: bool,
+    pub last_report_age_ms: Option<u64>,
+    pub reports_received: u64,
+    pub reports_stale: u64,
+    pub reports_version_rejected: u64,
+    /// 下行指令還沒被感知層確認套用的筆數。
+    pub pending_commands: usize,
+    pub sensor_version: Option<String>,
+    pub sensor_uptime_s: Option<u64>,
+    /// DTLS 握手累計次數、協商版本與最近一次的 CBOR 位元組數、往返時間。
+    pub handshakes: u32,
+    pub dtls_version: Option<String>,
+    pub report_cbor_bytes: u32,
+    pub report_json_bytes: u32,
+    pub ack_cbor_bytes: u32,
+    pub rtt_us: Option<u32>,
+    /// 最近一次收到的 Pi 主機數值，以及它多舊（毫秒，以 controller 收到的時間算）。
+    pub pi: Option<PiHealth>,
+    pub pi_age_ms: Option<u64>,
+    pub cooldown: Cooldowns,
+    pub outage_left_s: u32,
+    pub ambulance_active: bool,
 }
 
 struct ActiveAmbulance {
@@ -314,6 +394,10 @@ pub struct Engine {
     outage_until: Option<Instant>,
     /// DTLS 入口閘門；`None`（單元測試）時只記狀態。
     inbound_gate: Option<Arc<AtomicBool>>,
+    /// 後台鎖定公開控制（展示中）。重啟後預設解鎖。
+    controls_locked: bool,
+    /// 目前處理的控制指令來自後台：略過冷卻與控制鎖（只在 `on_control` 執行期間為 `true`）。
+    admin_call: bool,
 
     // 感知層
     last_report: Option<(Instant, QueueReport)>,
@@ -325,6 +409,8 @@ pub struct Engine {
     /// 最近一次因協定版本不符丟棄封包的時間；比最近一筆合法上報還新就代表感知層是舊版。
     last_version_reject: Option<Instant>,
     sensor_health: Option<HealthReport>,
+    /// 最近一次收到的 Pi 主機數值與收到的時間（只給後台）。
+    pi: Option<(Instant, PiHealth)>,
     transport: Option<TransportState>,
     was_online: bool,
 
@@ -413,6 +499,9 @@ impl Engine {
             outage_len: Duration::from_secs(u64::from(cfg.limits.outage_s)),
             outage_until: None,
             inbound_gate: None,
+            controls_locked: false,
+            admin_call: false,
+            pi: None,
             last_report: None,
             sensor_boot: None,
             last_seq: 0,
@@ -466,7 +555,11 @@ impl Engine {
             // biased：同一個時刻到期的 tick 一律先於訊息處理，順序固定（測試與可重現性都靠這個）
             tokio::select! {
                 biased;
-                _ = interval.tick() => self.on_tick(),
+                _ = interval.tick() => {
+                    let started = std::time::Instant::now();
+                    self.on_tick();
+                    instruments().record_tick(started.elapsed());
+                }
                 msg = self.rx.recv() => match msg {
                     Some(msg) => self.on_msg(msg),
                     None => break,
@@ -559,7 +652,9 @@ impl Engine {
         };
         let mut w_started_main = false;
         for j in Junction::ALL {
+            let decided = std::time::Instant::now();
             let fx = self.machines[j.index()].tick(obs.as_ref().map(|o| &o[j.index()]));
+            self.trace_decisions(j, &fx, decided.elapsed());
             if j == Junction::W {
                 w_started_main = fx
                     .iter()
@@ -606,12 +701,43 @@ impl Engine {
         }
     }
 
+    /// 每個時相切換或智慧配時決策（提前切換、提早結束、跳過、連接段優先…）各記一個 `engine.decision` span：
+    /// 屬性有路口、決策種類、模式與狀態機這一次 tick 的運算微秒數。沒有決策的 tick 不產生 span。
+    fn trace_decisions(&self, junction: Junction, fx: &[Effect], elapsed: Duration) {
+        let tick_us = u64::try_from(elapsed.as_micros()).unwrap_or(u64::MAX);
+        for effect in fx {
+            let kind = match effect {
+                Effect::Entered(_) => "phase_entered",
+                Effect::EarlySwitch { .. } => "early_switch",
+                Effect::EarlyEnd { .. } => "early_end",
+                Effect::Skipped { .. } => "skipped",
+                Effect::LinkPriority { .. } => "link_priority",
+                Effect::AmbulanceEnded { .. } => "ambulance_ended",
+                Effect::Compensated { .. } => "compensated",
+            };
+            // 決策本身在狀態機裡已經算完，這個 span 標記「決策發生的那一刻」；耗時放在 tick_us 屬性
+            let _decision = tracing::info_span!(
+                "engine.decision",
+                junction = junction.label(),
+                kind,
+                mode = ?self.mode,
+                tick_us
+            )
+            .entered();
+        }
+    }
+
     fn on_msg(&mut self, msg: Msg) {
         match msg {
-            Msg::Control(c, reply) => {
+            Msg::Control(c, admin, reply) => {
+                self.admin_call = admin;
                 let result = self.on_control(c);
+                self.admin_call = false;
                 self.publish();
                 let _ = reply.send(result);
+            }
+            Msg::AdminStats(reply) => {
+                let _ = reply.send(Box::new(self.engine_stats()));
             }
             Msg::Snapshot(reply) => {
                 let _ = reply.send(StateSnapshot {
@@ -619,8 +745,10 @@ impl Engine {
                     history: self.history.iter().copied().collect(),
                 });
             }
-            Msg::Report(report, reply) => {
-                let ack = self.on_report(*report);
+            Msg::Report(report, parent, reply) => {
+                // 掛在 coap.on_queue（它已接到 Pi 的 sensor.report）底下，同一條 trace
+                let span = tracing::info_span!(parent: &parent, "engine.report", seq = report.seq);
+                let ack = span.in_scope(|| self.on_report(*report));
                 let _ = reply.send(ack);
             }
             Msg::SensorEvent(e) => {
@@ -649,6 +777,8 @@ impl Engine {
                 tracing::warn!("{warning}");
             }
         }
+        // Pi 數值只留在引擎裡給後台用，不進 Health（公開）
+        self.pi = h.pi.clone().map(|p| (Instant::now(), p));
         self.sensor_health = Some(h);
         self.publish_health();
     }
@@ -681,7 +811,23 @@ impl Engine {
     }
 
     fn on_control(&mut self, c: Control) -> Result<String, ControlError> {
+        if self.controls_locked && !self.admin_call {
+            return Err(ControlError::Locked);
+        }
         match c {
+            Control::SetLocked(locked) => {
+                if !self.admin_call {
+                    return Err(ControlError::Invalid("只有後台能鎖定控制".to_owned()));
+                }
+                self.controls_locked = locked;
+                let text = if locked {
+                    "展示中：公開的控制已鎖定"
+                } else {
+                    "公開的控制已解鎖"
+                };
+                self.emit(EventKind::System, text);
+                Ok(text.to_owned())
+            }
             Control::SetMode(mode) => {
                 let was = self.mode;
                 self.mode = mode;
@@ -851,6 +997,10 @@ impl Engine {
         last: Option<Instant>,
         cooldown: Duration,
     ) -> Result<(), ControlError> {
+        // 後台身分已驗過，不受冷卻限制（後台自己有防連點）
+        if self.admin_call {
+            return Ok(());
+        }
         match Self::cooldown_left_for(last, cooldown) {
             0 => Ok(()),
             retry_after_s => Err(ControlError::Cooldown { retry_after_s }),
@@ -1009,6 +1159,14 @@ impl Engine {
             }
             if let (Some(active), Some(waiting)) = (&mut self.ambulance, &report.ambulance) {
                 active.waited_s = waiting.waited_s;
+            }
+            for j in Junction::ALL {
+                for (i, arm) in Arm::ALL.into_iter().enumerate() {
+                    instruments().set_queue_length(
+                        QUEUE_APPROACH[j.index()][i],
+                        u64::from(report.arm_queue(j, arm)),
+                    );
+                }
             }
             self.last_report = Some((Instant::now(), report.clone()));
         }
@@ -1199,6 +1357,63 @@ impl Engine {
         }
     }
 
+    /// 後台總覽的引擎數值。
+    fn engine_stats(&self) -> EngineStats {
+        let report = self.last_report.as_ref().map(|(_, r)| r);
+        let sh = self.sensor_health.as_ref();
+        let sample = self.transport.as_ref().map(|t| t.sample);
+        EngineStats {
+            controls_locked: self.controls_locked,
+            mode: self.mode,
+            layout: self.layout,
+            scenario_desired: self.scenario_desired,
+            scenario_applied: report.map(|r| r.scenario_applied),
+            timing: self.timing,
+            traffic_desired: self.traffic_desired,
+            tick: self.tick,
+            uptime_s: self.started.elapsed().as_secs(),
+            sensor_online: self.sensor_online(),
+            last_report_age_ms: self
+                .last_report
+                .as_ref()
+                .map(|(at, _)| at.elapsed().as_millis() as u64),
+            reports_received: self.reports_received,
+            reports_stale: self.reports_stale,
+            reports_version_rejected: self.reports_version_rejected,
+            pending_commands: self.pending.len(),
+            sensor_version: sh.map(|h| h.version.clone()),
+            sensor_uptime_s: sh.map(|h| h.uptime_s),
+            handshakes: self.transport.as_ref().map_or(0, |t| t.handshakes),
+            dtls_version: self
+                .transport
+                .as_ref()
+                .map(|t| t.handshake.dtls_version.clone()),
+            report_cbor_bytes: sample.map_or(0, |s| s.report_cbor_bytes),
+            report_json_bytes: sample.map_or(0, |s| s.report_json_bytes),
+            ack_cbor_bytes: sample.map_or(0, |s| s.ack_cbor_bytes),
+            rtt_us: report.and_then(|r| r.last_rtt_us),
+            pi: self.pi.as_ref().map(|(_, p)| p.clone()),
+            pi_age_ms: self
+                .pi
+                .as_ref()
+                .map(|(at, _)| at.elapsed().as_millis() as u64),
+            cooldown: self.cooldowns(),
+            outage_left_s: self.outage_left_s().unwrap_or(0),
+            ambulance_active: self.ambulance.is_some(),
+        }
+    }
+
+    fn cooldowns(&self) -> Cooldowns {
+        Cooldowns {
+            ambulance_s: self.cooldown_left(self.last_ambulance_at),
+            scenario_s: self.cooldown_left(self.last_scenario_at),
+            traffic_s: Self::cooldown_left_for(self.last_traffic_at, self.traffic_cooldown),
+            timing_s: Self::cooldown_left_for(self.last_timing_at, self.timing_cooldown),
+            outage_s: Self::cooldown_left_for(self.last_outage_at, self.outage_cooldown),
+            reset_s: self.cooldown_left(self.last_reset_at),
+        }
+    }
+
     fn build_state(&self) -> LiveState {
         let report = self.last_report.as_ref().map(|(_, r)| r);
         LiveState {
@@ -1229,19 +1444,13 @@ impl Engine {
                     .and_then(|w| w.junction),
             }),
             last_ambulance_transit_s: self.last_ambulance_transit_s,
-            cooldown: Cooldowns {
-                ambulance_s: self.cooldown_left(self.last_ambulance_at),
-                scenario_s: self.cooldown_left(self.last_scenario_at),
-                traffic_s: Self::cooldown_left_for(self.last_traffic_at, self.traffic_cooldown),
-                timing_s: Self::cooldown_left_for(self.last_timing_at, self.timing_cooldown),
-                outage_s: Self::cooldown_left_for(self.last_outage_at, self.outage_cooldown),
-                reset_s: self.cooldown_left(self.last_reset_at),
-            },
+            cooldown: self.cooldowns(),
             report_seq: report.map_or(0, |r| r.seq),
             traffic_desired: self.traffic_desired,
             traffic_applied: report.map(|r| r.traffic_applied),
             timing: self.timing,
             outage_left_s: self.outage_left_s().unwrap_or(0),
+            controls_locked: self.controls_locked,
         }
     }
 
@@ -1380,6 +1589,7 @@ fn placeholder_state(layout: Layout) -> LiveState {
         traffic_applied: None,
         timing: TimingSetting::default(),
         outage_left_s: 0,
+        controls_locked: false,
     }
 }
 

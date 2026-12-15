@@ -41,6 +41,15 @@ RestrictNamespaces=yes
 LockPersonality=yes
 MemoryDenyWriteExecute=yes
 SystemCallArchitectures=native
+# Pi 主機數值（後台用）的讀取不需要放寬上面任何一項，所以沒有改動沙箱：
+# - 只「讀」/sys（thermal、cpufreq、hwmon、soc:firmware）與 /proc（meminfo、loadavg、uptime、net/wireless）。
+#   ProtectSystem=strict 與 ProtectKernelTunables=yes 只是讓它們唯讀，不是隱藏；沒有設 ProtectProc／ProcSubset／
+#   InaccessiblePaths，這些檔案本來就是全域可讀（0444），DynamicUser 的一般帳號就讀得到。
+# - 連 fr24feed 監看頁用 TCP 127.0.0.1:8754，屬 AF_INET，在 RestrictAddressFamilies 允許範圍內；
+#   沒有 PrivateNetwork、IPAddressDeny，不會擋到本機連線。
+# - 不呼叫 vcgencmd（PrivateDevices 會藏起 /dev/vcio）也不 fork 外部程式。
+# - 每 10 秒讀一次、每次不到 1 秒（雷達逾時 1 秒），遠低於 CPUQuota；spawn_blocking 的執行緒在 LimitAS 內綽綽有餘。
+# 部署後以後台 /admin 的 Pi 卡確認有數值（讀不到的欄位會顯示「—」或「此裝置不提供」）。
 
 [Install]
 WantedBy=multi-user.target

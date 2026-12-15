@@ -1,0 +1,515 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>SignalForge 後台</title>
+<style>
+:root{
+  --bg:#07090c; --panel:#0e131a; --panel2:#121921; --line:rgba(255,255,255,.08);
+  --text:#d5dde8; --dim:#8190a3; --head:#f1f5f9;
+  --ns:#38bdf8; --ew:#fb923c; --ok:#2fd68b; --warn:#ffc93d; --bad:#ff4d4f;
+  --mono: ui-monospace,"Cascadia Mono","SFMono-Regular",Consolas,monospace;
+  --sans: "Segoe UI","PingFang TC","Microsoft JhengHei","Noto Sans TC",system-ui,sans-serif;
+}
+*{box-sizing:border-box}
+html{color-scheme:dark}
+body{margin:0;background:var(--bg);color:var(--text);font-family:var(--sans);font-size:15px;line-height:1.55;-webkit-font-smoothing:antialiased}
+button,input,select{font:inherit;color:inherit}
+header.top{position:sticky;top:0;z-index:5;display:flex;flex-wrap:wrap;align-items:center;gap:12px 20px;padding:12px 20px;background:rgba(7,9,12,.92);backdrop-filter:blur(8px);border-bottom:1px solid var(--line)}
+header.top h1{margin:0;font-size:18px;color:var(--head);letter-spacing:.02em}
+header.top h1 small{color:var(--dim);font-weight:400;font-size:12px;margin-left:8px}
+.chip{display:inline-flex;align-items:center;gap:8px;padding:4px 12px;border:1px solid var(--line);border-radius:999px;background:var(--panel);font-size:13px;color:var(--dim);white-space:nowrap}
+.chip b{color:var(--head);font-weight:600}
+.dot{width:9px;height:9px;border-radius:50%;background:var(--dim);flex:none}
+.dot.ok{background:var(--ok);box-shadow:0 0 8px var(--ok)}
+.dot.warn{background:var(--warn)}
+.dot.bad{background:var(--bad);box-shadow:0 0 8px var(--bad)}
+.spacer{flex:1}
+#lockBtn{min-width:230px;padding:11px 20px;border-radius:10px;border:2px solid var(--line);background:var(--panel2);cursor:pointer;font-weight:700;font-size:15px;display:flex;align-items:center;justify-content:center;gap:10px;transition:background .15s,border-color .15s}
+#lockBtn:disabled{opacity:.55;cursor:wait}
+#lockBtn.locked{background:rgba(255,77,79,.14);border-color:var(--bad);color:#ffb4b5}
+#lockBtn.unlocked{background:rgba(47,214,139,.10);border-color:var(--ok);color:#9cf0c9}
+main{max-width:1280px;margin:0 auto;padding:18px 20px 60px;display:grid;gap:16px;grid-template-columns:repeat(auto-fit,minmax(340px,1fr))}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:14px 16px 16px;min-width:0}
+.card.wide{grid-column:1/-1}
+.card h2{margin:0 0 10px;font-size:15px;color:var(--head);display:flex;align-items:center;gap:8px}
+.card h2 .tag{margin-left:auto;font-size:12px;font-weight:400;color:var(--dim)}
+.rows{display:grid;grid-template-columns:minmax(0,max-content) minmax(0,1fr);gap:5px 14px;margin:0}
+.rows dt{color:var(--dim);font-size:13px;white-space:nowrap}
+.rows dd{margin:0;font-family:var(--mono);font-size:13.5px;text-align:right;overflow-wrap:anywhere;color:var(--text)}
+.ok{color:var(--ok)} .warn{color:var(--warn)} .bad{color:var(--bad)} .dim{color:var(--dim)}
+.bar{height:6px;background:rgba(255,255,255,.07);border-radius:3px;overflow:hidden;margin:2px 0 6px}
+.bar>i{display:block;height:100%;background:var(--ns);transition:width .4s}
+.banner{margin:0 0 10px;padding:8px 12px;border-radius:8px;font-size:13px;border:1px solid var(--line);background:var(--panel2);color:var(--dim)}
+.banner.bad{border-color:rgba(255,77,79,.5);background:rgba(255,77,79,.1);color:#ffb4b5}
+.banner.warn{border-color:rgba(255,201,61,.45);background:rgba(255,201,61,.08);color:#ffe28a}
+.spark{display:block;width:100%;height:64px;margin-top:4px}
+.spark text{fill:var(--dim);font-size:10px;font-family:var(--mono)}
+.chartwrap{margin:10px 0 0}
+.chartwrap label{font-size:12px;color:var(--dim);display:flex;justify-content:space-between}
+form.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px 12px}
+label.f{display:grid;gap:3px;font-size:12.5px;color:var(--dim)}
+select,input[type=number]{width:100%;padding:8px 10px;border-radius:8px;border:1px solid var(--line);background:var(--panel2);font-family:var(--mono);font-size:14px}
+select:focus,input:focus,button:focus-visible{outline:2px solid var(--ns);outline-offset:1px}
+.btn{padding:9px 16px;border-radius:9px;border:1px solid var(--line);background:var(--panel2);cursor:pointer;font-weight:600;transition:background .15s,border-color .15s}
+.btn:hover:not(:disabled){border-color:rgba(255,255,255,.28)}
+.btn:disabled{opacity:.5;cursor:not-allowed}
+.btn.primary{background:rgba(56,189,248,.14);border-color:rgba(56,189,248,.55);color:#bfe9fc}
+.btn.danger{background:rgba(255,77,79,.12);border-color:rgba(255,77,79,.5);color:#ffb4b5}
+.btn.danger.armed{background:var(--bad);color:#fff;border-color:var(--bad)}
+.actions{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-top:12px}
+.sub{margin:18px 0 8px;padding-top:14px;border-top:1px solid var(--line);font-size:14px;color:var(--head);font-weight:600}
+.msg{font-size:13px;margin-top:8px;min-height:1.4em;font-family:var(--mono);overflow-wrap:anywhere}
+table{width:100%;border-collapse:collapse;font-family:var(--mono);font-size:13px;margin-top:8px}
+th,td{padding:5px 8px;text-align:right;border-bottom:1px solid var(--line)}
+th:first-child,td:first-child{text-align:left}
+th{color:var(--dim);font-weight:500}
+a{color:var(--ns)}
+.spin{display:inline-block;width:13px;height:13px;border:2px solid var(--dim);border-top-color:var(--ns);border-radius:50%;animation:sp .8s linear infinite;vertical-align:-2px;margin-right:6px}
+@keyframes sp{to{transform:rotate(360deg)}}
+@media (max-width:640px){
+  header.top{padding:10px 12px;gap:8px 10px}
+  header.top h1 small{display:none}
+  #lockBtn{width:100%}
+  main{padding:12px 12px 48px;grid-template-columns:minmax(0,1fr);gap:12px}
+  .rows dd{font-size:13px}
+}
+@media (prefers-reduced-motion:reduce){.spin{animation-duration:3s}.bar>i{transition:none}}
+</style>
+</head>
+<body>
+<header class="top">
+  <h1>SignalForge 後台<small>桌機與 Raspberry Pi 的即時數值、管理操作</small></h1>
+  <span class="chip" title="登入身分"><span>登入</span><b id="who">—</b></span>
+  <span class="chip" title="與 controller 的連線"><span class="dot" id="connDot"></span><span id="connTxt">連線中…</span></span>
+  <span class="spacer"></span>
+  <button id="lockBtn" type="button" aria-pressed="false" disabled><span class="dot" id="lockDot"></span><span id="lockTxt">讀取中…</span></button>
+</header>
+
+<main>
+  <section class="card" id="hostCard" aria-labelledby="hostH">
+    <h2 id="hostH">桌機主機 <span class="tag" id="hostTag"></span></h2>
+    <dl class="rows" id="hostRows"></dl>
+    <div class="chartwrap"><label><span>主機 CPU（最近約 5 分鐘）</span><span id="cpuNow"></span></label><svg class="spark" id="cpuSpark" viewBox="0 0 300 64" preserveAspectRatio="none" role="img" aria-label="主機 CPU 折線圖"></svg></div>
+  </section>
+
+  <section class="card" id="piCard" aria-labelledby="piH">
+    <h2 id="piH">Raspberry Pi <span class="tag" id="piTag"></span></h2>
+    <div id="piBanner"></div>
+    <dl class="rows" id="piRows"></dl>
+    <div class="chartwrap"><label><span>Pi 溫度（最近約 5 分鐘）</span><span id="tempNow"></span></label><svg class="spark" id="tempSpark" viewBox="0 0 300 64" preserveAspectRatio="none" role="img" aria-label="Pi 溫度折線圖"></svg></div>
+  </section>
+
+  <section class="card" aria-labelledby="ctlH">
+    <h2 id="ctlH">controller 與連線 <span class="tag" id="ctlTag"></span></h2>
+    <dl class="rows" id="ctlRows"></dl>
+  </section>
+
+  <section class="card wide" aria-labelledby="actH">
+    <h2 id="actH">管理操作 <span class="tag">後台操作不受 20 秒冷卻，同一種操作 2 秒內不重複</span></h2>
+
+    <div class="sub" style="margin-top:4px;border:0;padding:0">配時參數（從下一個時相開始生效）</div>
+    <form class="grid" id="timingForm" autocomplete="off">
+      <label class="f">固定配時綠燈（秒）<select id="tFixed"></select></label>
+      <label class="f">智慧配時最長綠燈（秒）<select id="tSmart"></select></label>
+      <label class="f">固定配時東側相位差（秒）<select id="tOffset"></select></label>
+    </form>
+    <div class="actions">
+      <button class="btn primary" id="timingBtn" type="button">套用配時</button>
+      <button class="btn" id="timingSync" type="button">帶入目前值</button>
+      <span class="msg" id="timingMsg" role="status"></span>
+    </div>
+
+    <div class="sub">模擬與重置</div>
+    <div class="actions">
+      <button class="btn" id="outageBtn" type="button">模擬感知層斷線</button>
+      <button class="btn danger" id="resetBtn" type="button">重置展示</button>
+      <span class="msg" id="opMsg" role="status"></span>
+    </div>
+
+    <div class="sub">對照實驗（固定 vs 智慧，同一組種子）</div>
+    <form class="grid" id="expForm" autocomplete="off">
+      <label class="f">情境<select id="eScenario"><option value="peak_asymmetric">尖峰不對稱</option><option value="off_peak_balanced">離峰均衡</option></select></label>
+      <label class="f">車道配置<select id="eLayout"><option value="after">改善後</option><option value="before">現況</option></select></label>
+      <label class="f">模擬秒數（60–3600）<input id="eDur" type="number" min="60" max="3600" step="1" value="600" inputmode="numeric"></label>
+      <label class="f">種子<input id="eSeed" type="number" min="0" step="1" value="20261222" inputmode="numeric"></label>
+    </form>
+    <div class="actions">
+      <button class="btn primary" id="expBtn" type="button">執行實驗</button>
+      <span class="msg" id="expMsg" role="status"></span>
+    </div>
+    <div id="expResult"></div>
+  </section>
+</main>
+
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const POLL_MS = 2000;
+const HISTORY = 150;          // 150 點 × 2 秒 ≈ 5 分鐘
+const PI_STALE_MS = 30000;
+const hist = { cpu: [], temp: [] };
+let lastOverview = null;
+let timingTouched = false;
+let busy = { lock: false };
+
+/* ---------- 小工具 ---------- */
+function el(tag, cls, text) {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text != null) e.textContent = text;
+  return e;
+}
+function fmtBytes(n) {
+  if (n == null) return "—";
+  const u = ["B", "KB", "MB", "GB", "TB"];
+  let i = 0, v = n;
+  while (v >= 1024 && i < u.length - 1) { v /= 1024; i++; }
+  return (i === 0 ? v.toFixed(0) : v.toFixed(v >= 100 ? 0 : 1)) + " " + u[i];
+}
+function fmtDur(s) {
+  if (s == null) return "—";
+  s = Math.max(0, Math.floor(s));
+  const d = Math.floor(s / 86400), h = Math.floor(s % 86400 / 3600), m = Math.floor(s % 3600 / 60);
+  if (d) return `${d} 天 ${h} 小時`;
+  if (h) return `${h} 小時 ${m} 分`;
+  if (m) return `${m} 分 ${s % 60} 秒`;
+  return `${s} 秒`;
+}
+function fmtAge(ms) {
+  if (ms == null) return "—";
+  return ms < 1000 ? `${ms} ms` : fmtDur(ms / 1000);
+}
+function pct(v) { return v == null ? "—" : v.toFixed(1) + "%"; }
+
+/* 一列：{ label, value, cls } ；value 可以是字串或節點 */
+function setRows(dl, rows) {
+  dl.replaceChildren();
+  for (const r of rows) {
+    const dt = el("dt", null, r.label);
+    const dd = el("dd", r.cls || "");
+    if (r.node) dd.appendChild(r.node); else dd.textContent = r.value;
+    dl.append(dt, dd);
+  }
+}
+function barNode(frac, color) {
+  const bar = el("div", "bar"), i = el("i");
+  i.style.width = Math.max(0, Math.min(1, frac)) * 100 + "%";
+  if (color) i.style.background = color;
+  bar.appendChild(i);
+  return bar;
+}
+function memNode(used, total, text) {
+  const wrap = el("div");
+  const f = total ? used / total : 0;
+  wrap.append(barNode(f, f > .9 ? "var(--bad)" : f > .75 ? "var(--warn)" : "var(--ns)"), el("span", null, text));
+  return wrap;
+}
+
+/* ---------- 折線 ---------- */
+function drawSpark(svg, data, lo, hi, color, unit) {
+  svg.replaceChildren();
+  const NS = "http://www.w3.org/2000/svg";
+  const W = 300, H = 64, padT = 6, padB = 6;
+  const mk = (t, a) => { const n = document.createElementNS(NS, t); for (const k in a) n.setAttribute(k, a[k]); return n; };
+  svg.appendChild(mk("line", { x1: 0, y1: H - padB, x2: W, y2: H - padB, stroke: "rgba(255,255,255,.1)", "stroke-width": 1, "vector-effect": "non-scaling-stroke" }));
+  const pts = data.filter((v) => v != null);
+  if (pts.length < 2) { return; }
+  const max = Math.max(hi, ...pts), min = Math.min(lo, ...pts);
+  const span = Math.max(1e-6, max - min);
+  const step = W / (HISTORY - 1);
+  const x0 = W - (data.length - 1) * step;
+  let d = "", pen = false;
+  data.forEach((v, i) => {
+    if (v == null) { pen = false; return; }
+    const x = x0 + i * step, y = H - padB - (v - min) / span * (H - padT - padB);
+    d += (pen ? "L" : "M") + x.toFixed(1) + " " + y.toFixed(1);
+    pen = true;
+  });
+  const path = mk("path", { d, fill: "none", "stroke-width": 1.8, "vector-effect": "non-scaling-stroke", "stroke-linejoin": "round" });
+  path.style.stroke = color; // CSS 變數要走 style，SVG 屬性不解析 var()
+  svg.appendChild(path);
+}
+function push(arr, v) { arr.push(v); while (arr.length > HISTORY) arr.shift(); }
+
+/* ---------- 畫面 ---------- */
+function renderHost(o) {
+  const h = o.host, p = h.process;
+  $("hostTag").textContent = (h.os_version && h.os_name && h.os_version.startsWith(h.os_name)) ? h.os_version : ((h.os_name || "") + " " + (h.os_version || ""));
+  const cpuCls = h.cpu_usage_pct >= 90 ? "bad" : h.cpu_usage_pct >= 70 ? "warn" : "ok";
+  const memFrac = h.mem_total_bytes ? h.mem_used_bytes / h.mem_total_bytes : 0;
+  const c = o.controller, e = o.engine;
+  setRows($("hostRows"), [
+    { label: "CPU 型號", value: h.cpu_brand || "—" },
+    { label: "核心", value: `${h.cpu_logical_cores} 邏輯` + (h.cpu_physical_cores ? ` ／ ${h.cpu_physical_cores} 實體` : "") },
+    { label: "CPU 使用率", value: pct(h.cpu_usage_pct), cls: cpuCls },
+    { label: "記憶體", node: memNode(h.mem_used_bytes, h.mem_total_bytes, `${fmtBytes(h.mem_used_bytes)} ／ ${fmtBytes(h.mem_total_bytes)}（${(memFrac * 100).toFixed(0)}%）`) },
+    { label: "controller CPU", value: pct(p.cpu_pct) },
+    { label: "controller 記憶體（RSS）", value: fmtBytes(p.rss_bytes) },
+    { label: "系統運行時間", value: fmtDur(h.system_uptime_s) },
+    { label: "controller 運行時間", value: fmtDur(p.uptime_s) },
+    { label: "Tunnel（cloudflared）", value: h.cloudflared_running ? "執行中" : "沒在跑", cls: h.cloudflared_running ? "ok" : "warn" },
+    { label: "SSE 連線數", value: String(c.sse_clients) },
+    { label: "DTLS 握手", value: e.handshakes ? `${e.handshakes} 次（${e.dtls_version || "?"}）` : "尚未握手" },
+    { label: "CoAP 往返／封包", value: e.rtt_us != null ? `${(e.rtt_us / 1000).toFixed(2)} ms ／ ${e.report_cbor_bytes} B（JSON ${e.report_json_bytes} B）` : "—" },
+    { label: "實驗資料庫", value: fmtBytes(c.db_bytes) },
+  ]);
+  $("cpuNow").textContent = pct(h.cpu_usage_pct);
+  $("cpuNow").className = cpuCls;
+}
+
+function tempClass(c) { return c >= 80 ? "bad" : c >= 65 ? "warn" : "ok"; }
+function renderPi(o) {
+  const pi = o.pi, d = pi.data || {};
+  const banner = $("piBanner");
+  banner.replaceChildren();
+  const stale = pi.reporting && (pi.age_ms == null || pi.age_ms > PI_STALE_MS);
+  $("piTag").textContent = pi.reporting ? "資料 " + fmtAge(pi.age_ms) + "前" : "";
+  if (!pi.reporting) {
+    banner.appendChild(el("p", "banner", "尚未收到 Pi 的數值：感知層沒連上、是舊版，或這個感知層不是跑在 Raspberry Pi 上（在 Windows 上跑模擬器時讀不到這些欄位）。"));
+  } else if (stale) {
+    banner.appendChild(el("p", "banner bad", "Pi 數值已超過 30 秒沒更新，下面是最後一次收到的值。"));
+  }
+  const t = d.temp_c10 != null ? d.temp_c10 / 10 : null;
+  const th = pi.throttle;
+  let thNode, thCls = "";
+  if (!pi.reporting) { thNode = "—"; }
+  else if (!th.available) { thNode = "此裝置不提供"; thCls = "dim"; }
+  else if (th.flags.length === 0) { thNode = `正常（0x${th.raw.toString(16)}）`; thCls = "ok"; }
+  else { thNode = th.flags.join("、"); thCls = th.any_now ? "bad" : "warn"; }
+  const uv = d.undervolt_alarm;
+  const memUsed = d.mem_total_mb != null && d.mem_avail_mb != null ? d.mem_total_mb - d.mem_avail_mb : null;
+  const wifiCls = d.wifi_dbm == null ? "" : d.wifi_dbm >= -60 ? "ok" : d.wifi_dbm >= -75 ? "warn" : "bad";
+  const r = d.radar;
+  const rows = [
+    { label: "SoC 溫度", value: t == null ? "—" : t.toFixed(1) + " °C", cls: t == null ? "" : tempClass(t) },
+    { label: "ARM 時脈", value: d.arm_mhz != null ? d.arm_mhz + " MHz" : "—" },
+    { label: "欠壓警報", value: uv == null ? "—" : uv ? "欠壓！" : "正常", cls: uv == null ? "" : uv ? "bad" : "ok" },
+    { label: "降頻旗標", value: String(thNode), cls: thCls },
+    { label: "負載（1／5／15 分）", value: d.load_x100 ? d.load_x100.map((x) => (x / 100).toFixed(2)).join(" ／ ") : "—" },
+    { label: "記憶體", node: memUsed != null ? memNode(memUsed, d.mem_total_mb, `${memUsed} ／ ${d.mem_total_mb} MB（可用 ${d.mem_avail_mb}）`) : null, value: "—" },
+    { label: "Wi-Fi", value: d.wifi_link != null || d.wifi_dbm != null ? `品質 ${d.wifi_link ?? "—"}／70，${d.wifi_dbm ?? "—"} dBm` : "—", cls: wifiCls },
+    { label: "Pi 運行時間", value: fmtDur(d.uptime_s) },
+    { label: "FR24 雷達 feed", value: r ? (r.feed_connected ? "已連線" : "未連線") : "讀不到", cls: r ? (r.feed_connected ? "ok" : "bad") : "dim" },
+    { label: "FR24 接收器", value: r && r.rx_connected != null ? (r.rx_connected ? "已連接" : "沒連接") : "—", cls: r && r.rx_connected != null ? (r.rx_connected ? "ok" : "bad") : "" },
+    { label: "追蹤中的飛機", value: r && r.aircraft_tracked != null ? r.aircraft_tracked + " 架" : "—" },
+    { label: "資料多舊", value: pi.reporting ? fmtAge(pi.age_ms) : "—", cls: !pi.reporting ? "" : stale ? "bad" : "ok" },
+  ];
+  if (r && r.shutdown_stuck) rows.splice(9, 0, { label: "FR24 關機卡住", value: "是", cls: "bad" });
+  setRows($("piRows"), rows.map((x) => (x.node === null ? { label: x.label, value: x.value } : x)));
+  $("tempNow").textContent = t == null ? "—" : t.toFixed(1) + " °C";
+  $("tempNow").className = t == null ? "" : tempClass(t);
+}
+
+function renderController(o) {
+  const e = o.engine, c = o.controller;
+  const age = e.last_report_age_ms;
+  $("ctlTag").textContent = "v" + c.version;
+  const cd = e.cooldown;
+  setRows($("ctlRows"), [
+    { label: "感知層", value: e.sensor_online ? "在線" : "離線", cls: e.sensor_online ? "ok" : "bad" },
+    { label: "最近一筆上報", value: age == null ? "—" : fmtAge(age) + "前" },
+    { label: "上報數／過期／版本不符", value: `${e.reports_received} ／ ${e.reports_stale} ／ ${e.reports_version_rejected}`, cls: e.reports_version_rejected ? "warn" : "" },
+    { label: "感知層版本／運行", value: e.sensor_version ? `${e.sensor_version} ／ ${fmtDur(e.sensor_uptime_s)}` : "—" },
+    { label: "未確認的下行指令", value: String(e.pending_commands) },
+    { label: "模式", value: e.mode === "smart" ? "智慧配時" : "固定配時" },
+    { label: "車道配置", value: e.layout === "after" ? "改善後" : "現況" },
+    { label: "情境（選擇／套用）", value: `${scn(e.scenario_desired)} ／ ${e.scenario_applied ? scn(e.scenario_applied) : "—"}` },
+    { label: "配時（固定／智慧最長／相位差）", value: `${e.timing.fixed_green_s} ／ ${e.timing.smart_max_green_s} ／ ${e.timing.fixed_offset_s} 秒` },
+    { label: "公開控制冷卻（救護車／情境）", value: `${cd.ambulance_s} ／ ${cd.scenario_s} 秒` },
+    { label: "限流被擋（累計）", value: String(c.rate_limited_total), cls: c.rate_limited_total ? "warn" : "" },
+    { label: "限流表記著的 IP", value: String(c.tracked_ips) },
+    { label: "模擬斷線", value: e.outage_left_s ? `進行中，剩 ${e.outage_left_s} 秒` : "沒有", cls: e.outage_left_s ? "warn" : "" },
+    { label: "救護車事件", value: e.ambulance_active ? "進行中" : "沒有" },
+    { label: "tick", value: String(e.tick) },
+  ]);
+}
+function scn(s) { return { peak_asymmetric: "尖峰不對稱", off_peak_balanced: "離峰均衡", surge: "突發壅塞" }[s] || s; }
+
+function renderLock(o) {
+  const locked = o.engine.controls_locked;
+  const b = $("lockBtn");
+  b.className = locked ? "locked" : "unlocked";
+  b.setAttribute("aria-pressed", String(locked));
+  b.disabled = busy.lock;
+  $("lockDot").className = "dot " + (locked ? "bad" : "ok");
+  $("lockTxt").textContent = locked ? "展示中：前台控制已鎖定（點此解鎖）" : "前台控制開放中（點此鎖定）";
+}
+
+function renderTimingForm(o) {
+  if (timingTouched) return;
+  fillTiming(o.engine.timing);
+}
+function fillTiming(t) {
+  $("tFixed").value = String(t.fixed_green_s);
+  $("tSmart").value = String(t.smart_max_green_s);
+  $("tOffset").value = String(t.fixed_offset_s);
+}
+
+function render(o) {
+  lastOverview = o;
+  $("who").textContent = o.identity.kind === "local" ? "本機" : o.identity.label;
+  $("who").title = o.identity.kind === "owner" ? "站長" : o.identity.kind === "nkust" ? "學校帳號" : "本機直接連線";
+  renderHost(o); renderPi(o); renderController(o); renderLock(o); renderTimingForm(o);
+  push(hist.cpu, o.host.cpu_usage_pct);
+  const t = o.pi.data && o.pi.data.temp_c10 != null ? o.pi.data.temp_c10 / 10 : null;
+  push(hist.temp, t);
+  drawSpark($("cpuSpark"), hist.cpu, 0, 100, "var(--ns)");
+  drawSpark($("tempSpark"), hist.temp, 30, 80, "var(--ew)");
+}
+
+/* ---------- 連線 ---------- */
+let failures = 0;
+function setConn(ok, text) {
+  $("connDot").className = "dot " + (ok ? "ok" : failures >= 3 ? "bad" : "warn");
+  $("connTxt").textContent = text;
+}
+async function poll() {
+  try {
+    const res = await fetch("/api/admin/overview", { cache: "no-store", credentials: "same-origin" });
+    if (!res.ok) throw new Error("HTTP " + res.status);
+    render(await res.json());
+    failures = 0;
+    setConn(true, "已連線（每 2 秒更新）");
+  } catch (err) {
+    failures++;
+    setConn(false, failures >= 3 ? "連線中斷，重試中…" : "重試中…");
+  }
+}
+
+/* ---------- 操作 ---------- */
+async function post(path, body) {
+  const init = { method: "POST", cache: "no-store", credentials: "same-origin", headers: {} };
+  if (body !== undefined) { init.headers["content-type"] = "application/json"; init.body = JSON.stringify(body); }
+  const res = await fetch(path, init);
+  let data = null;
+  try { data = await res.json(); } catch (_) { /* 沒有本文 */ }
+  return { ok: res.ok, status: res.status, data };
+}
+function say(id, text, cls) { const m = $(id); m.textContent = text; m.className = "msg " + (cls || ""); }
+function errText(r) {
+  if (r.status === 404) return "登入已失效（請重新整理頁面）";
+  return (r.data && r.data.message) ? r.data.message : "失敗（HTTP " + r.status + "）";
+}
+
+$("lockBtn").addEventListener("click", async () => {
+  if (!lastOverview || busy.lock) return;
+  busy.lock = true; $("lockBtn").disabled = true;
+  const want = !lastOverview.engine.controls_locked;
+  try {
+    const r = await post("/api/admin/lock", { locked: want });
+    if (!r.ok) say("opMsg", errText(r), "bad");
+    else say("opMsg", r.data.message, "ok");
+  } catch (_) { say("opMsg", "送出失敗，請檢查連線", "bad"); }
+  busy.lock = false;
+  await poll();
+});
+
+function fillSelect(id, from, to, step, suffix) {
+  const s = $(id);
+  for (let v = from; v <= to; v += step) { const o = el("option", null, v + (suffix || "")); o.value = String(v); s.appendChild(o); }
+}
+fillSelect("tFixed", 15, 60, 5);
+fillSelect("tSmart", 30, 90, 10);
+fillSelect("tOffset", 0, 60, 5);
+for (const id of ["tFixed", "tSmart", "tOffset"]) $(id).addEventListener("change", () => { timingTouched = true; });
+$("timingSync").addEventListener("click", () => { timingTouched = false; if (lastOverview) fillTiming(lastOverview.engine.timing); say("timingMsg", ""); });
+$("timingBtn").addEventListener("click", async () => {
+  const body = { fixed_green_s: +$("tFixed").value, smart_max_green_s: +$("tSmart").value, fixed_offset_s: +$("tOffset").value };
+  $("timingBtn").disabled = true;
+  try {
+    const r = await post("/api/admin/timing", body);
+    if (r.ok) { timingTouched = false; say("timingMsg", r.data.message, "ok"); } else say("timingMsg", errText(r), "bad");
+  } catch (_) { say("timingMsg", "送出失敗，請檢查連線", "bad"); }
+  $("timingBtn").disabled = false;
+  poll();
+});
+
+$("outageBtn").addEventListener("click", async () => {
+  $("outageBtn").disabled = true;
+  try {
+    const r = await post("/api/admin/sensor-outage");
+    say("opMsg", r.ok ? r.data.message : errText(r), r.ok ? "ok" : "bad");
+  } catch (_) { say("opMsg", "送出失敗，請檢查連線", "bad"); }
+  $("outageBtn").disabled = false;
+  poll();
+});
+
+/* 重置要二次確認：第一次按進入「再按一次」狀態（4 秒內有效），第二次才送出 */
+let resetTimer = null;
+function disarmReset() { clearTimeout(resetTimer); resetTimer = null; $("resetBtn").classList.remove("armed"); $("resetBtn").textContent = "重置展示"; }
+$("resetBtn").addEventListener("click", async () => {
+  if (resetTimer == null) {
+    $("resetBtn").classList.add("armed");
+    $("resetBtn").textContent = "再按一次確認重置";
+    say("opMsg", "重置會讓號誌與模擬從種子重來，車流、配置與配時都回到預設。", "warn");
+    resetTimer = setTimeout(() => { disarmReset(); say("opMsg", ""); }, 4000);
+    return;
+  }
+  disarmReset();
+  $("resetBtn").disabled = true;
+  try {
+    const r = await post("/api/admin/reset");
+    say("opMsg", r.ok ? r.data.message : errText(r), r.ok ? "ok" : "bad");
+    if (r.ok) timingTouched = false;
+  } catch (_) { say("opMsg", "送出失敗，請檢查連線", "bad"); }
+  $("resetBtn").disabled = false;
+  poll();
+});
+
+function fmtWait(v) { return v == null ? "—" : v.toFixed(1); }
+function renderExperiment(s) {
+  const box = $("expResult");
+  box.replaceChildren();
+  const p = el("p", "msg ok");
+  p.append(`實驗 #${s.id} 完成：${s.duration_s} 秒、種子 ${s.seed}。`);
+  const csv = el("a", null, "下載每秒時序 CSV");
+  csv.href = "/api/experiments/" + s.id + "/export?format=csv&table=ticks";
+  const veh = el("a", null, "逐車 CSV");
+  veh.href = "/api/experiments/" + s.id + "/export?format=csv&table=vehicles";
+  const list = el("a", null, "實驗列表（JSON）");
+  list.href = "/api/experiments";
+  list.target = "_blank"; list.rel = "noopener";
+  p.append(" ", csv, "　", veh, "　", list);
+  box.appendChild(p);
+  const tbl = el("table");
+  const head = el("tr");
+  for (const h of ["指標", "固定配時", "智慧配時"]) head.appendChild(el("th", null, h));
+  tbl.appendChild(head);
+  const f = s.fixed, m = s.smart;
+  const rows = [
+    ["到達車輛", f.arrived, m.arrived], ["通過車輛", f.passed, m.passed], ["未離開", f.unfinished, m.unfinished],
+    ["平均等待（秒）", fmtWait(f.avg_wait_s), fmtWait(m.avg_wait_s)],
+    ["P90 等待（秒）", fmtWait(f.p90_wait_s), fmtWait(m.p90_wait_s)],
+    ["最長等待（秒）", f.max_wait_s ?? "—", m.max_wait_s ?? "—"],
+    ["救護車（通過／排入）", `${f.ambulances_passed}／${f.ambulances}`, `${m.ambulances_passed}／${m.ambulances}`],
+    ["救護車平均（秒）", fmtWait(f.ambulance_avg_s), fmtWait(m.ambulance_avg_s)],
+    ["交織衝突", f.weaving_conflicts, m.weaving_conflicts],
+  ];
+  for (const r of rows) { const tr = el("tr"); r.forEach((c) => tr.appendChild(el("td", null, String(c)))); tbl.appendChild(tr); }
+  box.appendChild(tbl);
+  const t = s.timings;
+  box.appendChild(el("p", "msg dim", `實測耗時：模擬 ${t.simulate_ms.toFixed(0)} ms、寫入 ${t.store_ms.toFixed(0)} ms、分析 ${t.analyze_ms.toFixed(0)} ms；模擬速度約為即時的 ${t.speedup.toFixed(0)} 倍。智慧配時沒有優勢的指標照實呈現。`));
+}
+$("expBtn").addEventListener("click", async () => {
+  const dur = +$("eDur").value, seed = +$("eSeed").value;
+  if (!Number.isInteger(dur) || dur < 60 || dur > 3600) { say("expMsg", "秒數要是 60 到 3600 的整數", "bad"); return; }
+  if (!Number.isSafeInteger(seed) || seed < 0) { say("expMsg", "種子要是非負整數", "bad"); return; }
+  const btn = $("expBtn");
+  btn.disabled = true;
+  const m = $("expMsg"); m.className = "msg"; m.replaceChildren(el("span", "spin"), document.createTextNode("實驗執行中…（跑完才會回應）"));
+  $("expResult").replaceChildren();
+  try {
+    const r = await post("/api/admin/experiments/run", { scenario: $("eScenario").value, layout: $("eLayout").value, duration_s: dur, seed });
+    if (r.ok) { say("expMsg", ""); renderExperiment(r.data); } else say("expMsg", errText(r), "bad");
+  } catch (_) { say("expMsg", "送出失敗或連線中斷", "bad"); }
+  btn.disabled = false;
+});
+
+poll();
+setInterval(poll, POLL_MS);
+</script>
+</body>
+</html>

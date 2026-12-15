@@ -201,11 +201,18 @@ impl CoapClient {
                 debug!(path, mid, transmissions, "CoAP 重傳");
             }
             match tokio::time::timeout(wait, &mut rx).await {
-                Ok(Ok(incoming)) => return finish(incoming, started, transmissions),
-                Ok(Err(_)) => return Err(CoapError::Closed),
+                Ok(Ok(incoming)) => {
+                    record_retransmits(transmissions);
+                    return finish(incoming, started, transmissions);
+                }
+                Ok(Err(_)) => {
+                    record_retransmits(transmissions);
+                    return Err(CoapError::Closed);
+                }
                 Err(_) => {} // 逾時：進下一輪（重傳或放棄）
             }
         }
+        record_retransmits(transmissions);
         debug!(path, mid, transmissions, "CoAP 重傳用盡，放棄");
         Err(CoapError::Timeout { transmissions })
     }
@@ -223,6 +230,12 @@ impl CoapClient {
         reply_rx.await.map_err(|_| CoapError::Closed)??;
         Ok(())
     }
+}
+
+/// 回報 OpenTelemetry 的重傳計數：第一次送出不算，之後每多送一次算一次重傳。
+fn record_retransmits(transmissions: u32) {
+    crate::telemetry::instruments()
+        .record_coap_retransmits(u64::from(transmissions.saturating_sub(1)));
 }
 
 /// 把背景 task 轉來的訊息變成 `post` 的結果。
