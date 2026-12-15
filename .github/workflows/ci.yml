@@ -33,13 +33,6 @@ jobs:
           shared-key: backend
           # 測試失敗時也存快取，重跑才不必重編 DuckDB
           cache-on-failure: true
-      # link 的「偽造來源 ClientHello 洪水」測試會在本機迴圈快速灌 300 個封包。
-      # Linux 預設的 UDP 接收緩衝區（約 208 KB）依 skb 實際佔用計算，只裝得下約 90 個封包，
-      # 洪水封包被內核丟掉而湊不滿 128 個；Windows 的緩衝區算法寬鬆所以本機沒事。放大預設值讓測試在 runner 上可重現。
-      - name: 放大 UDP 接收緩衝區
-        run: |
-          sudo sysctl -w net.core.rmem_max=33554432 net.core.rmem_default=8388608
-          nstat -nz >/dev/null 2>&1 || true
       - run: cargo fmt --all -- --check
       - run: >
           cargo clippy
@@ -47,11 +40,15 @@ jobs:
           --all-targets -- -D warnings
       - run: >
           cargo test
-          -p signalforge-shared -p signalforge-controller -p signalforge-link -p signalforge-simulator
+          -p signalforge-shared -p signalforge-controller -p signalforge-simulator
           --no-fail-fast
-      - name: UDP 統計（診斷用）
-        if: always()
-        run: nstat -az UdpInErrors UdpRcvbufErrors || true
+      # link 的「偽造來源 ClientHello 洪水」測試要在 5 秒存活期內處理 128 個以上的握手。
+      # 推測是 debug 建置的純 Rust 密碼學太慢、2 核心 runner 趕不上（已排除丟封包：UdpInErrors = 0，
+      # 但未驗證池子湊不滿 128）；只把依賴套件（密碼學）開 opt-level 2，本專案的程式碼維持 debug。
+      - name: 測試 link（依賴套件開最佳化）
+        run: >
+          cargo test -p signalforge-link --no-fail-fast
+          --config 'profile.dev.package."*".opt-level=2'
 
   # 儀表板（WASM）：clippy 與主機端純邏輯測試
   dashboard-check:
