@@ -1,0 +1,128 @@
+# SignalForge CI：全部跑在 GitHub 代管的 runner 上（不用 self-hosted），不需要任何 secrets。
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  # 後端四個 crate：格式、clippy、測試
+  check:
+    name: fmt / clippy / test（後端）
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: backend
+      - run: cargo fmt --all -- --check
+      - run: >
+          cargo clippy
+          -p signalforge-shared -p signalforge-controller -p signalforge-link -p signalforge-simulator
+          --all-targets -- -D warnings
+      - run: >
+          cargo test
+          -p signalforge-shared -p signalforge-controller -p signalforge-link -p signalforge-simulator
+
+  # 儀表板（WASM）：clippy 與主機端純邏輯測試
+  dashboard-check:
+    name: clippy / test（儀表板）
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: dashboard
+      - run: >
+          cargo clippy -p signalforge-dashboard
+          --target wasm32-unknown-unknown --all-targets -- -D warnings
+      - run: cargo test -p signalforge-dashboard
+
+  # 給 Raspberry Pi 3（aarch64 Debian 12）：musl 靜態連結
+  simulator-pi:
+    name: simulator（aarch64-unknown-linux-musl）
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-unknown-linux-musl
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: simulator-pi
+      - run: cargo build --release -p signalforge-simulator --target aarch64-unknown-linux-musl
+      - name: 檢查產物
+        run: |
+          f=target/aarch64-unknown-linux-musl/release/signalforge-simulator
+          ls -l "$f"
+          file "$f" || true
+          sha256sum "$f"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: signalforge-simulator-aarch64-linux-musl
+          path: target/aarch64-unknown-linux-musl/release/signalforge-simulator
+          if-no-files-found: error
+
+  # 桌機正式執行用：Windows x64
+  controller-windows:
+    name: controller（Windows x64）
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: controller-windows
+      - run: cargo build --release -p signalforge-controller
+      - uses: actions/upload-artifact@v7
+        with:
+          name: signalforge-controller-windows-x64
+          path: target/release/signalforge-controller.exe
+          if-no-files-found: error
+
+  # 儀表板 WASM：Trunk release 建置（版本對齊 docs/TECH-VERSIONS.md）
+  dashboard-build:
+    name: 儀表板 WASM（Trunk）
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: dashboard-build
+      - uses: jetli/trunk-action@v0.5.1
+        with:
+          version: v0.22.2
+      - run: trunk build --release
+        working-directory: crates/dashboard
+      - uses: actions/upload-artifact@v7
+        with:
+          name: signalforge-dashboard-dist
+          path: crates/dashboard/dist
+          if-no-files-found: error
