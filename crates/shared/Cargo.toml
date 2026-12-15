@@ -1,0 +1,19 @@
+[package]
+name = "signalforge-shared"
+description = "SignalForge 模擬核心與共用型別（Pi、桌機、WASM 三邊共用）"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde.workspace = true
+rand_core.workspace = true
+rand_chacha.workspace = true
+libm.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+
+[lints]
+workspace = true

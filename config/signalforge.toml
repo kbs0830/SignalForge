@@ -1,0 +1,51 @@
+# SignalForge controller 設定。這裡列的都是預設值（即規格定案值），刪掉任何一行結果不變。
+# 環境變數可以覆寫任何欄位：SF__區段__欄位=值，例如 SF__SIM__SEED=42。
+# 機密（DTLS 金鑰、管理 token）不寫在這個檔，一律用環境變數。
+
+[server]
+# 只綁本機：對外一律經 Cloudflare Tunnel
+bind = "127.0.0.1:8787"
+# 儀表板靜態檔（在 crates/dashboard 執行 trunk build --release 產生）
+static_dir = "crates/dashboard/dist"
+
+[timing]
+yellow_s = 3
+all_red_s = 1
+min_green_s = 10
+max_green_s = 60
+# 智慧配時：green = clamp(base_green_s + 排隊數 × per_vehicle_s, min, max)
+base_green_s = 10
+per_vehicle_s = 2
+# 固定配時（對照組）每個方向的綠燈秒數
+fixed_green_s = 30
+# 對向排隊超過這個數量就提前切換
+early_switch_queue = 15
+# 本向清空時，要對向有車或有行人在等才提早結束；兩邊都沒車就留在綠燈
+early_end_requires_demand = true
+pedestrian_s = 15
+pedestrian_min_s = 5
+ambulance_green_s = 15
+# 固定配時是純對照組，不做救護車優先
+fixed_mode_ambulance_priority = false
+
+[sim]
+# 即時展示的亂數種子。reset 後從同一顆種子重跑，彩排每次看到的車流都一樣
+seed = 20261222
+scenario = "peak_asymmetric" # peak_asymmetric | off_peak_balanced | surge
+mode = "smart"               # smart | fixed
+# 綠燈每幾秒放行一輛
+discharge_headway_s = 2
+surge_duration_s = 60
+surge_lambda = 0.8
+# 每秒隨機觸發的機率，0 表示只由儀表板按鈕觸發
+random_pedestrian_per_s = 0.0
+random_ambulance_per_s = 0.0
+
+[limits]
+# 控制端點每個 IP：每分鐘 60 次、瞬間最多 10 次
+per_ip_per_minute = 60
+per_ip_burst = 10
+# 救護車與情境切換的全站冷卻秒數
+cooldown_s = 20
+# 保留多少秒的排隊歷史給折線圖
+history_len = 300
