@@ -1,0 +1,20 @@
+# SignalForge 儀表板的 Trunk 設定
+[build]
+target = "index.html"
+dist = "dist"
+public_url = "/"
+# 一律用根目錄 Cargo.toml 的 wasm-release profile（opt-level z、panic abort、LTO）。
+# 開發時想要快速重編：trunk serve --cargo-profile dev
+cargo_profile = "wasm-release"
+
+[tools]
+tailwindcss = "4.3.5"
+
+[serve]
+addresses = ["127.0.0.1"]
+port = 8080
+open = false
+
+# 開發時把 /api/ 轉給本機 controller
+[[proxy]]
+backend = "http://127.0.0.1:8787/api/"

@@ -1,0 +1,44 @@
+[package]
+name = "signalforge-dashboard"
+description = "SignalForge 儀表板：Leptos WASM 前端"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+signalforge-shared.workspace = true
+leptos.workspace = true
+wasm-bindgen.workspace = true
+wasm-bindgen-futures.workspace = true
+js-sys.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+gloo-net.workspace = true
+console_error_panic_hook.workspace = true
+
+[dependencies.web-sys]
+workspace = true
+features = [
+    "CanvasGradient",
+    "CanvasRenderingContext2d",
+    "console",
+    "CssStyleDeclaration",
+    "Document",
+    "Element",
+    "Event",
+    "EventSource",
+    "EventTarget",
+    "HtmlCanvasElement",
+    "HtmlDivElement",
+    "HtmlElement",
+    "MediaQueryList",
+    "MessageEvent",
+    "Performance",
+    "RequestCache",
+    "TextMetrics",
+    "Window",
+]
+
+[lints]
+workspace = true
