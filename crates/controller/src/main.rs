@@ -96,8 +96,10 @@ async fn run() -> Result<()> {
         "實驗儲存就緒（SQLite WAL）"
     );
 
+    // 模擬斷線用的入口閘門：從 DTLS server 取出，交給引擎開關
+    let inbound_gate = coap_server.inbound_gate();
     let (engine, handle) = Engine::new(&cfg, coap::LINK);
-    tokio::spawn(engine.run());
+    tokio::spawn(engine.with_inbound_gate(inbound_gate).run());
     let (coap_local, _coap_tasks) = coap::start(coap_server, handle.clone());
 
     let app = http::router(handle, experiments, admin, &cfg);

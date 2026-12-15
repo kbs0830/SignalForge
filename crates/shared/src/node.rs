@@ -138,6 +138,7 @@ impl SensorNode {
                 .map(|n| u16::try_from(n).unwrap_or(u16::MAX))
                 .collect(),
             lane_heads: self.sim.lane_heads(),
+            traffic_applied: Some(self.sim.traffic_settings()),
             departed: out
                 .departures
                 .iter()
@@ -178,6 +179,11 @@ impl SensorNode {
                 CommandKind::SetScenario(s) => self.sim.set_scenario(s),
                 CommandKind::SpawnAmbulance(dir) => {
                     self.sim.spawn_ambulance(dir);
+                }
+                CommandKind::SetTraffic(t) => {
+                    // 同步更新基準設定：之後 Reset 重建模擬時沿用目前的車流設定
+                    self.cfg.apply_traffic(&t);
+                    self.sim.set_traffic(&t);
                 }
             }
             self.applied_command_id = cmd.id;
@@ -405,5 +411,48 @@ mod tests {
         n.apply_ack(&restarted);
         assert_eq!(n.applied_command_id, 1);
         assert_eq!(n.sim().scenario(), Scenario::Surge);
+    }
+
+    #[test]
+    fn 車流設定經下行指令套用_上報回報實際套用中的設定_reset_後仍沿用() {
+        use crate::traffic::TrafficSettings;
+        let mut n = node();
+        let first = n.tick(0).report;
+        assert_eq!(first.traffic_applied, Some(TrafficSettings::default()));
+
+        let want = TrafficSettings {
+            volume_pct: 150,
+            turn_left_pct: 25,
+            turn_right_pct: 15,
+            lanes_per_approach: 3,
+            random_pedestrians: true,
+            random_ambulances: true,
+        };
+        n.apply_ack(&ack(
+            1,
+            NS_GREEN,
+            vec![DownCommand {
+                id: 1,
+                kind: CommandKind::SetTraffic(want),
+            }],
+        ));
+        let t = n.tick(0);
+        assert_eq!(t.report.traffic_applied, Some(want));
+        assert_eq!(t.report.lanes_per_approach, 3);
+        assert_eq!(t.report.lane_queues.len(), 12);
+        let h = n.health(0, 0, "x");
+        assert_eq!(h.lanes_per_approach, Some(3));
+        assert_eq!((h.turn_left_pm, h.turn_right_pm), (Some(250), Some(150)));
+
+        // 同一批指令重送不會再套一次；reset 重建模擬後仍是剛套用的設定
+        n.apply_ack(&ack(
+            2,
+            NS_GREEN,
+            vec![DownCommand {
+                id: 2,
+                kind: CommandKind::Reset,
+            }],
+        ));
+        assert_eq!(n.tick(0).report.traffic_applied, Some(want));
     }
 }

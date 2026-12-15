@@ -209,9 +209,11 @@ pub const fn signal_name(state: SignalState) -> &'static str {
     }
 }
 
-/// 實驗用的車流設定：呼叫端給的車道與轉向設定，但隨機行人與隨機救護車關掉（救護車改走固定時刻表）。
+/// 實驗用的車流設定：呼叫端給的車道與轉向設定，但隨機行人與隨機救護車關掉（救護車改走固定時刻表），
+/// 車流量倍率固定 1.0。儀表板即時調整的車流設定（流量、轉向、車道數）不影響對照實驗。
 fn experiment_sim_config(base: &SimConfig) -> SimConfig {
     SimConfig {
+        volume: 1.0,
         random_pedestrian_per_s: 0.0,
         random_ambulance_per_s: 0.0,
         ..base.clone()

@@ -1034,6 +1034,10 @@ mod tests {
             critical_queues: PerDir::new(0, 0),
             departed: Vec::new(),
             report_seq: 0,
+            traffic_desired: Default::default(),
+            traffic_applied: None,
+            timing: Default::default(),
+            outage_left_s: 0,
         }
     }
 

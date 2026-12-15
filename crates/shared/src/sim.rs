@@ -30,6 +30,7 @@ use std::ops::Range;
 use serde::{Deserialize, Serialize};
 
 use crate::rng::SimRng;
+use crate::traffic::TrafficSettings;
 use crate::types::{Approach, Direction, PerDir, Scenario, Turn};
 
 /// 亂數串流編號：每種隨機來源各用一條，號誌怎麼切都不會改變到達序列。
@@ -57,6 +58,8 @@ pub struct SimConfig {
     pub random_ambulance_per_s: f64,
     /// 每個來向有幾條車道（1–3）。
     pub lanes_per_approach: u8,
+    /// 車流量倍率，乘在情境的到達率上（1.0 = 原本的到達率；儀表板的 50–200%）。
+    pub volume: f64,
     /// 左轉車占比（0–1）。
     pub turn_left: f64,
     /// 右轉車占比（0–1）；其餘直行。`turn_left + turn_right` 須小於 1。
@@ -74,6 +77,7 @@ impl Default for SimConfig {
             random_pedestrian_per_s: 0.0,
             random_ambulance_per_s: 0.0,
             lanes_per_approach: 2,
+            volume: 1.0,
             turn_left: 0.20,
             turn_right: 0.15,
             left_turn_headway_s: 4,
@@ -94,6 +98,9 @@ impl SimConfig {
                 Self::MAX_LANES,
                 self.lanes_per_approach
             ));
+        }
+        if !self.volume.is_finite() || self.volume <= 0.0 {
+            return Err(format!("volume 必須是正數（目前 {}）", self.volume));
         }
         for (name, v) in [
             ("turn_left", self.turn_left),
@@ -302,6 +309,55 @@ impl Intersection {
         self.lane_count as u8
     }
 
+    /// 目前實際套用中的車流設定（從模擬設定讀出）。
+    pub fn traffic_settings(&self) -> TrafficSettings {
+        TrafficSettings::from_sim(&self.cfg)
+    }
+
+    /// 執行中套用一組車流設定：流量、轉向比例、隨機事件馬上生效；車道數不同時重新分配排隊中的車。
+    /// 累計統計與亂數串流都不動。
+    pub fn set_traffic(&mut self, t: &TrafficSettings) {
+        self.cfg.apply_traffic(t);
+        self.set_lanes(t.lanes_per_approach);
+    }
+
+    /// 執行中改每來向車道數（夾在 1–3）。
+    ///
+    /// 每個來向把排隊中的車照原本的順序（到達順序）重新分到新的車道：轉向不變，
+    /// 每台依新車道數的用途（[`allowed_lanes`]）挑可走車道裡最短的那條，同長選編號小的；
+    /// 等待中的救護車仍排在 0 號車道隊首。每個來向的總排隊台數、累計統計都不變；
+    /// 既有車道保留放行計時，新增的車道從 0 開始。
+    pub fn set_lanes(&mut self, lanes: u8) {
+        let new_count = usize::from(lanes.clamp(SimConfig::MIN_LANES, SimConfig::MAX_LANES));
+        self.cfg.lanes_per_approach = new_count as u8;
+        if new_count == self.lane_count {
+            return;
+        }
+        self.lane_count = new_count;
+        for approach in Approach::ALL {
+            let old = std::mem::take(&mut self.lanes[approach.index()]);
+            let timers: Vec<u32> = old.iter().map(|l| l.since_release_s).collect();
+            let mut vehicles: Vec<Vehicle> = old.into_iter().flat_map(|l| l.queue).collect();
+            // 編號依到達順序遞增；救護車（排在 0 號車道隊首）排最前面
+            vehicles.sort_by_key(|v| (v.kind != VehicleKind::Ambulance, v.id));
+            self.lanes[approach.index()] = (0..new_count)
+                .map(|i| Lane {
+                    queue: VecDeque::new(),
+                    since_release_s: timers.get(i).copied().unwrap_or(0),
+                })
+                .collect();
+            for mut v in vehicles {
+                let lane = if v.kind == VehicleKind::Ambulance {
+                    0
+                } else {
+                    self.pick_lane(approach, v.turn)
+                };
+                v.lane = lane as u8;
+                self.lanes[approach.index()][lane].queue.push_back(v);
+            }
+        }
+    }
+
     /// 某軸的總排隊（該軸所有車道加總）。
     pub fn queue_len(&self, dir: Direction) -> u32 {
         dir.approaches()
@@ -423,7 +479,8 @@ impl Intersection {
             return l;
         }
         let axis_lanes = (2 * self.lane_count) as f64;
-        self.lambda_per_lane().map(|l| l * axis_lanes)
+        self.lambda_per_lane()
+            .map(|l| l * axis_lanes * self.cfg.volume)
     }
 
     /// 推進一秒。`green` 是這一秒可以放行的方向；`None` 表示兩向都不放行
@@ -1200,5 +1257,150 @@ mod tests {
             ..SimConfig::default()
         };
         assert!(cfg.validate().is_err());
+    }
+
+    /// 某來向每條車道的 (車輛編號, 轉向) 清單，隊首在前。
+    fn lane_contents(s: &Intersection, a: Approach) -> Vec<Vec<(u64, Turn)>> {
+        s.lanes[a.index()]
+            .iter()
+            .map(|l| l.queue.iter().map(|v| (v.id, v.turn)).collect())
+            .collect()
+    }
+
+    #[test]
+    fn 執行中改車道數_排隊台數與順序不變_車道用途正確() {
+        for (from, to) in [(2, 3), (3, 1), (1, 3), (3, 2), (2, 1), (1, 2), (2, 2)] {
+            let mut s = empty(cfg_lanes(from));
+            let mut rng = SimRng::new(7, 9);
+            for _ in 0..60 {
+                let a = Approach::ALL[(rng.next_f64() * 4.0) as usize % 4];
+                let t = Turn::ALL[(rng.next_f64() * 3.0) as usize % 3];
+                s.place(a, t);
+            }
+            let stats_before = (s.stats(Direction::NorthSouth), s.stats(Direction::EastWest));
+            let ids_before: Vec<Vec<u64>> = Approach::ALL
+                .map(|a| {
+                    let mut ids: Vec<u64> = lane_contents(&s, a)
+                        .into_iter()
+                        .flatten()
+                        .map(|(id, _)| id)
+                        .collect();
+                    ids.sort_unstable();
+                    ids
+                })
+                .to_vec();
+            let turns_before: std::collections::BTreeMap<u64, Turn> = Approach::ALL
+                .iter()
+                .flat_map(|&a| lane_contents(&s, a).into_iter().flatten())
+                .collect();
+
+            s.set_lanes(to);
+            assert_eq!(s.lanes_per_approach(), to);
+            assert_eq!(s.config().lanes_per_approach, to);
+            assert_eq!(
+                (s.stats(Direction::NorthSouth), s.stats(Direction::EastWest)),
+                stats_before,
+                "累計統計不歸零"
+            );
+            for (i, a) in Approach::ALL.into_iter().enumerate() {
+                let lanes = lane_contents(&s, a);
+                assert_eq!(lanes.len(), usize::from(to));
+                let mut ids: Vec<u64> = lanes.iter().flatten().map(|(id, _)| *id).collect();
+                ids.sort_unstable();
+                assert_eq!(ids, ids_before[i], "{a:?}：排隊台數與車輛不變 {from}→{to}");
+                for (li, lane) in lanes.iter().enumerate() {
+                    assert!(
+                        lane.windows(2).all(|w| w[0].0 < w[1].0),
+                        "{a:?} 車道 {li}：保持到達順序"
+                    );
+                    for &(id, turn) in lane {
+                        assert_eq!(turns_before[&id], turn, "轉向不變");
+                        assert!(
+                            allowed_lanes(to, turn).contains(&li),
+                            "{to} 車道時 {turn:?} 不能走車道 {li}"
+                        );
+                    }
+                    for v in &s.lanes[a.index()][li].queue {
+                        assert_eq!(usize::from(v.lane), li, "車輛記的車道要更新");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn 執行中改車道數_等待中的救護車仍在零號車道隊首() {
+        let mut s = empty(cfg_lanes(3));
+        for t in [Turn::Straight, Turn::Right, Turn::Left, Turn::Straight] {
+            s.place(Approach::North, t);
+            s.place(Approach::South, t);
+        }
+        let id = s.spawn_ambulance(Direction::NorthSouth).unwrap();
+        s.set_lanes(2);
+        let (amb_id, dir, _) = s.ambulance().expect("救護車還在");
+        assert_eq!((amb_id, dir), (id, Direction::NorthSouth));
+        let approach = s
+            .queued_vehicles()
+            .into_iter()
+            .find(|(_, v)| v.id == id)
+            .map(|(_, v)| v.approach)
+            .unwrap();
+        let front = s.lanes[approach.index()][0].queue.front().unwrap();
+        assert_eq!(front.id, id);
+        assert_eq!(front.lane, 0);
+        // 改完照樣能在綠燈通過
+        let out = s.tick(Some(Direction::NorthSouth));
+        assert!(
+            out.events
+                .iter()
+                .any(|e| matches!(e, SimEvent::AmbulancePassed { id: i, .. } if *i == id))
+        );
+    }
+
+    #[test]
+    fn 套用車流設定_流量倍率與隨機事件馬上生效() {
+        let mut s = sim(1, Scenario::PeakAsymmetric);
+        let base = s.lambda();
+        let t = TrafficSettings {
+            volume_pct: 150,
+            turn_left_pct: 30,
+            turn_right_pct: 10,
+            lanes_per_approach: 3,
+            random_pedestrians: true,
+            random_ambulances: true,
+        };
+        s.set_traffic(&t);
+        assert_eq!(s.traffic_settings(), t);
+        let now = s.lambda();
+        // 車道 2→3 與流量 ×1.5：每軸率 = 每車道率 × 6 × 1.5
+        assert!((now.ns - s.lambda_per_lane().ns * 6.0 * 1.5).abs() < 1e-12);
+        assert!(now.ns > base.ns * 2.0);
+        assert_eq!(s.config().turn_left, 0.30);
+        assert!(s.config().random_pedestrian_per_s > 0.0);
+    }
+
+    #[test]
+    fn 流量倍率讓到達變多() {
+        let arrived = |pct| {
+            let mut s = sim(3, Scenario::OffPeakBalanced);
+            s.set_traffic(&TrafficSettings {
+                volume_pct: pct,
+                ..TrafficSettings::default()
+            });
+            (0..600).for_each(|_| {
+                s.tick(None);
+            });
+            s.stats(Direction::NorthSouth).arrived + s.stats(Direction::EastWest).arrived
+        };
+        let (lo, mid, hi) = (arrived(50), arrived(100), arrived(200));
+        assert!(lo < mid && mid < hi, "{lo} {mid} {hi}");
+    }
+
+    #[test]
+    fn 預設流量倍率不改變既有到達序列() {
+        // volume = 1.0 時與沒有這個欄位之前一致：乘 1.0 不改變浮點數
+        let l = sim(5, Scenario::PeakAsymmetric).lambda();
+        let axis_lanes = 4.0;
+        assert_eq!(l.ns, Scenario::PeakAsymmetric.base_lambda().ns * axis_lanes);
     }
 }

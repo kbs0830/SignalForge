@@ -2,6 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::traffic::{TimingSetting, TrafficSettings};
 use crate::types::{Approach, Direction, Mode, PerDir, Scenario, SignalState, Turn};
 use crate::wire::DepartedVehicle;
 
@@ -31,6 +32,15 @@ pub struct AmbulanceView {
 pub struct Cooldowns {
     pub ambulance_s: u32,
     pub scenario_s: u32,
+    /// 車流設定、配時設定、模擬感知層斷線、重置各自獨立的全站冷卻。
+    #[serde(default)]
+    pub traffic_s: u32,
+    #[serde(default)]
+    pub timing_s: u32,
+    #[serde(default)]
+    pub outage_s: u32,
+    #[serde(default)]
+    pub reset_s: u32,
 }
 
 /// 一條車道的即時狀態（給儀表板畫車用）。
@@ -84,6 +94,18 @@ pub struct LiveState {
     pub departed: Vec<DepartedVehicle>,
     #[serde(default)]
     pub report_seq: u32,
+    /// 使用者按下去的車流設定（還沒被感知層套用前，與 `traffic_applied` 可能不同）。
+    #[serde(default)]
+    pub traffic_desired: TrafficSettings,
+    /// 感知層回報的、實際套用中的車流設定；舊版感知層不回報就是 `None`。
+    #[serde(default)]
+    pub traffic_applied: Option<TrafficSettings>,
+    /// 目前生效的配時設定（從下一個時相開始生效）。
+    #[serde(default)]
+    pub timing: TimingSetting,
+    /// 模擬感知層斷線還剩幾秒；0 = 沒有在斷線。
+    #[serde(default)]
+    pub outage_left_s: u32,
 }
 
 /// 排隊歷史的一個點（每秒一筆），用來畫折線圖。

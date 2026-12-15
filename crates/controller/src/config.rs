@@ -129,10 +129,13 @@ pub struct LimitsConfig {
     /// 控制端點每個 IP 每分鐘可用的次數與瞬間上限。
     pub per_ip_per_minute: u32,
     pub per_ip_burst: u32,
-    /// 救護車與情境切換的全站冷卻秒數。
+    /// 救護車、情境切換、重置、車流設定、配時設定的全站冷卻秒數（各自獨立計算）。
     pub cooldown_s: u32,
     /// 保留多少秒的排隊歷史給折線圖。
     pub history_len: usize,
+    /// 模擬感知層斷線：持續秒數與全站冷卻秒數。
+    pub outage_s: u32,
+    pub outage_cooldown_s: u32,
 }
 
 impl Default for LimitsConfig {
@@ -142,6 +145,8 @@ impl Default for LimitsConfig {
             per_ip_burst: 10,
             cooldown_s: 20,
             history_len: 300,
+            outage_s: 10,
+            outage_cooldown_s: 60,
         }
     }
 }

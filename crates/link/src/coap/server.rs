@@ -239,6 +239,11 @@ impl CoapServer {
         self.dtls.local_addr()
     }
 
+    /// 底下 DTLS server 的入口閘門（見 [`DtlsServer::inbound_gate`]）：設成 `true` 就丟掉所有收到的 datagram。
+    pub fn inbound_gate(&self) -> std::sync::Arc<std::sync::atomic::AtomicBool> {
+        self.dtls.inbound_gate()
+    }
+
     /// 訂閱 DTLS 連線事件（握手完成、拒絕、關閉），原樣轉出。要在握手前訂閱才收得到該次事件。
     pub fn subscribe(&self) -> broadcast::Receiver<ServerEvent> {
         self.dtls.subscribe()

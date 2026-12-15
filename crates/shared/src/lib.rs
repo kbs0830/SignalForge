@@ -3,6 +3,7 @@
 //! - [`types`]：方向、號誌狀態、模式、情境
 //! - [`sim`]：路口車流模擬核心（即時與實驗批次共用）
 //! - [`node`]：感知節點邏輯（不含網路）
+//! - [`traffic`]：即時可調的車流設定與配時設定
 //! - [`wire`]：Pi ↔ controller 的訊息
 //! - [`api`]：controller ↔ 儀表板的 HTTP／SSE 資料格式
 
@@ -10,6 +11,7 @@ pub mod api;
 pub mod node;
 pub mod rng;
 pub mod sim;
+pub mod traffic;
 pub mod types;
 pub mod wire;
 

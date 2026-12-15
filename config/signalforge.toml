@@ -55,10 +55,13 @@ left_turn_headway_s = 4  # 許可式左轉：對向還有直行或右轉車在�
 # 控制端點每個 IP：每分鐘 60 次、瞬間最多 10 次
 per_ip_per_minute = 60
 per_ip_burst = 10
-# 救護車、情境切換、重置的全站冷卻秒數
+# 救護車、情境切換、重置、車流設定、配時設定的全站冷卻秒數（各自獨立計算）
 cooldown_s = 20
 # 保留多少秒的排隊歷史給折線圖
 history_len = 300
+# 模擬感知層斷線：controller 丟掉感知層 datagram 的秒數，與這個操作的全站冷卻秒數
+outage_s = 10
+outage_cooldown_s = 60
 
 [storage]
 # 對照實驗的資料夾：signalforge.db（SQLite，WAL）與 experiments/<編號>/ 底下的 Parquet、CSV 匯出檔。

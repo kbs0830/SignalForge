@@ -16,7 +16,7 @@ use std::io;
 use std::net::{IpAddr, SocketAddr};
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use base64::Engine as _;
@@ -1030,6 +1030,7 @@ pub struct DtlsServer {
     incoming: mpsc::Receiver<(SocketAddr, Vec<u8>)>,
     events: broadcast::Sender<ServerEvent>,
     local_addr: SocketAddr,
+    inbound_gate: Arc<AtomicBool>,
 }
 
 impl fmt::Debug for DtlsServer {
@@ -1049,14 +1050,29 @@ impl DtlsServer {
         let (cmd_tx, cmd_rx) = mpsc::channel(64);
         let (app_tx, app_rx) = mpsc::channel(1024);
         let (ev_tx, _) = broadcast::channel(64);
-        tokio::spawn(server_task(socket, shared, cmd_rx, app_tx, ev_tx.clone()));
+        let inbound_gate = Arc::new(AtomicBool::new(false));
+        tokio::spawn(server_task(
+            socket,
+            shared,
+            cmd_rx,
+            app_tx,
+            ev_tx.clone(),
+            inbound_gate.clone(),
+        ));
         info!(addr = %local_addr, "DTLS server 開始監聽");
         Ok(Self {
             cmd: cmd_tx,
             incoming: app_rx,
             events: ev_tx,
             local_addr,
+            inbound_gate,
         })
+    }
+
+    /// 入口閘門：設成 `true` 時，socket 收到的所有 datagram 在進入 DTLS 之前就丟掉
+    /// （握手封包、資料封包一視同仁，像真的斷線）；設回 `false` 就恢復。展示「模擬感知層斷線」用。
+    pub fn inbound_gate(&self) -> Arc<AtomicBool> {
+        self.inbound_gate.clone()
     }
 
     /// 實際綁定的位址。
@@ -1597,6 +1613,7 @@ async fn server_task(
     mut cmd_rx: mpsc::Receiver<ServerCmd>,
     app_tx: mpsc::Sender<(SocketAddr, Vec<u8>)>,
     events: broadcast::Sender<ServerEvent>,
+    inbound_gate: Arc<AtomicBool>,
 ) {
     let mut state = ServerState::new(shared);
     let mut rbuf = vec![0u8; 4096];
@@ -1610,6 +1627,8 @@ async fn server_task(
 
         tokio::select! {
             r = socket.recv_from(&mut rbuf) => match r {
+                // 閘門關著（模擬斷線）：datagram 進 DTLS 之前就丟掉
+                Ok(_) if inbound_gate.load(Ordering::Relaxed) => {}
                 Ok((n, peer)) => {
                     touched = state
                         .on_datagram(peer, &rbuf[..n], Instant::now())

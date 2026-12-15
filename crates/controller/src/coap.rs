@@ -237,12 +237,17 @@ mod tests {
     }
 
     async fn start_controller() -> Rig {
+        start_controller_with(&Config::default()).await
+    }
+
+    async fn start_controller_with(cfg: &Config) -> Rig {
         let (server_cfg, sensor_cfg) = config_pair();
         let server = CoapServer::bind("127.0.0.1:0".parse().unwrap(), server_cfg)
             .await
             .unwrap();
-        let (engine, handle) = Engine::new(&Config::default(), LINK);
-        let engine_task = tokio::spawn(engine.run());
+        let gate = server.inbound_gate();
+        let (engine, handle) = Engine::new(cfg, LINK);
+        let engine_task = tokio::spawn(engine.with_inbound_gate(gate).run());
         let (addr, mut tasks) = start(server, handle.clone());
         tasks.push(engine_task);
         Rig {
@@ -592,5 +597,82 @@ mod tests {
         )
         .await;
         assert_eq!(h.sensor.transport.unwrap().dtls_version, "DTLS 1.3");
+    }
+
+    #[tokio::test]
+    async fn 模擬斷線_期間丟掉所有封包_結束後恢復_重新握手次數加一() {
+        use crate::engine::Control;
+
+        let mut cfg = Config::default();
+        cfg.limits.outage_s = 4;
+        let rig = start_controller_with(&cfg).await;
+        let mut sensor = FakeSensor::connect(&rig, 77).await;
+        for _ in 0..3 {
+            sensor.step().await;
+        }
+        let h = wait_health(&rig.engine, Duration::from_secs(5), "握手一次", |h| {
+            h.sensor
+                .transport
+                .as_ref()
+                .is_some_and(|t| t.handshakes == 1)
+                && h.sensor.online
+        })
+        .await;
+        let received_before = h.sensor.reports_received;
+
+        rig.engine
+            .control(Control::SensorOutage)
+            .await
+            .unwrap()
+            .unwrap();
+
+        // 斷線期間：上報送出去沒有回應（datagram 在 DTLS 之前就被丟掉），controller 收不到
+        let out = sensor.node.tick(now_ms());
+        let err = sensor
+            .client
+            .post(
+                PATH_QUEUE,
+                &cbor::to_vec(&out.report),
+                Retransmit::single(Duration::from_millis(700)),
+            )
+            .await;
+        assert!(err.is_err(), "斷線期間不應該有回應：{err:?}");
+        let health = rig.engine.watch_health().borrow().clone();
+        assert_eq!(health.sensor.reports_received, received_before);
+
+        // 超過 5 秒沒上報 → 離線；丟掉舊連線重新握手也被丟掉，直到斷線結束
+        wait_health(&rig.engine, Duration::from_secs(8), "離線", |h| {
+            !h.sensor.online
+        })
+        .await;
+        let reconnect = Instant::now();
+        let fresh = loop {
+            match CoapClient::connect(rig.addr, rig.sensor_cfg.clone()).await {
+                Ok(client) => break client,
+                Err(_) if reconnect.elapsed() < Duration::from_secs(15) => {}
+                Err(e) => panic!("斷線結束後應能重新握手：{e}"),
+            }
+        };
+        let mut again = FakeSensor {
+            client: fresh,
+            node: sensor.node.clone(),
+            last_rtt_us: None,
+        };
+        again.step().await;
+        let h = wait_health(
+            &rig.engine,
+            Duration::from_secs(5),
+            "恢復並握手兩次",
+            |h| {
+                h.sensor.online
+                    && h.sensor
+                        .transport
+                        .as_ref()
+                        .is_some_and(|t| t.handshakes == 2)
+            },
+        )
+        .await;
+        assert!(h.sensor.reports_received > received_before);
+        assert_eq!(rig.engine.snapshot().await.unwrap().state.outage_left_s, 0);
     }
 }

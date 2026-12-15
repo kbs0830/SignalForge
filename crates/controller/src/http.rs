@@ -30,6 +30,7 @@ use signalforge_shared::api::{
     AmbulanceRequest, ApiError, ControlOk, ExperimentList, ExperimentRequest, ExportQuery, Health,
     ModeRequest, PEER_HIDDEN, ScenarioRequest,
 };
+use signalforge_shared::traffic::{TimingSetting, TrafficSettings};
 use tokio::io::AsyncReadExt;
 use tokio_stream::wrappers::{BroadcastStream, WatchStream};
 use tower_http::compression::CompressionLayer;
@@ -69,6 +70,9 @@ pub fn router(
         .route("/ambulance", post(ambulance))
         .route("/pedestrian", post(pedestrian))
         .route("/reset", post(reset))
+        .route("/traffic", post(set_traffic))
+        .route("/timing", post(set_timing))
+        .route("/sensor-outage", post(sensor_outage))
         .route_layer(middleware::from_fn_with_state(limiter.clone(), rate_limit));
 
     // 執行實驗：先過每 IP 限流（外層），再驗管理 token（內層），最後才解析 body
@@ -216,6 +220,46 @@ async fn reset(State(app): State<AppState>) -> Response {
     control(&app, Control::Reset).await
 }
 
+/// 車流設定：一次送整組（volume_pct、turn_left_pct、turn_right_pct、lanes_per_approach、
+/// random_pedestrians、random_ambulances），一起生效。
+async fn set_traffic(
+    State(app): State<AppState>,
+    body: Result<Json<TrafficSettings>, JsonRejection>,
+) -> Response {
+    match body {
+        Ok(Json(t)) => control(&app, Control::SetTraffic(t)).await,
+        Err(e) => bad_body(
+            "需要整組車流設定：volume_pct、turn_left_pct、turn_right_pct、lanes_per_approach、random_pedestrians、random_ambulances",
+            &e,
+        ),
+    }
+}
+
+/// 配時設定：fixed_green_s、smart_max_green_s。
+async fn set_timing(
+    State(app): State<AppState>,
+    body: Result<Json<TimingSetting>, JsonRejection>,
+) -> Response {
+    match body {
+        Ok(Json(t)) => control(&app, Control::SetTiming(t)).await,
+        Err(e) => bad_body("需要 fixed_green_s 與 smart_max_green_s", &e),
+    }
+}
+
+/// 模擬感知層斷線（沒有 body）。
+async fn sensor_outage(State(app): State<AppState>) -> Response {
+    control(&app, Control::SensorOutage).await
+}
+
+fn bad_body(what: &str, e: &JsonRejection) -> Response {
+    api_error(
+        StatusCode::BAD_REQUEST,
+        "invalid_request",
+        format!("請求內容不合法（{what}）：{}", e.body_text()),
+        None,
+    )
+}
+
 async fn control(app: &AppState, c: Control) -> Response {
     match app.engine.control(c).await {
         Some(Ok(message)) => Json(ControlOk { ok: true, message }).into_response(),
@@ -229,6 +273,15 @@ async fn control(app: &AppState, c: Control) -> Response {
             StatusCode::CONFLICT,
             "ambulance_busy",
             "已有救護車事件進行中".to_owned(),
+            None,
+        ),
+        Some(Err(ControlError::Invalid(message))) => {
+            api_error(StatusCode::BAD_REQUEST, "invalid_request", message, None)
+        }
+        Some(Err(ControlError::SensorOutdated)) => api_error(
+            StatusCode::CONFLICT,
+            "sensor_outdated",
+            "感知層是舊版，還不支援車流設定，請先更新感知層".to_owned(),
             None,
         ),
         None => engine_unavailable(),
@@ -1187,5 +1240,147 @@ mod tests {
         let uri = format!("/api/experiments/{id}/export?format=csv&table=ticks");
         let (status, _, _) = send(&app, req("GET", &uri, None, None)).await;
         assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+
+    // ---------- 車流設定、配時設定、模擬斷線 ----------
+
+    const TRAFFIC_OK: &str = r#"{"volume_pct":150,"turn_left_pct":25,"turn_right_pct":15,"lanes_per_approach":3,"random_pedestrians":false,"random_ambulances":true}"#;
+
+    async fn post_json(
+        app: &TestApp,
+        uri: &str,
+        body: Option<&str>,
+    ) -> (StatusCode, HeaderMap, Bytes) {
+        send(app, req("POST", uri, None, body)).await
+    }
+
+    async fn live_state(app: &TestApp) -> signalforge_shared::api::LiveState {
+        let (status, _, body) = send(app, get_with("/api/state", "127.0.0.1:1", None)).await;
+        assert_eq!(status, StatusCode::OK);
+        serde_json::from_slice::<signalforge_shared::api::StateSnapshot>(&body)
+            .unwrap()
+            .state
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn 車流設定端點_合法_不合法_冷卻() {
+        let (app, _h) = live_app_with_sensor().await;
+
+        // 不合法：訊息要具體，狀態碼 400
+        for (body, expect) in [
+            (
+                r#"{"volume_pct":130,"turn_left_pct":20,"turn_right_pct":15,"lanes_per_approach":2,"random_pedestrians":false,"random_ambulances":false}"#,
+                "25%",
+            ),
+            (
+                r#"{"volume_pct":100,"turn_left_pct":40,"turn_right_pct":40,"lanes_per_approach":2,"random_pedestrians":false,"random_ambulances":false}"#,
+                "左轉＋右轉不可超過 70%",
+            ),
+            (
+                r#"{"volume_pct":100,"turn_left_pct":20,"turn_right_pct":15,"lanes_per_approach":4,"random_pedestrians":false,"random_ambulances":false}"#,
+                "車道數",
+            ),
+            (r#"{"volume_pct":100}"#, "整組車流設定"),
+            ("not json", "整組車流設定"),
+        ] {
+            let (status, _, bytes) = post_json(&app, "/api/control/traffic", Some(body)).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+            let e = api_error_of(&bytes);
+            assert_eq!(e.error, "invalid_request");
+            assert!(e.message.contains(expect), "{}", e.message);
+        }
+
+        // 合法：200、訊息是事件紀錄的文字；狀態裡有 desired 與冷卻
+        let (status, _, bytes) = post_json(&app, "/api/control/traffic", Some(TRAFFIC_OK)).await;
+        assert_eq!(status, StatusCode::OK);
+        let ok: ControlOk = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(
+            ok.message,
+            "車流設定：流量 150%、左轉 25%、右轉 15%、每向 3 車道、隨機救護車"
+        );
+        let st = live_state(&app).await;
+        assert_eq!(st.traffic_desired.volume_pct, 150);
+        assert!(st.traffic_desired.random_ambulances);
+        assert!(st.cooldown.traffic_s > 0);
+
+        // 冷卻中：429 ＋ Retry-After
+        let (status, headers, bytes) =
+            post_json(&app, "/api/control/traffic", Some(TRAFFIC_OK)).await;
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+        let e = api_error_of(&bytes);
+        assert_eq!(e.error, "cooldown");
+        assert!(e.retry_after_s.unwrap() > 0);
+        assert!(headers.contains_key(header::RETRY_AFTER));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn 配時設定端點_合法_不合法_冷卻() {
+        let (app, _h) = live_app_with_sensor().await;
+        for (body, expect) in [
+            (r#"{"fixed_green_s":10,"smart_max_green_s":60}"#, "固定配時"),
+            (r#"{"fixed_green_s":30,"smart_max_green_s":65}"#, "智慧配時"),
+            (r#"{"fixed_green_s":30}"#, "fixed_green_s"),
+        ] {
+            let (status, _, bytes) = post_json(&app, "/api/control/timing", Some(body)).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+            let e = api_error_of(&bytes);
+            assert_eq!(e.error, "invalid_request");
+            assert!(e.message.contains(expect), "{}", e.message);
+        }
+        let ok = r#"{"fixed_green_s":45,"smart_max_green_s":80}"#;
+        let (status, _, _) = post_json(&app, "/api/control/timing", Some(ok)).await;
+        assert_eq!(status, StatusCode::OK);
+        let st = live_state(&app).await;
+        assert_eq!(
+            (st.timing.fixed_green_s, st.timing.smart_max_green_s),
+            (45, 80)
+        );
+        assert!(st.cooldown.timing_s > 0);
+        let (status, _, bytes) = post_json(&app, "/api/control/timing", Some(ok)).await;
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(api_error_of(&bytes).error, "cooldown");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn 模擬斷線端點_成功一次_之後冷卻() {
+        let (app, _h) = live_app_with_sensor().await;
+        let (status, _, bytes) = post_json(&app, "/api/control/sensor-outage", None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(
+            serde_json::from_slice::<ControlOk>(&bytes)
+                .unwrap()
+                .message
+                .contains("模擬斷線開始")
+        );
+        let st = live_state(&app).await;
+        assert!(st.outage_left_s > 0 && st.outage_left_s <= 10);
+        assert!(st.cooldown.outage_s > 10, "冷卻 60 秒");
+        let (status, _, bytes) = post_json(&app, "/api/control/sensor-outage", None).await;
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(api_error_of(&bytes).error, "cooldown");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn reset_端點恢復車流與配時預設() {
+        let (app, _h) = live_app_with_sensor().await;
+        post_json(&app, "/api/control/traffic", Some(TRAFFIC_OK)).await;
+        post_json(
+            &app,
+            "/api/control/timing",
+            Some(r#"{"fixed_green_s":45,"smart_max_green_s":80}"#),
+        )
+        .await;
+        let (status, _, _) = post_json(&app, "/api/control/reset", None).await;
+        assert_eq!(status, StatusCode::OK);
+        let st = live_state(&app).await;
+        assert_eq!(
+            st.traffic_desired,
+            signalforge_shared::traffic::TrafficSettings::default()
+        );
+        assert_eq!(
+            st.timing,
+            signalforge_shared::traffic::TimingSetting::default()
+        );
+        assert!(st.cooldown.reset_s > 0);
     }
 }

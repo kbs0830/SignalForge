@@ -8,6 +8,7 @@
 use minicbor::{Decode, Encode};
 use serde::{Deserialize, Serialize};
 
+use crate::traffic::TrafficSettings;
 use crate::types::{Approach, Direction, PerDir, Scenario, SignalState, Turn};
 
 /// 等待中的救護車。
@@ -96,6 +97,10 @@ pub struct QueueReport {
     #[n(19)]
     #[cbor(default)]
     pub departed: Vec<DepartedVehicle>,
+    /// 感知層實際套用中的車流設定；舊版感知層沒有這個欄位就是 `None`。
+    #[n(20)]
+    #[cbor(default)]
+    pub traffic_applied: Option<TrafficSettings>,
 }
 
 impl QueueReport {
@@ -146,6 +151,9 @@ pub enum CommandKind {
     /// 救護車到達指定方向。
     #[n(2)]
     SpawnAmbulance(#[n(0)] Direction),
+    /// 套用一整組車流設定（流量、轉向、車道數、隨機事件）。
+    #[n(3)]
+    SetTraffic(#[n(0)] TrafficSettings),
 }
 
 /// 一筆下行指令。編號遞增，Pi 只套用比自己已套用編號更新的。
@@ -312,6 +320,15 @@ mod tests {
         let mut v = vec![CommandKind::Reset];
         v.extend(SCENARIOS.map(CommandKind::SetScenario));
         v.extend(DIRS.map(CommandKind::SpawnAmbulance));
+        v.push(CommandKind::SetTraffic(TrafficSettings::default()));
+        v.push(CommandKind::SetTraffic(TrafficSettings {
+            volume_pct: 200,
+            turn_left_pct: 40,
+            turn_right_pct: 30,
+            lanes_per_approach: 3,
+            random_pedestrians: true,
+            random_ambulances: true,
+        }));
         v
     }
 
@@ -348,6 +365,14 @@ mod tests {
                     turn: Turn::Left,
                 },
             ],
+            traffic_applied: Some(TrafficSettings {
+                volume_pct: 150,
+                turn_left_pct: 25,
+                turn_right_pct: 15,
+                lanes_per_approach: 2,
+                random_pedestrians: true,
+                random_ambulances: false,
+            }),
         }
     }
 
@@ -571,6 +596,7 @@ mod tests {
         let back: QueueReport = from_slice(&to_vec(&old)).unwrap();
         assert_eq!(back.seq, new.seq);
         assert_eq!(back.lanes_per_approach, 0);
+        assert_eq!(back.traffic_applied, None, "舊感知層沒有車流設定欄位");
         assert!(back.lane_queues.is_empty() && back.departed.is_empty());
         assert!(!back.has_lane_detail());
         assert_eq!(back.critical_lane_queues(), back.queues, "退回整軸台數");

@@ -140,6 +140,17 @@ impl Machine {
         self.state
     }
 
+    /// 執行中改配時：固定配時的每向綠燈與智慧配時的最長綠燈。
+    /// 綠燈秒數在時相開始時才算（[`Self::green_len`]），所以目前進行中的時相不受影響，從下一個時相開始生效。
+    pub fn set_green_limits(&mut self, fixed_green_s: u8, max_green_s: u8) {
+        self.cfg.fixed_green_s = fixed_green_s;
+        self.cfg.max_green_s = max_green_s;
+    }
+
+    pub const fn config(&self) -> &TimingConfig {
+        &self.cfg
+    }
+
     pub const fn phase_total_s(&self) -> u8 {
         self.phase_total_s
     }
