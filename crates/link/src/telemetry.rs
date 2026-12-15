@@ -178,18 +178,19 @@ pub fn init_with(service_name: &'static str, endpoint: Option<&str>) -> Guard {
             global::set_tracer_provider(providers.tracer.clone());
             global::set_meter_provider(providers.meter.clone());
             registry.with(OpenTelemetryLayer::new(tracer)).init();
+            // 不記端點網址：可能含帳密或內部位址
             tracing::info!(
                 service = service_name,
-                endpoint,
                 "OpenTelemetry 匯出已啟用（OTLP HTTP／protobuf）"
             );
             Guard {
                 providers: Some(providers),
             }
         }
-        Err(e) => {
+        Err(_) => {
             registry.init();
-            tracing::warn!(error = %e, "{ENV_ENDPOINT} 設定無法使用，不匯出 OpenTelemetry");
+            // 錯誤內容可能帶出端點網址，所以只記結果
+            tracing::warn!("{ENV_ENDPOINT} 設定無法使用，不匯出 OpenTelemetry");
             Guard { providers: None }
         }
     }
