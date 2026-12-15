@@ -10,6 +10,12 @@
 //!
 //! 後台操作**不受 20 秒冷卻與控制鎖限制**（引擎收到 `admin` 標記），但每種操作有 2 秒防連點；
 //! 沒有每 IP 限流（身分已經驗過）。
+//!
+//! 防跨站請求偽造（CSRF）：本機請求不需登入就放行，所以桌機上任何網頁都能對 `127.0.0.1` 送表單；
+//! 因此所有非 GET 的後台請求都要帶 [`CSRF_HEADER`]（跨站的簡單請求帶不了自訂標頭，
+//! 要帶就得先過 CORS 預檢，而本服務不開 CORS），且 `Sec-Fetch-Site` 有的話必須是 `same-origin`。
+//!
+//! 權限：`@nkust.edu.tw` 帳號與站長一樣可以操作（使用者 2026-12-15 決定，見 PLAN）。
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -17,8 +23,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use axum::extract::rejection::JsonRejection;
-use axum::extract::{Extension, State};
-use axum::http::{HeaderName, StatusCode, header};
+use axum::extract::{Extension, Request, State};
+use axum::http::{HeaderName, Method, StatusCode, header};
+use axum::middleware::{self, Next};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
@@ -39,6 +46,9 @@ use crate::http::{
 
 /// 後台頁面（單一 HTML，CSS／JS 內嵌，不載入任何外部資源）。
 const ADMIN_HTML: &str = include_str!("../assets/admin.html");
+
+/// 後台頁面送出操作時帶的標頭（值固定為 `1`），用來擋跨站請求偽造。
+pub const CSRF_HEADER: &str = "x-signalforge-admin";
 
 /// 同一種後台操作的最短間隔（防連點）。
 const DEBOUNCE: Duration = Duration::from_secs(2);
@@ -122,6 +132,29 @@ where
         .route("/api/admin/reset", post(reset))
         .route("/api/admin/experiments/run", post(run_experiment))
         .with_state(state)
+        .layer(middleware::from_fn(csrf_guard))
+}
+
+/// 非 GET／HEAD 的後台請求：要有 [`CSRF_HEADER`]: 1，且 `Sec-Fetch-Site` 若有必須是 `same-origin`，否則 403。
+async fn csrf_guard(req: Request, next: Next) -> Response {
+    if req.method() == Method::GET || req.method() == Method::HEAD {
+        return next.run(req).await;
+    }
+    let headers = req.headers();
+    let marked = headers.get(CSRF_HEADER).is_some_and(|v| v == "1");
+    let same_site = headers
+        .get("sec-fetch-site")
+        .is_none_or(|v| v == "same-origin");
+    if marked && same_site {
+        next.run(req).await
+    } else {
+        api_error(
+            StatusCode::FORBIDDEN,
+            "csrf",
+            "請從後台頁面操作".to_owned(),
+            None,
+        )
+    }
 }
 
 /// 後台頁面：不快取、不給別的網站嵌進 iframe、腳本與樣式只准同源（頁面用內嵌的 script／style）。

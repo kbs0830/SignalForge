@@ -465,6 +465,9 @@
 
 Cloudflare Access（Google 登入，`@nkust.edu.tw` ＋站長）擋在前面，範圍 `traffic.kbs0830.com/admin`、`/admin/*`、`/api/admin`、`/api/admin/*`；controller 的 `admin_auth.rs` 再驗一次（RS256、iss、aud、exp、nbf、email）。`CF_ACCESS_TEAM`、`CF_ACCESS_AUD`、`ADMIN_EMAIL` 由 `--env-file secrets\controller.env` 或環境變數提供（行程環境變數優先）；沒設齊時外部一律 404、只有本機能進。
 
+- **權限（使用者 2026-12-15 決定）**：`@nkust.edu.tw` 帳號與站長一樣**可以操作**（鎖定、配時、模擬斷線、重置、跑實驗），方便組員報告時操作。已知風險：任何高科大帳號登入後都能在報告時鎖定或重置畫面；自動安全審查建議 nkust 只讀，使用者選擇維持可操作。
+- **CSRF**：本機請求免登入，桌機上的任意網頁都能對 `127.0.0.1:8787` 送表單，所以所有非 GET 的後台請求都要帶 `x-signalforge-admin: 1`，且 `Sec-Fetch-Site` 有的話必須是 `same-origin`，否則 403 `csrf`（`admin.rs` 的 `csrf_guard`，有測試）。
+
 ### 10.4 Pi 數值經 CoAP 回報（`HealthReport` n14 `pi`）
 
 - 新增 `shared::pi::PiHealth`（整數、全部 `Option`、缺值不編碼）與 `RadarHealth`；`ThrottleFlags` 從 simulator 移到 `shared::pi`，controller 才能用 `describe()`。

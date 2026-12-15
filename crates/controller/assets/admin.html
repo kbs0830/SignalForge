@@ -381,7 +381,7 @@ async function poll() {
 
 /* ---------- 操作 ---------- */
 async function post(path, body) {
-  const init = { method: "POST", cache: "no-store", credentials: "same-origin", headers: {} };
+  const init = { method: "POST", cache: "no-store", credentials: "same-origin", headers: { "x-signalforge-admin": "1" } };
   if (body !== undefined) { init.headers["content-type"] = "application/json"; init.body = JSON.stringify(body); }
   const res = await fetch(path, init);
   let data = null;

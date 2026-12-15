@@ -810,6 +810,7 @@ mod tests {
             traffic_applied: None,
             timing: TimingSetting::default(),
             outage_left_s: 0,
+            controls_locked: false,
         }
     }
 

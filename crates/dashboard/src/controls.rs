@@ -95,9 +95,15 @@ fn act(
     });
 }
 
-/// 控制是否被停用：正在送請求，或被後端鎖定。
+/// 後台是否鎖定了前台控制（隨 SSE 推來的 `controls_locked`）。
+fn server_locked(sig: Sig) -> bool {
+    sig.live
+        .with(|l| l.as_ref().is_some_and(|s| s.controls_locked))
+}
+
+/// 控制是否被停用：正在送請求，或被後端鎖定（狀態推播或 423 回應）。
 fn blocked(sig: Sig) -> bool {
-    sig.busy.get() || sig.locked.get().is_some()
+    sig.busy.get() || sig.locked.get().is_some() || server_locked(sig)
 }
 
 // ---------------------------------------------------------------- 小元件
@@ -292,6 +298,7 @@ pub fn ControlPanel() -> impl IntoView {
             {move || {
                 sig.locked
                     .get()
+                    .or_else(|| server_locked(sig).then(|| "展示中，控制已鎖定".to_owned()))
                     .map(|m| {
                         view! {
                             <div class="banner mb-3 border-sig-yellow/50 bg-sig-yellow/10 text-amber-100" role="alert">

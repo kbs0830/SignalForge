@@ -1483,7 +1483,37 @@ mod tests {
         uri: &str,
         body: Option<&str>,
     ) -> (StatusCode, HeaderMap, Bytes) {
-        send(app, local_req("POST", uri, body)).await
+        let mut r = local_req("POST", uri, body);
+        r.headers_mut().insert(
+            crate::admin::CSRF_HEADER,
+            axum::http::HeaderValue::from_static("1"),
+        );
+        send(app, r).await
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn 後台操作沒帶專用標頭或跨站來源_403() {
+        let (app, _h) = live_app_with_sensor().await;
+        // 沒帶標頭（例如別的網站用表單對 127.0.0.1 送 POST）
+        let (status, _, bytes) = send(&app, local_req("POST", "/api/admin/reset", None)).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_eq!(api_error_of(&bytes).error, "csrf");
+        // 帶了標頭但瀏覽器標明是跨站
+        let mut r = local_req("POST", "/api/admin/lock", Some(r#"{"locked":true}"#));
+        r.headers_mut().insert(
+            crate::admin::CSRF_HEADER,
+            axum::http::HeaderValue::from_static("1"),
+        );
+        r.headers_mut().insert(
+            "sec-fetch-site",
+            axum::http::HeaderValue::from_static("cross-site"),
+        );
+        let (status, _, _) = send(&app, r).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert!(!live_state(&app).await.controls_locked);
+        // GET 不受影響
+        let (status, _, _) = send(&app, local_req("GET", "/api/admin/overview", None)).await;
+        assert_eq!(status, StatusCode::OK);
     }
 
     const ADMIN_PATHS: [(&str, &str); 7] = [
