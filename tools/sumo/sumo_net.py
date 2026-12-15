@@ -15,7 +15,7 @@ import subprocess
 import sys
 import json
 
-LANE_W = 3.5
+LANE_W = 3.25  # 與 crates/shared/src/lab/params.rs 的 LANE_W 一致
 SPEED_THROUGH_CAP = 13.9
 SPEED_LEFT = 6.0
 SPEED_RIGHT = 5.0

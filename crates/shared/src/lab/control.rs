@@ -77,6 +77,18 @@ fn ceil_half(x: f64) -> f64 {
     (x * 2.0).ceil() / 2.0
 }
 
+/// 黃燈秒數：《道路交通標誌標線號誌設置規則》第 231 條，依速限查表。
+/// 速限 ≤ 50 km/h → 3 s；51–60 km/h → 4 s；≥ 61 km/h → 5 s。
+pub(crate) fn yellow_by_speed_limit(kmh: f64) -> f64 {
+    if kmh <= 50.0 {
+        3.0
+    } else if kmh <= 60.0 {
+        4.0
+    } else {
+        5.0
+    }
+}
+
 /// 某來向轉出各去向的機率（依需求；沒有設定用 15／70／15）。
 pub(crate) fn out_probs(map: &LabMap, dem: &Demand, node: usize, arm: usize) -> Vec<(usize, f64)> {
     let n = &map.nodes[node];
@@ -260,9 +272,13 @@ impl SigCtl {
                 .map(|&a| map.nodes[node].arms[a].speed_kmh / 3.6)
                 .fold(0.0, f64::max)
                 .max(5.0);
+            let limit_kmh = arms
+                .iter()
+                .map(|&a| map.nodes[node].arms[a].speed_kmh)
+                .fold(0.0, f64::max);
             let yellow = cfg
                 .yellow_s
-                .unwrap_or_else(|| ceil_half(YELLOW_T_REACT + v / (2.0 * B_STOP)));
+                .unwrap_or_else(|| yellow_by_speed_limit(limit_kmh));
             // 汽車的停止線在輕型車之後 `advance` 公尺：清空距離要算上這一段
             let max_len = ms.iter().map(|&m| net.moves[m].len).fold(0.0, f64::max) + nn.advance;
             let all_red = cfg.all_red_s.unwrap_or_else(|| {

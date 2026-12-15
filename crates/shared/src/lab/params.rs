@@ -4,8 +4,8 @@
 pub const DT: f64 = 0.1;
 /// 小客車長度（公尺）。
 pub const VEH_LEN: f64 = 4.5;
-/// 車道寬（公尺）。
-pub const LANE_W: f64 = 3.5;
+/// 車道寬（公尺）。《市區道路及附屬工程設計規範》一般路段每車道標準寬 3.25 m（最小 2.80 m），出處見 docs/lab/references-addendum.md §2。
+pub const LANE_W: f64 = 3.25;
 
 // ---- IDM（Treiber, Hennecke, Helbing 2000）----
 /// 最大加速度（m/s²）。
@@ -79,8 +79,6 @@ pub const SAT_FLOW: f64 = 1800.0;
 pub const DET_LEN: f64 = 35.0;
 /// 感應式：需求（呼叫）偵測距離（m）。
 pub const CALL_LEN: f64 = 150.0;
-/// 黃燈（ITE）：駕駛反應時間（s）。
-pub const YELLOW_T_REACT: f64 = 1.0;
 /// 全紅：清空車長（m）。
 pub const ALL_RED_CLEAR_LEN: f64 = 6.0;
 /// 固定配時：最短綠燈（s）。

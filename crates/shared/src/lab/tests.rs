@@ -530,61 +530,63 @@ fn legacy_fingerprint(m: &RunMetrics) -> u64 {
     h
 }
 
-/// 加入車種之前的結果（預設需求＝全是汽車），種子 3、300 秒。逐位相同。
+/// 預設需求（全是汽車）的結果，種子 3、300 秒，逐位鎖定。
+/// 2026-12 改黃燈（設置規則第 231 條：速限 50 → 3 s）與車道寬（3.5 → 3.25 m）後重新產生；
+/// 要換值請用 `print_golden`，並在 commit 說明原因。
 const GOLDEN_TEMPLATES: &[(&str, u64)] = &[
-    ("simple_cross", 13010543164624042000),
-    ("cross", 13140141900276866054),
-    ("large_cross", 17302213158359557782),
-    ("offset_left_cross", 2746845405082744298),
-    ("tee", 8649702698518235800),
-    ("all_way_stop", 17000537412481388717),
-    ("two_way_stop", 7829766366841790167),
-    ("roundabout_1", 2884886862972353650),
-    ("roundabout_2", 1008381542301619313),
-    ("jp_right_turn_lane", 14599281178666439306),
-    ("jp_right_arrow", 13140141900276866054),
-    ("jp_two_way_stop", 7829766366841790167),
-    ("jp_all_way_stop", 17000537412481388717),
-    ("jp_scramble", 5889097422592985794),
-    ("nl_turbo_roundabout", 13386313544312858198),
-    ("chongzheng", 15402494535205277714),
-    ("chongzheng_split", 18191252460407612770),
+    ("simple_cross", 7843926816401711658),
+    ("cross", 9437426615992259779),
+    ("large_cross", 202612890010042763),
+    ("offset_left_cross", 15312400331742189306),
+    ("tee", 11766665455138361114),
+    ("all_way_stop", 3056350596287827834),
+    ("two_way_stop", 2039007757036081844),
+    ("roundabout_1", 10676675083872211451),
+    ("roundabout_2", 4043703400127526795),
+    ("jp_right_turn_lane", 5021556415921148385),
+    ("jp_right_arrow", 9437426615992259779),
+    ("jp_two_way_stop", 2039007757036081844),
+    ("jp_all_way_stop", 3056350596287827834),
+    ("jp_scramble", 5742479893452695547),
+    ("nl_turbo_roundabout", 9720054679915367863),
+    ("chongzheng", 12806255664057893027),
+    ("chongzheng_split", 1733579221198123869),
 ];
 
 /// 預設情境 A／B／C（種子 2、200 秒）加入車種之前的結果。
 const GOLDEN_PRESETS: &[(&str, u64)] = &[
-    ("a_shared", 9863347395684113882),
-    ("a_dedicated", 4886060399195549051),
-    ("a_offset", 4996261884523775431),
-    ("a_uncontrolled", 1244994748065970176),
-    ("a_yield", 4855812442872312726),
-    ("a_two_way_stop", 6563292442354843673),
-    ("a_all_way_stop", 5302934056891691485),
-    ("a_roundabout", 639280008993325685),
-    ("b_none", 2662153696952699499),
-    ("b_fixed", 4886060399195549051),
-    ("b_actuated", 16410647904181692129),
-    ("b_permissive", 4886060399195549051),
-    ("b_protected", 5851113804323606776),
-    ("b_pp", 10948355615654834765),
-    ("b_cycle_60", 536396713180162079),
-    ("b_cycle_90", 4841422021130880192),
-    ("b_cycle_120", 2788233687179521513),
-    ("b_clear_2_0", 7793045400776567610),
-    ("b_clear_3_0.5", 3001438469667698433),
-    ("b_clear_3_1", 16310216882310484993),
-    ("b_clear_4_2", 9933304724455463961),
-    ("c_tw_offset", 4996261884523775431),
-    ("c_tw_pp", 10948355615654834765),
-    ("c_jp_right_lane", 4886060399195549051),
-    ("c_jp_right_arrow", 10948355615654834765),
-    ("c_jp_scramble", 7041546117688446767),
-    ("c_roundabout_2", 14475036987189643018),
-    ("c_nl_turbo", 15810632790775807844),
-    ("c_tw_all_way_stop", 10255569356106531407),
-    ("c_jp_all_way_stop", 10255569356106531407),
-    ("c_jp_two_way_stop", 6563292442354843673),
-    ("c_roundabout_1", 8075625877137682511),
+    ("a_shared", 8479494153543839017),
+    ("a_dedicated", 618245921904646288),
+    ("a_offset", 14724442458430435973),
+    ("a_uncontrolled", 10484785917151282727),
+    ("a_yield", 18355226461662585653),
+    ("a_two_way_stop", 13672963117465700915),
+    ("a_all_way_stop", 831904607148805513),
+    ("a_roundabout", 5176492876493185332),
+    ("b_none", 11474211664577228383),
+    ("b_fixed", 618245921904646288),
+    ("b_actuated", 4599779083948767347),
+    ("b_permissive", 618245921904646288),
+    ("b_protected", 2450636788517513944),
+    ("b_pp", 5479861321087868963),
+    ("b_cycle_60", 11362652286954546034),
+    ("b_cycle_90", 12991345067142623835),
+    ("b_cycle_120", 3782925185437140207),
+    ("b_clear_2_0", 4100637396540089699),
+    ("b_clear_3_0.5", 7609998344628444503),
+    ("b_clear_3_1", 385342541799933987),
+    ("b_clear_4_2", 8123396306891972026),
+    ("c_tw_offset", 14724442458430435973),
+    ("c_tw_pp", 5479861321087868963),
+    ("c_jp_right_lane", 618245921904646288),
+    ("c_jp_right_arrow", 5479861321087868963),
+    ("c_jp_scramble", 14800878277142870983),
+    ("c_roundabout_2", 14373274803719082095),
+    ("c_nl_turbo", 14400935323977880791),
+    ("c_tw_all_way_stop", 15704800918565848372),
+    ("c_jp_all_way_stop", 15704800918565848372),
+    ("c_jp_two_way_stop", 13672963117465700915),
+    ("c_roundabout_1", 10744948992415857393),
 ];
 
 #[test]
@@ -608,6 +610,31 @@ fn 既有預設情境結果與加入車種之前逐位相同() {
         let mut s = LabSim::new(&sc.map, &sc.demand, 2).unwrap();
         s.run(200.0);
         assert_eq!(legacy_fingerprint(&s.metrics()), *want, "{name} 的結果變了");
+    }
+}
+
+/// 參數改變後重新產生上面兩張鎖定表：
+/// `cargo test --release -p signalforge-shared lab::tests::print_golden -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn print_golden() {
+    use super::compare::preset_group_c;
+    println!("GOLDEN_TEMPLATES");
+    for (id, _) in GOLDEN_TEMPLATES {
+        let m = run_template(id, 3, 300.0);
+        println!("    (\"{id}\", {}),", legacy_fingerprint(&m));
+    }
+    let all: Vec<_> = preset_group_a()
+        .into_iter()
+        .chain(preset_group_b())
+        .chain(preset_group_c())
+        .collect();
+    println!("GOLDEN_PRESETS");
+    for (name, _) in GOLDEN_PRESETS {
+        let sc = all.iter().find(|s| s.name == *name).unwrap();
+        let mut s = LabSim::new(&sc.map, &sc.demand, 2).unwrap();
+        s.run(200.0);
+        println!("    (\"{name}\", {}),", legacy_fingerprint(&s.metrics()));
     }
 }
 
