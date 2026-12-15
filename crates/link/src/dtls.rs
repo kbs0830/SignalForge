@@ -57,8 +57,17 @@ pub const MAX_PAYLOAD: usize = 1100;
 /// 同時進行中、**已通過 cookie** 的新握手上限。
 ///
 /// 通過 cookie 表示對端真的收得到我們送去的 HelloRetryRequest（來源位址不是偽造的），
-/// 這個池子只給這種握手用。滿了就踢掉最舊的（見 [`DtlsServer`] 的說明）。
+/// 這個池子只給這種握手用。滿了就踢人，不拒絕新來的：優先踢「占最多名額的 IP」裡最舊的一個，
+/// 名額數相同時踢全域最舊的（見 [`DtlsServer`] 的說明）。
+/// 每個 IP 另有 [`MAX_VERIFIED_PER_IP`] 的上限，所以單一主機占不滿這個池子。
 pub const MAX_PENDING_HANDSHAKES: usize = 64;
+
+/// 同一個來源 IP 同時存在的、**已通過 cookie** 的新握手上限。
+///
+/// 一台收得到回覆的真實主機可以換很多來源埠，各自通過 cookie 卻不完成握手，把別的 IP 正在進行的握手擠出去。
+/// 感知層一個位址同時最多一到兩個握手（重連時新舊各一個），取 4 留一倍多的餘裕；
+/// 超過時踢掉該 IP 自己最舊的那個，不動別的 IP。
+pub const MAX_VERIFIED_PER_IP: usize = 4;
 
 /// 同時存在、**尚未通過 cookie** 的新握手上限（全域）。
 ///
@@ -1014,7 +1023,8 @@ pub struct ServerStats {
 /// 新握手分兩個池子，防止偽造來源位址的 ClientHello 洪水占滿名額：
 /// - 尚未通過 cookie（server 只回了 HelloRetryRequest）：上限 [`MAX_UNVERIFIED_HANDSHAKES`]、
 ///   同一來源 IP 上限 [`MAX_UNVERIFIED_PER_IP`]、存活 [`UNVERIFIED_TTL`]；滿了踢最舊的，不拒絕新來的。
-/// - 已通過 cookie（對端確實收得到回覆）：上限 [`MAX_PENDING_HANDSHAKES`]，滿了同樣踢最舊的。
+/// - 已通過 cookie（對端確實收得到回覆）：全域上限 [`MAX_PENDING_HANDSHAKES`]、同一來源 IP 上限 [`MAX_VERIFIED_PER_IP`]。
+///   IP 自己超過上限就踢它自己最舊的；全域滿了踢「占最多名額的 IP」裡最舊的（一樣多時踢全域最舊的），不拒絕新來的。
 pub struct DtlsServer {
     cmd: mpsc::Sender<ServerCmd>,
     incoming: mpsc::Receiver<(SocketAddr, Vec<u8>)>,
@@ -1158,6 +1168,19 @@ struct PendingBook {
     /// 已通過 cookie：編號 → 位址。
     verified: BTreeMap<u64, SocketAddr>,
     unverified_per_ip: HashMap<IpAddr, usize>,
+    verified_per_ip: HashMap<IpAddr, usize>,
+}
+
+/// 某個 IP 的計數加一或減一，減到 0 就移除該項。
+fn bump_count(map: &mut HashMap<IpAddr, usize>, ip: IpAddr, up: bool) {
+    if up {
+        *map.entry(ip).or_default() += 1;
+    } else if let Some(n) = map.get_mut(&ip) {
+        *n -= 1;
+        if *n == 0 {
+            map.remove(&ip);
+        }
+    }
 }
 
 impl PendingBook {
@@ -1170,23 +1193,20 @@ impl PendingBook {
         if let Some(p) = prev {
             if p.verified {
                 self.verified.remove(&p.id);
+                bump_count(&mut self.verified_per_ip, peer.ip(), false);
             } else {
                 self.unverified.remove(&p.id);
-                if let Some(n) = self.unverified_per_ip.get_mut(&peer.ip()) {
-                    *n -= 1;
-                    if *n == 0 {
-                        self.unverified_per_ip.remove(&peer.ip());
-                    }
-                }
+                bump_count(&mut self.unverified_per_ip, peer.ip(), false);
             }
         }
         match current {
             Some(c) => {
                 if c.verified {
                     self.verified.insert(c.id, peer);
+                    bump_count(&mut self.verified_per_ip, peer.ip(), true);
                 } else {
                     self.unverified.insert(c.id, (peer, c.created));
-                    *self.unverified_per_ip.entry(peer.ip()).or_default() += 1;
+                    bump_count(&mut self.unverified_per_ip, peer.ip(), true);
                 }
                 self.tracked.insert(peer, c);
             }
@@ -1233,11 +1253,26 @@ impl PendingBook {
         victims
     }
 
-    /// 已通過 cookie 的池子裡最舊的（排除 `except`）。
-    fn oldest_verified_except(&self, except: SocketAddr) -> Option<SocketAddr> {
+    /// 已通過 cookie 的池子超過上限時該踢誰（排除剛轉入的 `except`）；沒有超過就回 `None`。
+    ///
+    /// 1. 轉入者所屬的 IP 超過每 IP 上限：踢那個 IP 自己最舊的。
+    /// 2. 全域超過上限：踢「占最多名額的 IP」裡最舊的；名額數相同的 IP 一起比，所以全部一樣多時就是全域最舊的。
+    fn verified_victim(&self, except: SocketAddr) -> Option<SocketAddr> {
+        let count_of = |ip: &IpAddr| self.verified_per_ip.get(ip).copied().unwrap_or(0);
+        if count_of(&except.ip()) > MAX_VERIFIED_PER_IP {
+            return self
+                .verified
+                .values()
+                .find(|peer| **peer != except && peer.ip() == except.ip())
+                .copied();
+        }
+        if self.verified.len() <= MAX_PENDING_HANDSHAKES {
+            return None;
+        }
+        let most = self.verified_per_ip.values().copied().max()?;
         self.verified
             .values()
-            .find(|peer| **peer != except)
+            .find(|peer| **peer != except && count_of(&peer.ip()) == most)
             .copied()
     }
 }
@@ -1533,11 +1568,8 @@ impl ServerState {
         };
         self.book.reconcile(peer, tracked);
 
-        // 已通過 cookie 的池子超過上限：踢掉最舊的（不含剛剛才通過的這一個）。
-        while self.book.verified.len() > MAX_PENDING_HANDSHAKES {
-            let Some(victim) = self.book.oldest_verified_except(peer) else {
-                break;
-            };
+        // 已通過 cookie 的池子超過上限（每 IP 或全域）：依 `verified_victim` 的規則踢人（不含剛剛才通過的這一個）。
+        while let Some(victim) = self.book.verified_victim(peer) {
             warn!(peer = %victim, "同時進行的握手數已達上限，較舊的握手被取代");
             self.events.push(ServerEvent::Rejected {
                 peer: victim,
@@ -2188,6 +2220,101 @@ mod tests {
                 |e| matches!(e, ServerEvent::Rejected { peer, .. } if *peer == fake_peer(0, 5000))
             ),
             "被擠掉的握手應發 Rejected 事件：{events:?}"
+        );
+    }
+
+    #[test]
+    fn 已通過_cookie_的會話同一個_ip_有上限且只踢自己的() {
+        let (mut state, client_shared) = new_state();
+        let t0 = Instant::now();
+        // 另一個 IP 早先已通過 cookie 的握手
+        let bystander = fake_peer(1, 5000);
+        let _keep = handshake_until_cookie_verified(&mut state, &client_shared, bystander, t0);
+
+        // 同一個 IP 換 20 個埠，每個都通過 cookie 但不完成握手
+        let mut clients = Vec::new();
+        for i in 0..20u16 {
+            let now = t0 + Duration::from_millis(u64::from(i) + 1);
+            clients.push(handshake_until_cookie_verified(
+                &mut state,
+                &client_shared,
+                fake_peer(7, 6000 + i),
+                now,
+            ));
+            assert!(
+                state.book.verified_per_ip[&fake_peer(7, 0).ip()] <= MAX_VERIFIED_PER_IP,
+                "第 {i} 個之後超過每 IP 上限"
+            );
+        }
+        let same_ip: Vec<u16> = state
+            .peers
+            .keys()
+            .filter(|p| p.ip() == fake_peer(7, 0).ip())
+            .map(|p| p.port())
+            .collect();
+        assert_eq!(same_ip.len(), MAX_VERIFIED_PER_IP, "{same_ip:?}");
+        // 留下的是最新的幾個
+        for i in 20 - MAX_VERIFIED_PER_IP as u16..20 {
+            assert!(state.peers.contains_key(&fake_peer(7, 6000 + i)));
+        }
+        assert!(
+            state.peers.contains_key(&bystander),
+            "別的 IP 的握手不受影響"
+        );
+        assert_eq!(state.stats().pending_verified, MAX_VERIFIED_PER_IP + 1);
+        // 被踢掉的 verified 會話都發了 Rejected
+        let rejected = state
+            .take_events()
+            .iter()
+            .filter(|e| matches!(e, ServerEvent::Rejected { peer, .. } if peer.ip() == fake_peer(7, 0).ip()))
+            .count();
+        assert_eq!(rejected, 20 - MAX_VERIFIED_PER_IP);
+    }
+
+    #[test]
+    fn 已通過_cookie_的全域池子滿了踢占最多名額的_ip_裡最舊的() {
+        let (mut state, client_shared) = new_state();
+        let t0 = Instant::now();
+        let mut clients = Vec::new();
+        let mut n = 0u64;
+        let mut verify = |state: &mut ServerState, peer: SocketAddr| {
+            n += 1;
+            clients.push(handshake_until_cookie_verified(
+                state,
+                &client_shared,
+                peer,
+                t0 + Duration::from_millis(n),
+            ));
+        };
+
+        // 全域最舊的：單獨一個 IP 的一個握手
+        let global_oldest = fake_peer(1, 5000);
+        verify(&mut state, global_oldest);
+        // 占最多名額的 IP：4 個（剛好是每 IP 上限），它最舊的那個不是全域最舊
+        for i in 0..MAX_VERIFIED_PER_IP as u16 {
+            verify(&mut state, fake_peer(2, 6000 + i));
+        }
+        // 其餘各占一個名額的 IP，把全域池子填到剛好滿
+        let singles = MAX_PENDING_HANDSHAKES - 1 - MAX_VERIFIED_PER_IP;
+        for i in 0..singles as u32 {
+            verify(&mut state, fake_peer(10 + i, 5000));
+        }
+        assert_eq!(state.stats().pending_verified, MAX_PENDING_HANDSHAKES);
+        assert!(state.take_events().is_empty(), "還沒滿，不應有人被踢");
+
+        // 再來一個新 IP 的握手：踢的是「占最多名額的 IP」裡最舊的，不是全域最舊的
+        let newcomer = fake_peer(100, 5000);
+        verify(&mut state, newcomer);
+        assert_eq!(state.stats().pending_verified, MAX_PENDING_HANDSHAKES);
+        assert!(!state.peers.contains_key(&fake_peer(2, 6000)));
+        assert!(state.peers.contains_key(&fake_peer(2, 6001)));
+        assert!(state.peers.contains_key(&global_oldest));
+        assert!(state.peers.contains_key(&newcomer));
+        let events = state.take_events();
+        assert_eq!(events.len(), 1, "{events:?}");
+        assert!(
+            matches!(&events[0], ServerEvent::Rejected { peer, .. } if *peer == fake_peer(2, 6000)),
+            "{events:?}"
         );
     }
 
