@@ -11,6 +11,7 @@
 
 pub mod api;
 pub mod geo;
+pub mod lab;
 pub mod node;
 pub mod pi;
 pub mod rng;

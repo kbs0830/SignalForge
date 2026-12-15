@@ -1,0 +1,1518 @@
+//! 微觀模擬：IDM 跟車、一台接一台起步、黃燈兩難區、許可式左轉空檔接受、
+//! 停車再開、兩向停車／讓路、圓環讓行，以及衝突區重疊偵測。
+//!
+//! 一台車走一串路段（進口 → 路口內動線 → 出口／下一個路口的進口…），位置是路段上的弧長。
+//! 模型假設與參數出處見 `docs/LAB-MODEL.md`。
+
+use std::collections::VecDeque;
+
+use serde::{Deserialize, Serialize};
+
+use super::control::{Aspect, PhaseInfo, Presence, SigCtl, Stage, move_flows, out_probs};
+use super::map::{Control, Demand, LabError, LabMap, LeftMode, Turn, classify_turn};
+use super::metrics::{RunMetrics, VehRecord};
+use super::net::{NONE, Net, Rel, SegKind};
+use super::params::*;
+use crate::rng::SimRng;
+
+const INF: f64 = f64::INFINITY;
+
+fn hash01(seed: u64, a: u64, b: u64) -> f64 {
+    let mut z =
+        seed ^ a.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ b.wrapping_mul(0xC2B2_AE3D_27D4_EB4F);
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^= z >> 31;
+    (z >> 11) as f64 / (1u64 << 53) as f64
+}
+
+/// 以固定加速度 `a` 加速到 `vmax` 後等速，走完 `d` 公尺需要的時間。
+fn time_to_cover(d: f64, v: f64, vmax: f64, a: f64) -> f64 {
+    let d = d.max(0.0);
+    let v = v.clamp(0.0, vmax);
+    let d_acc = (vmax * vmax - v * v) / (2.0 * a);
+    if d <= d_acc {
+        (libm::sqrt(v * v + 2.0 * a * d) - v) / a
+    } else {
+        (vmax - v) / a + (d - d_acc) / vmax.max(0.1)
+    }
+}
+
+fn normal(rng: &mut SimRng) -> f64 {
+    let u1 = rng.next_f64().max(1e-12);
+    let u2 = rng.next_f64();
+    libm::sqrt(-2.0 * libm::log(u1)) * libm::cos(2.0 * std::f64::consts::PI * u2)
+}
+
+#[derive(Debug, Clone)]
+struct Pending {
+    t0: f64,
+    hops: Vec<usize>,
+    v0f: f64,
+    tcf: f64,
+    lane_rand: f64,
+}
+
+#[derive(Debug, Clone)]
+struct Entry {
+    node: usize,
+    arm: usize,
+    rate: f64,
+    next_t: f64,
+    rng: SimRng,
+    pending: VecDeque<Pending>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct Veh {
+    pub(crate) id: u32,
+    pub(crate) route: Vec<(usize, f64)>,
+    pub(crate) ri: usize,
+    pub(crate) pos: f64,
+    pub(crate) v: f64,
+    pub(crate) a: f64,
+    pub(crate) v0f: f64,
+    pub(crate) tcf: f64,
+    pub(crate) t0: f64,
+    pub(crate) ff_total: f64,
+    pub(crate) turn: Turn,
+    pub(crate) stops: u32,
+    pub(crate) moving: bool,
+    pub(crate) hold_until: f64,
+    pub(crate) prev_blocked: bool,
+    pub(crate) prev_gate_closed: bool,
+    pub(crate) committed: bool,
+    pub(crate) t_front: f64,
+    pub(crate) stopped_ok: bool,
+    pub(crate) wait_s: f64,
+    pub(crate) last_closed: bool,
+    pub(crate) last_gap: f64,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Gate {
+    pub(crate) open: bool,
+    pub(crate) commit: bool,
+    pub(crate) cap: f64,
+    pub(crate) min_gap: f64,
+    /// 關閉的原因是號誌或停車標誌（不是找空檔）。
+    pub(crate) hard: bool,
+}
+
+impl Gate {
+    const OPEN: Gate = Gate {
+        open: true,
+        commit: false,
+        cap: INF,
+        min_gap: INF,
+        hard: false,
+    };
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Dec {
+    pub(crate) a: f64,
+    pub(crate) gate_closed: bool,
+    pub(crate) gate_hard: bool,
+    pub(crate) commit: bool,
+    pub(crate) blocked: bool,
+    pub(crate) min_gap: f64,
+    pub(crate) leader_gap: f64,
+    pub(crate) leader_v: f64,
+}
+
+/// 車輛畫面資料。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct VehFrame {
+    pub id: u32,
+    pub x: f64,
+    pub y: f64,
+    /// 方向（度，0＝東，逆時針）。
+    pub heading_deg: f64,
+    pub speed: f64,
+    pub accel: f64,
+    pub len: f64,
+    pub turn: Turn,
+}
+
+/// 單一車道的燈號。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LaneLight {
+    pub arm: usize,
+    pub lane: usize,
+    pub aspect: Aspect,
+    /// 這條車道目前只有許可式（要讓行）的動線在綠燈。
+    pub permissive: bool,
+}
+
+/// 單一號誌路口的狀態。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SignalFrame {
+    pub node: usize,
+    pub phase: usize,
+    pub stage: Stage,
+    pub t_in_stage: f64,
+    pub lanes: Vec<LaneLight>,
+}
+
+/// 一個畫面快照。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LabFrame {
+    pub t: f64,
+    pub vehicles: Vec<VehFrame>,
+    pub signals: Vec<SignalFrame>,
+    pub conflicts: u32,
+    pub red_entries: u32,
+    pub risky_gaps: u32,
+    pub finished: u32,
+}
+
+/// 路網的繪圖幾何（只需取一次）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LabLayout {
+    pub nodes: Vec<LayoutNode>,
+    pub segs: Vec<LayoutSeg>,
+    pub lane_width: f64,
+    pub phases: Vec<Vec<PhaseInfo>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LayoutNode {
+    pub label: String,
+    pub x: f64,
+    pub y: f64,
+    pub radius: f64,
+    pub control: String,
+}
+
+/// 路段種類（畫面用）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LayoutKind {
+    Approach,
+    Exit,
+    Cross,
+    Ring,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LayoutSeg {
+    pub kind: LayoutKind,
+    pub node: usize,
+    pub arm: usize,
+    pub lane: usize,
+    pub pts: Vec<[f64; 2]>,
+}
+
+/// 微觀模擬。
+pub struct LabSim {
+    map: LabMap,
+    demand: Demand,
+    pub(crate) net: Net,
+    seed: u64,
+    t: f64,
+    acc: f64,
+    pub(crate) veh: Vec<Veh>,
+    next_id: u32,
+    entries: Vec<Entry>,
+    pub(crate) ctl: Vec<Option<SigCtl>>,
+    // 每步重建的暫存
+    pub(crate) by_seg: Vec<Vec<usize>>,
+    rank: Vec<usize>,
+    vmove: Vec<usize>,
+    on_move: Vec<Vec<usize>>,
+    // 指標
+    done: Vec<VehRecord>,
+    max_queue: u32,
+    conflicts: u32,
+    red_entries: u32,
+    risky_gaps: u32,
+    overlap_active: Vec<(u32, u32)>,
+    arm_offset: Vec<usize>,
+    /// 除錯／測試用：記錄每次通過停止線的 (時間, 路口, 來向, 速度)。
+    /// 停車標誌路口：沒完全停下就通過停止線的次數（應為 0）。
+    pub(crate) stop_violations: u32,
+    pub(crate) log_conflicts: Option<Vec<String>>,
+    pub(crate) log_crossings: Option<Vec<(f64, usize, usize, f64, u8, f64)>>,
+}
+
+impl LabSim {
+    /// 建立模擬。地圖與車流會先驗證。
+    pub fn new(map: &LabMap, demand: &Demand, seed: u64) -> Result<LabSim, LabError> {
+        demand.validate(map)?;
+        let net = Net::compile(map)?;
+        let mflow = move_flows(map, &net, demand);
+        let ctl = (0..map.nodes.len())
+            .map(|ni| match &map.nodes[ni].control {
+                Control::Signal(cfg) => Some(SigCtl::build(map, &net, ni, cfg, &mflow)),
+                _ => None,
+            })
+            .collect();
+        let mut entries = Vec::new();
+        for (ei, f) in demand.flows.iter().enumerate() {
+            if f.veh_per_hour <= 0.0 || map.link_of(f.node, f.arm).is_some() {
+                continue;
+            }
+            let mut rng = SimRng::new(seed, 1000 + ei as u64);
+            let rate = f.veh_per_hour / 3600.0;
+            let first = -libm::log(1.0 - rng.next_f64()) / rate;
+            entries.push(Entry {
+                node: f.node,
+                arm: f.arm,
+                rate,
+                next_t: first,
+                rng,
+                pending: VecDeque::new(),
+            });
+        }
+        let mut arm_offset = Vec::new();
+        let mut total = 0;
+        for n in &map.nodes {
+            arm_offset.push(total);
+            total += n.arms.len();
+        }
+        let nseg = net.segs.len();
+        let nmv = net.moves.len();
+        Ok(LabSim {
+            map: map.clone(),
+            demand: demand.clone(),
+            net,
+            seed,
+            t: 0.0,
+            acc: 0.0,
+            veh: Vec::new(),
+            next_id: 1,
+            entries,
+            ctl,
+            by_seg: vec![Vec::new(); nseg],
+            rank: Vec::new(),
+            vmove: Vec::new(),
+            on_move: vec![Vec::new(); nmv],
+            done: Vec::new(),
+            max_queue: 0,
+            conflicts: 0,
+            red_entries: 0,
+            risky_gaps: 0,
+            overlap_active: Vec::new(),
+            arm_offset,
+            log_crossings: None,
+            log_conflicts: None,
+            stop_violations: 0,
+        })
+    }
+
+    pub fn time(&self) -> f64 {
+        self.t
+    }
+
+    /// 前進 `dt` 秒（內部固定 0.1 秒步長，不足一步的餘數留到下次）。
+    pub fn step(&mut self, dt: f64) {
+        self.acc += dt;
+        while self.acc >= DT - 1e-9 {
+            self.tick();
+            self.acc -= DT;
+        }
+    }
+
+    /// 一次跑完 `duration_s` 秒。
+    pub fn run(&mut self, duration_s: f64) {
+        let steps = (duration_s / DT).round() as usize;
+        for _ in 0..steps {
+            self.tick();
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // 路線
+    // ------------------------------------------------------------------
+
+    fn find_move(&self, node: usize, arm: usize, lane: usize, out: usize) -> Option<usize> {
+        self.net.nodes[node].moves.iter().copied().find(|&m| {
+            let mv = &self.net.moves[m];
+            mv.in_arm == arm && mv.in_lane == lane && mv.out_arm == out
+        })
+    }
+
+    fn build_route(
+        &self,
+        mut node: usize,
+        mut arm: usize,
+        mut lane: usize,
+        hops: &[usize],
+    ) -> Option<Vec<(usize, f64)>> {
+        let mut route = vec![(self.net.nodes[node].in_seg[arm][lane], 0.0)];
+        for (hi, &o) in hops.iter().enumerate() {
+            let nn = &self.net.nodes[node];
+            if !self.map.nodes[node].arms[arm].in_lanes[lane]
+                .to
+                .contains(&o)
+            {
+                return None;
+            }
+            let (out_seg, out_lane);
+            if let Some(ring) = &nn.ring {
+                let n = ring.order.len();
+                let pi = ring.pos_in_order[arm];
+                let po = ring.pos_in_order[o];
+                let nseg = (po + n - pi) % n;
+                if nseg == 0 {
+                    return None;
+                }
+                let turbo = matches!(nn.control, Control::Roundabout { turbo: true, .. });
+                // 環道內不換車道：渦輪式依進口車道；一般雙車道依經過幾段（1 段走外側，多段走內側）
+                let rl_fixed = if ring.lanes == 1 {
+                    0
+                } else if turbo {
+                    lane.min(ring.lanes - 1)
+                } else {
+                    ring.lanes - 1
+                };
+                for h in 0..nseg {
+                    let rl = if turbo || ring.lanes == 1 || h + 1 == nseg {
+                        rl_fixed
+                    } else {
+                        0
+                    };
+                    let start = if h == 0 { ring.entry_pos[arm][rl] } else { 0.0 };
+                    route.push((ring.segs[(pi + h) % n][rl], start));
+                }
+                let n_out = usize::from(self.map.nodes[node].arms[o].out_lanes);
+                let last_rl = rl_fixed;
+                out_lane = last_rl.min(n_out.saturating_sub(1));
+                out_seg = nn.out_seg[o][out_lane];
+            } else {
+                let m = self.find_move(node, arm, lane, o)?;
+                let mv = &self.net.moves[m];
+                route.push((mv.seg_cross, 0.0));
+                out_seg = mv.seg_out;
+                out_lane = mv.out_lane;
+            }
+            route.push((out_seg, 0.0));
+            let link = self.map.link_of(node, o);
+            if hi + 1 == hops.len() {
+                return link.is_none().then_some(route);
+            }
+            let (pn, pa) = link?;
+            node = pn;
+            arm = pa;
+            lane = out_lane;
+        }
+        None
+    }
+
+    /// 從進入點抽出一串去向（每個路口一個出口來向）。
+    fn draw_hops(&self, e: &mut Entry) -> Vec<usize> {
+        let (mut node, mut arm) = (e.node, e.arm);
+        let mut hops = Vec::new();
+        for _ in 0..4 {
+            let probs = out_probs(&self.map, &self.demand, node, arm);
+            let u = e.rng.next_f64();
+            let mut acc = 0.0;
+            let mut pick = probs.last().map_or(0, |p| p.0);
+            for &(o, p) in &probs {
+                acc += p;
+                if u < acc {
+                    pick = o;
+                    break;
+                }
+            }
+            hops.push(pick);
+            match self.map.link_of(node, pick) {
+                Some((pn, pa)) => {
+                    node = pn;
+                    arm = pa;
+                }
+                None => break,
+            }
+        }
+        hops
+    }
+
+    // ------------------------------------------------------------------
+    // 到達與生成
+    // ------------------------------------------------------------------
+
+    fn spawn(&mut self) -> bool {
+        let t = self.t;
+        let mut spawned = false;
+        let mut entries = std::mem::take(&mut self.entries);
+        for e in &mut entries {
+            while e.next_t <= t {
+                let hops = self.draw_hops(e);
+                let v0f = (1.0 + V0_SD * normal(&mut e.rng)).clamp(0.8, 1.2);
+                let tcf = (1.0 + TC_SD * normal(&mut e.rng)).clamp(0.7, 1.4);
+                let lane_rand = e.rng.next_f64();
+                e.pending.push_back(Pending {
+                    t0: e.next_t,
+                    hops,
+                    v0f,
+                    tcf,
+                    lane_rand,
+                });
+                e.next_t += -libm::log(1.0 - e.rng.next_f64()) / e.rate;
+            }
+            // 入口一次最多放一台
+            let Some(p) = e.pending.front() else { continue };
+            let n_lanes = self.map.nodes[e.node].arms[e.arm].in_lanes.len();
+            let mut cands: Vec<(usize, usize, Vec<(usize, f64)>)> = Vec::new();
+            for l in 0..n_lanes {
+                if let Some(r) = self.build_route(e.node, e.arm, l, &p.hops) {
+                    let seg = r[0].0;
+                    cands.push((self.by_seg[seg].len(), l, r));
+                }
+            }
+            let Some(best) = cands.iter().map(|c| c.0).min() else {
+                // 這串去向沒有任何車道走得通：丟掉這台
+                e.pending.pop_front();
+                continue;
+            };
+            let tied: Vec<usize> = (0..cands.len()).filter(|&i| cands[i].0 == best).collect();
+            let pick = tied[((p.lane_rand * tied.len() as f64) as usize).min(tied.len() - 1)];
+            let route = cands.swap_remove(pick).2;
+            let seg0 = route[0].0;
+            let limit = self.net.segs[seg0].limit;
+            let v_des = limit * p.v0f;
+            // 與入口前最後一台車的間距
+            let (gap, lv) = self.by_seg[seg0].last().map_or((INF, 0.0), |&u| {
+                let u = &self.veh[u];
+                (u.pos - VEH_LEN, u.v)
+            });
+            if gap < IDM_S0 + 2.0 {
+                continue;
+            }
+            let v_safe = libm::sqrt(2.0 * IDM_B * (gap - IDM_S0).max(0.0) + lv * lv);
+            let v_spawn = v_des.min(v_safe);
+            let p = e.pending.pop_front().unwrap_or_else(|| unreachable!());
+            let first_node = e.node;
+            let first_arm = e.arm;
+            let out0 = p.hops[0];
+            let turn = classify_turn(
+                self.map.nodes[first_node].arms[first_arm].angle_deg,
+                self.map.nodes[first_node].arms[out0].angle_deg,
+            );
+            let mut ff = 0.0;
+            for &(s, start) in &route {
+                let sg = &self.net.segs[s];
+                ff += (sg.len - start) / (sg.vref * p.v0f);
+            }
+            let id = self.next_id;
+            self.next_id += 1;
+            self.veh.push(Veh {
+                id,
+                route,
+                ri: 0,
+                pos: 0.0,
+                v: v_spawn,
+                a: 0.0,
+                v0f: p.v0f,
+                tcf: p.tcf,
+                t0: p.t0,
+                ff_total: ff,
+                turn,
+                stops: 0,
+                moving: true,
+                hold_until: 0.0,
+                prev_blocked: false,
+                prev_gate_closed: false,
+                committed: false,
+                t_front: INF,
+                stopped_ok: false,
+                wait_s: 0.0,
+                last_closed: false,
+                last_gap: INF,
+            });
+            spawned = true;
+        }
+        self.entries = entries;
+        spawned
+    }
+
+    // ------------------------------------------------------------------
+    // 每步的資料整理
+    // ------------------------------------------------------------------
+
+    pub(crate) fn bucket(&mut self) {
+        for l in &mut self.by_seg {
+            l.clear();
+        }
+        for l in &mut self.on_move {
+            l.clear();
+        }
+        let n = self.veh.len();
+        self.rank.clear();
+        self.rank.resize(n, 0);
+        self.vmove.clear();
+        self.vmove.resize(n, NONE);
+        for (i, v) in self.veh.iter().enumerate() {
+            let (s, _) = v.route[v.ri];
+            self.by_seg[s].push(i);
+            let mv = match self.net.segs[s].kind {
+                SegKind::Cross { mv } => mv,
+                SegKind::Approach { .. } => v
+                    .route
+                    .get(v.ri + 1)
+                    .map_or(NONE, |&(s2, _)| self.net.seg_move[s2]),
+                _ => NONE,
+            };
+            self.vmove[i] = mv;
+            if mv != NONE {
+                self.on_move[mv].push(i);
+            }
+        }
+        let veh = &self.veh;
+        for l in &mut self.by_seg {
+            l.sort_by(|&a, &b| {
+                veh[b]
+                    .pos
+                    .total_cmp(&veh[a].pos)
+                    .then(veh[a].id.cmp(&veh[b].id))
+            });
+        }
+        for l in &self.by_seg {
+            for (r, &i) in l.iter().enumerate() {
+                self.rank[i] = r;
+            }
+        }
+    }
+
+    fn presence(&self, ni: usize, ctl: &SigCtl) -> Presence {
+        let np = ctl.phases.len();
+        let mut p = Presence {
+            call: vec![false; np],
+            det: vec![false; np],
+        };
+        for (i, v) in self.veh.iter().enumerate() {
+            let (s, _) = v.route[v.ri];
+            let SegKind::Approach { node, .. } = self.net.segs[s].kind else {
+                continue;
+            };
+            if node != ni {
+                continue;
+            }
+            let mv = self.vmove[i];
+            if mv == NONE {
+                continue;
+            }
+            let d = self.net.segs[s].len - v.pos;
+            for (pi, ph) in ctl.phases.iter().enumerate() {
+                if ph.green[mv] {
+                    if d <= CALL_LEN {
+                        p.call[pi] = true;
+                    }
+                    if d <= DET_LEN {
+                        p.det[pi] = true;
+                    }
+                }
+            }
+        }
+        p
+    }
+
+    // ------------------------------------------------------------------
+    // 一步
+    // ------------------------------------------------------------------
+
+    fn tick(&mut self) {
+        let t = self.t;
+        self.bucket();
+        if self.spawn() {
+            self.bucket();
+        }
+        // 號誌
+        for ni in 0..self.ctl.len() {
+            if let Some(c) = &self.ctl[ni] {
+                let pres = if c.timing == super::map::Timing::Actuated {
+                    self.presence(ni, c)
+                } else {
+                    Presence {
+                        call: vec![false; c.phases.len()],
+                        det: vec![false; c.phases.len()],
+                    }
+                };
+                if let Some(c) = &mut self.ctl[ni] {
+                    c.update(DT, t + DT, &pres);
+                }
+            }
+        }
+        let n = self.veh.len();
+        let decs: Vec<Dec> = (0..n).map(|i| self.decide(i)).collect();
+        self.apply(decs);
+        self.detect_overlaps();
+        self.sample_queues();
+        self.t += DT;
+    }
+
+    fn arm_of_seg(&self, seg: usize) -> usize {
+        match self.net.segs[seg].kind {
+            SegKind::Approach { arm, .. } => arm,
+            _ => NONE,
+        }
+    }
+
+    fn need_stop(&self, node: usize, arm: usize) -> bool {
+        if arm == NONE {
+            return false;
+        }
+        match self.net.nodes[node].control {
+            Control::AllWayStop => true,
+            Control::TwoWayStop => self.net.nodes[node].minor[arm],
+            _ => false,
+        }
+    }
+
+    /// 找前車：回傳 (車頭到前車車尾的距離, 前車速度)。
+    fn leader(&self, vi: usize) -> (f64, f64) {
+        let v = &self.veh[vi];
+        let (seg, _) = v.route[v.ri];
+        let r = self.rank[vi];
+        if r > 0 {
+            let u = &self.veh[self.by_seg[seg][r - 1]];
+            return (u.pos - VEH_LEN - v.pos, u.v);
+        }
+        let mut dist = self.net.segs[seg].len - v.pos;
+        let mut prev = seg;
+        let mut k = v.ri + 1;
+        while k < v.route.len() && dist < LOOKAHEAD {
+            let (s2, start2) = v.route[k];
+            let mut best = (INF, 0.0);
+            let cross_all = &self.net.lane_crosses[prev];
+            let cands: &[usize] = if matches!(self.net.segs[s2].kind, SegKind::Cross { .. })
+                && !cross_all.is_empty()
+            {
+                cross_all
+            } else {
+                std::slice::from_ref(&s2)
+            };
+            for &c in cands {
+                if let Some(&ui) = self.by_seg[c].last() {
+                    let u = &self.veh[ui];
+                    let st = if c == s2 { start2 } else { 0.0 };
+                    let g = dist + (u.pos - VEH_LEN - st);
+                    if g < best.0 {
+                        best = (g, u.v);
+                    }
+                }
+            }
+            if best.0 < INF {
+                return best;
+            }
+            dist += self.net.segs[s2].len - start2;
+            prev = s2;
+            k += 1;
+        }
+        (INF, 0.0)
+    }
+
+    fn desired(&self, seg: usize, v0f: f64) -> f64 {
+        let s = &self.net.segs[seg];
+        match s.kind {
+            SegKind::Approach { .. } | SegKind::Exit => s.limit * v0f,
+            _ => s.limit * v0f.min(1.0),
+        }
+    }
+
+    /// 前方各路段速限（含閘門限速）決定的目前容許速度。
+    fn v_allowed(&self, vi: usize, cap: f64) -> f64 {
+        let v = &self.veh[vi];
+        let (seg, _) = v.route[v.ri];
+        let mut va = self.desired(seg, v.v0f);
+        let mut dist = self.net.segs[seg].len - v.pos;
+        if cap < INF {
+            va = va.min(libm::sqrt(cap * cap + 2.0 * IDM_B * dist.max(0.0)));
+        }
+        let mut k = v.ri + 1;
+        while k < v.route.len() && dist < 150.0 {
+            let (s2, start2) = v.route[k];
+            let lim = self.desired(s2, v.v0f);
+            va = va.min(libm::sqrt(lim * lim + 2.0 * IDM_B * dist.max(0.0)));
+            dist += self.net.segs[s2].len - start2;
+            k += 1;
+        }
+        va
+    }
+
+    fn at_line(&self, ui: usize) -> bool {
+        let u = &self.veh[ui];
+        let (s, _) = u.route[u.ri];
+        matches!(self.net.segs[s].kind, SegKind::Approach { .. })
+            && self.net.segs[s].len - u.pos < 3.5
+            && u.v < 2.0
+    }
+
+    /// 對向左轉車是否擋住視線：對向來向有停著、等著左轉的車。
+    fn view_blocked(&self, node: usize, arm: usize) -> bool {
+        let Some(opp) = self.net.nodes[node].opposite[arm] else {
+            return false;
+        };
+        for &s in &self.net.nodes[node].in_seg[opp] {
+            if let Some(&ui) = self.by_seg[s].first() {
+                let u = &self.veh[ui];
+                let mv = self.vmove[ui];
+                if mv != NONE
+                    && self.net.moves[mv].turn == Turn::Left
+                    && u.v < 1.0
+                    && self.net.segs[s].len - u.pos < 15.0
+                {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    /// 讓行檢查（空檔接受／先到先走）。回傳 (可以走, 實際最小空檔)。
+    fn guard(&self, vi: usize, mv: usize, d: f64, sneak: bool) -> (bool, f64) {
+        let tc_cap = if sneak { SNEAK_TC } else { INF };
+        let v = &self.veh[vi];
+        let m = &self.net.moves[mv];
+        let node = m.node;
+        let sig = self.ctl[node].as_ref();
+        let t_v = if d <= 0.5 || v.v < 0.1 {
+            0.0
+        } else {
+            d / v.v.max(1.0)
+        };
+        let impat = 1.0 - (IMPATIENCE_PER_S * v.wait_s).min(IMPATIENCE_MAX);
+        let offset = m.turn == Turn::Left
+            && self.map.nodes[node].arms[m.in_arm].left_mode == LeftMode::Offset;
+        let blind = m.turn == Turn::Left && !offset && self.view_blocked(node, m.in_arm);
+        let mut ok = true;
+        let mut min_gap = INF;
+        let v_cross = self.net.segs[m.seg_cross].limit;
+        for c in &m.confs {
+            if c.rel == Rel::Free {
+                continue;
+            }
+            if let Some(s) = sig
+                && s.aspect(c.other) == Aspect::Red
+            {
+                continue;
+            }
+            // 自己從目前位置通過衝突點（含車長）需要的時間，再加安全餘裕
+            let t_clear = time_to_cover(c.s_self + VEH_LEN, v.v, v_cross, IDM_A) + CLEAR_MARGIN_S;
+            for &ui in &self.on_move[c.other] {
+                if ui == vi {
+                    continue;
+                }
+                let u = &self.veh[ui];
+                let (us, _) = u.route[u.ri];
+                let in_zone = matches!(self.net.segs[us].kind, SegKind::Cross { .. });
+                let t_u;
+                if in_zone {
+                    if u.pos - VEH_LEN > c.s_other + 1.0 {
+                        continue;
+                    }
+                    t_u = if u.pos >= c.s_other {
+                        0.0
+                    } else {
+                        time_to_cover(c.s_other - u.pos, u.v, self.net.segs[us].limit, IDM_A)
+                    };
+                } else {
+                    let du = self.net.segs[us].len - u.pos;
+                    if du > LOOKAHEAD {
+                        continue;
+                    }
+                    // 停著的車：排在別人後面、或自己的閘門也關著，短時間不會到達（避免兩邊互等）
+                    let stop_follower = self.rank[ui] > 0
+                        && self.need_stop(self.net.moves[mv].node, self.arm_of_seg(us));
+                    if u.v < 0.5 && ((u.last_closed && sig.is_none()) || stop_follower) {
+                        continue;
+                    }
+                    // 搶尾：對向車若看到黃燈／紅燈而會停下（未承諾通過），就不算來車
+                    if sneak && !u.committed {
+                        continue;
+                    }
+                    let vmax = self.net.segs[us].limit * u.v0f.min(1.0);
+                    t_u = time_to_cover(du + c.s_other, u.v, vmax, IDM_A);
+                }
+                match c.rel {
+                    Rel::Gap(tc) => {
+                        let g = t_u - t_v;
+                        min_gap = min_gap.min(g);
+                        let hidden = blind
+                            && self.net.moves[c.other].turn == Turn::Through
+                            && hash01(self.seed, u64::from(v.id), u64::from(u.id)) < P_HIDDEN;
+                        let tc_eff = ((tc * v.tcf - if offset { OFFSET_TC_REDUCE } else { 0.0 })
+                            * impat)
+                            .min(tc_cap)
+                            .max(t_clear);
+                        if !hidden && g < tc_eff {
+                            ok = false;
+                        }
+                    }
+                    Rel::Fcfs => {
+                        if in_zone {
+                            ok = false;
+                        } else if self.at_line(ui) {
+                            if (u.t_front, u.id) < (v.t_front, v.id) {
+                                ok = false;
+                            }
+                        } else if t_u - t_v < TC_MERGE {
+                            ok = false;
+                        }
+                    }
+                    Rel::Free => {}
+                }
+            }
+        }
+        (ok, min_gap)
+    }
+
+    fn ring_guard(&self, vi: usize, d: f64) -> (bool, f64) {
+        let v = &self.veh[vi];
+        let (seg, _) = v.route[v.ri];
+        let SegKind::Approach { node, .. } = self.net.segs[seg].kind else {
+            return (true, INF);
+        };
+        let (s_next, s_e) = v.route[v.ri + 1];
+        let SegKind::Ring { k, lane, .. } = self.net.segs[s_next].kind else {
+            return (true, INF);
+        };
+        let ring = self.net.nodes[node]
+            .ring
+            .as_ref()
+            .unwrap_or_else(|| unreachable!());
+        let n = ring.order.len();
+        let prev = ring.segs[(k + n - 1) % n][lane];
+        let t_v = if d <= 0.5 || v.v < 0.1 {
+            0.0
+        } else {
+            d / v.v.max(1.0)
+        };
+        let impat = 1.0 - (IMPATIENCE_PER_S * v.wait_s).min(IMPATIENCE_MAX);
+        let tc = TC_ROUNDABOUT * v.tcf * impat;
+        let mut ok = true;
+        let mut min_gap = INF;
+        for (s, upstream) in [(prev, true), (s_next, false)] {
+            for &ui in &self.by_seg[s] {
+                let u = &self.veh[ui];
+                let dist = if upstream {
+                    self.net.segs[s].len - u.pos + s_e
+                } else if u.pos < s_e {
+                    s_e - u.pos
+                } else if u.pos - VEH_LEN < s_e + 3.0 {
+                    // 前車剛通過進入點、車尾還在進入區：實體上佔著，不能進
+                    ok = false;
+                    continue;
+                } else {
+                    continue;
+                };
+                let g = dist / u.v.max(V_MIN_ARRIVE) - t_v;
+                min_gap = min_gap.min(g);
+                if g < tc {
+                    ok = false;
+                }
+            }
+        }
+        // 同一個進入點的並排進口車道：先到停止線的先進，後到的等（避免兩車同時併入同一環道位置）
+        for (oi, o) in self.veh.iter().enumerate() {
+            if oi == vi || o.ri + 1 >= o.route.len() || o.route[o.ri + 1].0 != s_next {
+                continue;
+            }
+            let d_o = self.net.segs[o.route[o.ri].0].len - o.pos;
+            if d_o < 15.0 && (d_o < d - 0.01 || ((d_o - d).abs() <= 0.01 && oi < vi)) {
+                ok = false;
+            }
+        }
+        (ok, min_gap)
+    }
+
+    pub(crate) fn gate(&self, vi: usize) -> Gate {
+        let v = &self.veh[vi];
+        let (seg, _) = v.route[v.ri];
+        let SegKind::Approach { node, arm, .. } = self.net.segs[seg].kind else {
+            return Gate::OPEN;
+        };
+        if v.ri + 1 >= v.route.len() {
+            return Gate::OPEN;
+        }
+        let front = self.rank[vi] == 0;
+        if !front && !matches!(self.net.nodes[node].control, Control::Signal(_)) {
+            return Gate::OPEN;
+        }
+        let d = self.net.segs[seg].len - v.pos;
+        let nn = &self.net.nodes[node];
+        let (next, _) = v.route[v.ri + 1];
+        let mv = self.net.seg_move[next];
+        let can_stop = v.v < 0.5 || v.v * v.v / (2.0 * d.max(0.01)) <= B_STOP;
+        // 不堵路口：出口段入口處沒有空間就不進去
+        let box_full = v.route.get(v.ri + 2).is_some_and(|&(es, _)| {
+            self.by_seg[es]
+                .last()
+                .is_some_and(|&ui| self.veh[ui].pos - VEH_LEN < 3.0 && self.veh[ui].v < 2.0)
+        });
+        let closed = |min_gap: f64| Gate {
+            open: false,
+            commit: false,
+            cap: INF,
+            min_gap,
+            hard: true,
+        };
+        match &nn.control {
+            Control::Signal(_) => {
+                let ctl = self.ctl[node].as_ref().unwrap_or_else(|| unreachable!());
+                let asp = ctl.aspect(mv);
+                if v.committed {
+                    return Gate::OPEN;
+                }
+                if asp == Aspect::Yellow && front && v.v < 1.0 && d < 3.0 {
+                    // 許可式左轉的「搶尾」：已在停止線等候的左轉車，黃燈初期可用較短空檔通過
+                    let permissive = self.net.moves[mv].turn == Turn::Left
+                        && self.net.moves[mv]
+                            .confs
+                            .iter()
+                            .any(|c| matches!(c.rel, Rel::Gap(_)));
+                    if permissive && ctl.t_in < SNEAK_WINDOW_S {
+                        let (ok, g) = self.guard(vi, mv, d, true);
+                        if ok {
+                            return Gate {
+                                min_gap: g,
+                                ..Gate::OPEN
+                            };
+                        }
+                    }
+                }
+                if asp != Aspect::Green {
+                    if can_stop {
+                        return closed(INF);
+                    }
+                    return Gate {
+                        commit: true,
+                        ..Gate::OPEN
+                    };
+                }
+                if !front {
+                    return Gate::OPEN;
+                }
+                if box_full {
+                    return closed(INF);
+                }
+                if d < 40.0 {
+                    let (ok, g) = self.guard(vi, mv, d, false);
+                    return Gate {
+                        open: ok,
+                        min_gap: g,
+                        ..Gate::OPEN
+                    };
+                }
+                Gate::OPEN
+            }
+            Control::AllWayStop | Control::TwoWayStop => {
+                if self.need_stop(node, arm) && !v.stopped_ok {
+                    return closed(INF);
+                }
+                if box_full {
+                    return closed(INF);
+                }
+                if d < 40.0 {
+                    let (ok, g) = self.guard(vi, mv, d, false);
+                    return Gate {
+                        open: ok,
+                        min_gap: g,
+                        ..Gate::OPEN
+                    };
+                }
+                Gate::OPEN
+            }
+            Control::TwoWayYield => {
+                if box_full {
+                    return closed(INF);
+                }
+                let cap = if nn.minor[arm] { SPEED_YIELD } else { INF };
+                if d < 40.0 {
+                    let (ok, g) = self.guard(vi, mv, d, false);
+                    return Gate {
+                        open: ok,
+                        cap,
+                        min_gap: g,
+                        commit: false,
+                        hard: false,
+                    };
+                }
+                Gate { cap, ..Gate::OPEN }
+            }
+            Control::Uncontrolled => {
+                if box_full {
+                    return closed(INF);
+                }
+                Gate {
+                    cap: SPEED_CAUTION,
+                    ..Gate::OPEN
+                }
+            }
+            Control::Roundabout { .. } => {
+                if d < 40.0 {
+                    let (ok, g) = self.ring_guard(vi, d);
+                    return Gate {
+                        open: ok,
+                        min_gap: g,
+                        ..Gate::OPEN
+                    };
+                }
+                Gate::OPEN
+            }
+        }
+    }
+
+    pub(crate) fn decide(&self, vi: usize) -> Dec {
+        let v = &self.veh[vi];
+        let (seg, _) = v.route[v.ri];
+        let g = self.gate(vi);
+        let (gap, lv) = self.leader(vi);
+        let d = self.net.segs[seg].len - v.pos;
+        let v0 = self.v_allowed(vi, g.cap).max(0.1);
+        let idm = |gap: f64, lv: f64| -> f64 {
+            let r = v.v / v0;
+            let free = 1.0 - r * r * r * r;
+            if gap < INF {
+                let s_star = IDM_S0
+                    + (v.v * IDM_T + v.v * (v.v - lv) / (2.0 * libm::sqrt(IDM_A * IDM_B))).max(0.0);
+                IDM_A * (free - (s_star / gap.max(0.1)).powi(2))
+            } else {
+                IDM_A * free
+            }
+        };
+        let mut a = idm(gap, lv);
+        // 閘門關著：停止線是一個靜止的障礙物，與前車各算一次，取較保守的
+        if !g.open {
+            a = a.min(idm(d + IDM_S0 - 0.5, 0.0));
+        }
+        let a = a.clamp(-A_BRAKE_MAX, IDM_A);
+        let blocked = !g.open || (gap < IDM_S0 + 1.0 && lv <= 0.5);
+        Dec {
+            a,
+            gate_closed: !g.open,
+            gate_hard: !g.open && g.hard,
+            commit: g.commit,
+            blocked,
+            min_gap: g.min_gap,
+            leader_gap: gap,
+            leader_v: lv,
+        }
+    }
+
+    fn apply(&mut self, decs: Vec<Dec>) {
+        let t = self.t;
+        let mut finished: Vec<usize> = Vec::new();
+        for (i, dec) in decs.iter().enumerate() {
+            let rank0 = self.rank[i];
+            let (seg0, _) = self.veh[i].route[self.veh[i].ri];
+            let d0 = self.net.segs[seg0].len - self.veh[i].pos;
+            let on_approach = matches!(self.net.segs[seg0].kind, SegKind::Approach { .. });
+            let (node0, arm0) = match self.net.segs[seg0].kind {
+                SegKind::Approach { node, arm, .. } => (node, arm),
+                _ => (NONE, NONE),
+            };
+            let need_stop = on_approach && self.need_stop(node0, arm0);
+            let v = &mut self.veh[i];
+            // 前線狀態
+            if on_approach && rank0 == 0 {
+                if d0 < 3.5 && v.v < 2.0 && v.t_front == INF {
+                    v.t_front = t;
+                }
+                if need_stop && d0 < 3.0 && v.v < 0.3 {
+                    v.stopped_ok = true;
+                }
+                if dec.gate_closed && d0 < 5.0 && v.v < 0.5 {
+                    v.wait_s += DT;
+                }
+                if dec.min_gap < INF {
+                    v.last_gap = dec.min_gap;
+                }
+            }
+            if on_approach && dec.commit {
+                v.committed = true;
+            }
+            // 起步反應
+            if v.v < 0.1 && v.prev_blocked && !dec.blocked {
+                v.hold_until = t + if v.prev_gate_closed {
+                    REACT_GREEN
+                } else {
+                    REACT_FOLLOW
+                };
+            }
+            v.prev_blocked = dec.blocked;
+            v.prev_gate_closed = dec.gate_hard;
+            v.last_closed = dec.gate_closed;
+            let a = if v.v < 0.1 && t < v.hold_until {
+                0.0
+            } else {
+                dec.a
+            };
+            let v_new = (v.v + a * DT).max(0.0);
+            let mut adv = if v_new == 0.0 && a < 0.0 {
+                v.v * v.v / (2.0 * -a)
+            } else {
+                (v.v + v_new) / 2.0 * DT
+            };
+            let mut v_new = v_new;
+            if dec.leader_gap < INF {
+                let cap = (dec.leader_gap + dec.leader_v * DT - 0.1).max(0.0);
+                if adv > cap {
+                    adv = cap;
+                    v_new = v_new.min(adv / DT);
+                }
+            }
+            v.a = (v_new - v.v) / DT;
+            v.v = v_new;
+            v.pos += adv;
+            // 停車次數
+            if v.moving && v.v < 0.3 {
+                v.moving = false;
+                v.stops += 1;
+            } else if !v.moving && v.v > 1.5 {
+                v.moving = true;
+            }
+            // 換路段
+            loop {
+                let (s, _) = self.veh[i].route[self.veh[i].ri];
+                let len = self.net.segs[s].len;
+                if self.veh[i].pos < len {
+                    break;
+                }
+                if self.veh[i].ri + 1 >= self.veh[i].route.len() {
+                    finished.push(i);
+                    break;
+                }
+                // 通過停止線
+                if let SegKind::Approach { node, arm, .. } = self.net.segs[s].kind {
+                    let mv = self.vmove[i];
+                    if let Some(l) = &mut self.log_crossings {
+                        let (code, tin) = match (&self.ctl[node], mv) {
+                            (Some(c), m) if m != NONE => (
+                                match c.aspect(m) {
+                                    Aspect::Green => 0,
+                                    Aspect::Yellow => 1,
+                                    Aspect::Red => 2,
+                                },
+                                c.t_in,
+                            ),
+                            _ => (3, 0.0),
+                        };
+                        l.push((t, node, arm, self.veh[i].v, code, tin));
+                    }
+                    if let (Some(c), true) = (&self.ctl[node], mv != NONE)
+                        && c.aspect(mv) == Aspect::Red
+                    {
+                        self.red_entries += 1;
+                    }
+                    if self.need_stop(node, self.arm_of_seg(s)) && !self.veh[i].stopped_ok {
+                        self.stop_violations += 1;
+                    }
+                    if self.veh[i].last_gap < SAFE_GAP_S {
+                        self.risky_gaps += 1;
+                    }
+                    let v = &mut self.veh[i];
+                    v.committed = false;
+                    v.stopped_ok = false;
+                    v.t_front = INF;
+                    v.wait_s = 0.0;
+                    v.last_gap = INF;
+                }
+                let v = &mut self.veh[i];
+                v.pos -= len;
+                v.ri += 1;
+                v.pos += v.route[v.ri].1;
+            }
+        }
+        // 移除已完成的車（由後往前）
+        finished.sort_unstable();
+        for &i in finished.iter().rev() {
+            let v = self.veh.swap_remove(i);
+            let delay = ((t + DT - v.t0) - v.ff_total).max(0.0);
+            self.done.push(VehRecord {
+                delay,
+                stops: v.stops,
+                turn: v.turn,
+                finished: true,
+            });
+        }
+    }
+
+    fn detect_overlaps(&mut self) {
+        let mut now: Vec<(u32, u32)> = Vec::new();
+        for (mi, m) in self.net.moves.iter().enumerate() {
+            let vs = &self.by_seg[m.seg_cross];
+            if vs.is_empty() {
+                continue;
+            }
+            for c in &m.confs {
+                if c.other < mi {
+                    continue;
+                }
+                let us = &self.by_seg[self.net.moves[c.other].seg_cross];
+                for &vi in vs {
+                    let Some(v) = self.veh.get(vi) else { continue };
+                    if (v.pos - VEH_LEN / 2.0 - c.s_self).abs() >= OVERLAP_R {
+                        continue;
+                    }
+                    for &ui in us {
+                        let Some(u) = self.veh.get(ui) else { continue };
+                        if (u.pos - VEH_LEN / 2.0 - c.s_other).abs() < OVERLAP_R {
+                            let pair = (v.id.min(u.id), v.id.max(u.id));
+                            if !now.contains(&pair) {
+                                now.push(pair);
+                                if !self.overlap_active.contains(&pair)
+                                    && let Some(l) = &mut self.log_conflicts
+                                {
+                                    let ma = &self.net.moves[mi];
+                                    let mb = &self.net.moves[c.other];
+                                    let asp = |m: usize| {
+                                        self.ctl[ma.node]
+                                            .as_ref()
+                                            .map(|c| format!("{:?}", c.aspect(m)))
+                                            .unwrap_or_default()
+                                    };
+                                    l.push(format!(
+                                        "t={:.1} n{} arm{}{:?}->{} (v{:.1}) x arm{}{:?}->{} (v{:.1}) rel {:?} {} / {}",
+                                        self.t, ma.node, ma.in_arm, ma.turn, ma.out_arm, v.v,
+                                        mb.in_arm, mb.turn, mb.out_arm, u.v, c.rel, asp(mi), asp(c.other)
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        for p in &now {
+            if !self.overlap_active.contains(p) {
+                self.conflicts += 1;
+            }
+        }
+        self.overlap_active = now;
+    }
+
+    fn sample_queues(&mut self) {
+        let mut q = vec![0u32; self.arm_offset.last().copied().unwrap_or(0) + 16];
+        for v in &self.veh {
+            let (s, _) = v.route[v.ri];
+            if let SegKind::Approach { node, arm, .. } = self.net.segs[s].kind
+                && v.v < 1.0
+            {
+                let i = self.arm_offset[node] + arm;
+                if i < q.len() {
+                    q[i] += 1;
+                }
+            }
+        }
+        if let Some(&m) = q.iter().max() {
+            self.max_queue = self.max_queue.max(m);
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // 對外
+    // ------------------------------------------------------------------
+
+    /// 目前累積的指標。
+    pub fn metrics(&self) -> RunMetrics {
+        let mut pending: Vec<f64> = Vec::new();
+        let mut recs = self.done.clone();
+        for v in &self.veh {
+            let mut ff = 0.0;
+            for (k, &(s, start)) in v.route.iter().enumerate().take(v.ri + 1) {
+                let sg = &self.net.segs[s];
+                let upto = if k < v.ri { sg.len } else { v.pos };
+                ff += (upto - start).max(0.0) / (sg.vref * v.v0f);
+            }
+            recs.push(VehRecord {
+                delay: ((self.t - v.t0) - ff).max(0.0),
+                stops: v.stops,
+                turn: v.turn,
+                finished: false,
+            });
+        }
+        for e in &self.entries {
+            for p in &e.pending {
+                pending.push((self.t - p.t0).max(0.0));
+            }
+        }
+        let cycles: Vec<f64> = self
+            .ctl
+            .iter()
+            .flatten()
+            .filter_map(SigCtl::observed_cycle)
+            .collect();
+        let avg_cycle = if cycles.is_empty() {
+            0.0
+        } else {
+            cycles.iter().sum::<f64>() / cycles.len() as f64
+        };
+        RunMetrics::from_records(
+            self.t,
+            &recs,
+            &pending,
+            self.max_queue,
+            self.conflicts,
+            self.red_entries,
+            self.risky_gaps,
+            avg_cycle,
+        )
+    }
+
+    /// 畫面快照：每台車的座標、方向、速度，與各號誌路口的燈號。
+    pub fn snapshot(&self) -> LabFrame {
+        let vehicles = self
+            .veh
+            .iter()
+            .map(|v| {
+                let (s, _) = v.route[v.ri];
+                let (mut x, y, mut h) = self.net.segs[s].at(v.pos);
+                if self.map.drive_left {
+                    x = -x;
+                    h = std::f64::consts::PI - h;
+                }
+                VehFrame {
+                    id: v.id,
+                    x,
+                    y,
+                    heading_deg: (h * 180.0 / std::f64::consts::PI).rem_euclid(360.0),
+                    speed: v.v,
+                    accel: v.a,
+                    len: VEH_LEN,
+                    turn: v.turn,
+                }
+            })
+            .collect();
+        let mut signals = Vec::new();
+        for (ni, c) in self.ctl.iter().enumerate() {
+            let Some(c) = c else { continue };
+            let mut lanes = Vec::new();
+            for (ai, arm) in self.map.nodes[ni].arms.iter().enumerate() {
+                for l in 0..arm.in_lanes.len() {
+                    let ms: Vec<usize> = self.net.nodes[ni]
+                        .moves
+                        .iter()
+                        .copied()
+                        .filter(|&m| {
+                            self.net.moves[m].in_arm == ai && self.net.moves[m].in_lane == l
+                        })
+                        .collect();
+                    let asp: Vec<Aspect> = ms.iter().map(|&m| c.aspect(m)).collect();
+                    let aspect = if asp.contains(&Aspect::Green) {
+                        Aspect::Green
+                    } else if asp.contains(&Aspect::Yellow) {
+                        Aspect::Yellow
+                    } else {
+                        Aspect::Red
+                    };
+                    let permissive = aspect == Aspect::Green
+                        && ms.iter().zip(&asp).all(|(&m, a)| {
+                            *a != Aspect::Green
+                                || self.net.moves[m].confs.iter().any(|cf| {
+                                    matches!(cf.rel, Rel::Gap(_))
+                                        && c.aspect(cf.other) != Aspect::Red
+                                })
+                        });
+                    lanes.push(LaneLight {
+                        arm: ai,
+                        lane: l,
+                        aspect,
+                        permissive,
+                    });
+                }
+            }
+            signals.push(SignalFrame {
+                node: ni,
+                phase: c.cur,
+                stage: c.stage,
+                t_in_stage: c.t_in,
+                lanes,
+            });
+        }
+        LabFrame {
+            t: self.t,
+            vehicles,
+            signals,
+            conflicts: self.conflicts,
+            red_entries: self.red_entries,
+            risky_gaps: self.risky_gaps,
+            finished: self.done.len() as u32,
+        }
+    }
+
+    /// 路網的繪圖幾何與各號誌路口的時相資訊。
+    pub fn layout(&self) -> LabLayout {
+        let nodes = self
+            .map
+            .nodes
+            .iter()
+            .zip(&self.net.nodes)
+            .map(|(n, nn)| LayoutNode {
+                label: n.label.clone(),
+                x: if self.map.drive_left {
+                    -nn.center[0]
+                } else {
+                    nn.center[0]
+                },
+                y: nn.center[1],
+                radius: nn.radius,
+                control: match n.control {
+                    Control::Signal(_) => "signal",
+                    Control::AllWayStop => "all_way_stop",
+                    Control::TwoWayStop => "two_way_stop",
+                    Control::TwoWayYield => "two_way_yield",
+                    Control::Uncontrolled => "uncontrolled",
+                    Control::Roundabout { .. } => "roundabout",
+                }
+                .to_string(),
+            })
+            .collect();
+        let left = self.map.drive_left;
+        let segs = self
+            .net
+            .segs
+            .iter()
+            .map(|s| {
+                let (kind, node, arm, lane) = match s.kind {
+                    SegKind::Approach { node, arm, lane } => {
+                        (LayoutKind::Approach, node, arm, lane)
+                    }
+                    SegKind::Exit => (LayoutKind::Exit, 0, 0, 0),
+                    SegKind::Cross { mv } => {
+                        let m = &self.net.moves[mv];
+                        (LayoutKind::Cross, m.node, m.in_arm, m.in_lane)
+                    }
+                    SegKind::Ring { node, k, lane } => (LayoutKind::Ring, node, k, lane),
+                };
+                LayoutSeg {
+                    kind,
+                    node,
+                    arm,
+                    lane,
+                    pts: s
+                        .pts
+                        .iter()
+                        .map(|p| if left { [-p[0], p[1]] } else { *p })
+                        .collect(),
+                }
+            })
+            .collect();
+        LabLayout {
+            nodes,
+            segs,
+            lane_width: LANE_W,
+            phases: self
+                .ctl
+                .iter()
+                .map(|c| c.as_ref().map(SigCtl::info).unwrap_or_default())
+                .collect(),
+        }
+    }
+}
+
+#[cfg(test)]
+#[allow(dead_code)]
+impl LabSim {
+    pub(crate) fn rank_of(&self, i: usize) -> usize {
+        self.rank[i]
+    }
+    pub(crate) fn arm_of(&self, i: usize) -> Option<usize> {
+        let v = &self.veh[i];
+        match self.net.segs[v.route[v.ri].0].kind {
+            SegKind::Approach { arm, .. } => Some(arm),
+            _ => None,
+        }
+    }
+}
