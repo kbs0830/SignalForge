@@ -1,7 +1,7 @@
 # SignalForge 施工計畫
 
 > 依據：[SPEC.md](SPEC.md)（最終規格 v6）。本檔記錄施工順序、每階段怎麼驗證、進度，以及規格沒寫死而在施工時補上的定案。
-> 最後更新：2026-12-15（**階段 3 完成並驗證**：批次實驗引擎、SQLite＋DuckDB、Parquet／CSV 匯出、管理 token 保護的實驗 API、儀表板「對照實驗」區塊；兩個情境智慧模式都優於固定模式（單一種子 20261222），同參數重跑結果相同。階段 2 的「拔網路線」實機斷線測試仍沒做。下一步是階段 4）
+> 最後更新：2026-12-15（**Tunnel 上線**：https://traffic.kbs0830.com 經 HTTP/3 對外，桌機開機常駐；**階段 3 完成並驗證**：批次實驗引擎、SQLite＋DuckDB、Parquet／CSV 匯出、管理 token 保護的實驗 API、儀表板「對照實驗」區塊；兩個情境智慧模式都優於固定模式（單一種子 20261222），同參數重跑結果相同。階段 2 的「拔網路線」實機斷線測試仍沒做。下一步是階段 4）
 
 ## 1. 現況
 
@@ -19,7 +19,8 @@
 | DTLS server 阻斷服務風險 | **已修正並測試**（三項）：偽造來源的握手占滿名額；新舊連線並存時的封包分派；已通過 cookie 的握手池沒有每個來源 IP 的上限。殘留限制見階段 2 |
 | Pi 架構 | **已確認**：Raspberry Pi 3 Model B Rev 1.2，核心與使用者空間都是 aarch64，Debian 12，glibc 2.36，記憶體 906 MB（可用約 740 MB），UDP 5684 未占用，`fr24feed` 執行中且已連線（唯讀檢查，沒改任何東西） |
 | 階段 3 | **完成並驗證**（2026-12-15）：新增 `crates/controller/src/experiment/{mod,batch,store,analysis,auth}.rs` 與 `crates/controller/migrations/0001_experiments.sql`。測試共 261 個全過（controller 101、shared 31、link 81〔單元 46、sf-keygen 6、CoAP 17、DTLS 12〕、simulator 7、dashboard 41），clippy `-D warnings` 無警告。實驗結果見階段 3 的驗證 |
-| 階段 4 以後 | 尚未開始 |
+| 階段 6（提前做） | **上線並驗證**（2026-12-15）：https://traffic.kbs0830.com 經 SignalForge 專用的 Cloudflare Tunnel（token 模式、獨立設定檔，不動 kbs0830 的 Cloudflared 服務）；開機常駐用兩個排程工作（S4U、一般權限）。剩：手機行動網路實測、限流與冷卻在外部實際觸發一次 |
+| 階段 4、5、7 | 尚未開始 |
 
 課程 PDF 比規格多出的兩件事：
 
@@ -168,13 +169,17 @@
 
 ### 階段 6 — Tunnel 上線
 
-- [ ] `deploy/cloudflared-config.yml`、`deploy/controller-windows-task.xml`
-- [ ] 另開獨立 Tunnel 綁 traffic.kbs0830.com，不動 kbs0830 正式站既有的設定
+- [x] Tunnel 設定：Cloudflare 後台建立的 `signalforge` tunnel（token 模式），公開網址 `traffic.kbs0830.com → http://127.0.0.1:8787`；token 在 `secrets/tunnel.env`（不進版控）；連接器用 [deploy/tunnel/cloudflared.yml](../deploy/tunnel/cloudflared.yml) 指定設定檔，不讀 `~/.cloudflared/config.yml`、不裝成 Windows 服務
+- [x] 常駐：[deploy/windows/run-signalforge.ps1](../deploy/windows/run-signalforge.ps1)（當掉 5 秒後重開，log 在 `data/logs/`）＋ [install-tasks.ps1](../deploy/windows/install-tasks.ps1)（兩個開機排程，使用者以管理員安裝）。更新 controller 前要先停 `SignalForge-Controller` 排程
+- [x] 另開獨立 Tunnel，不動 kbs0830 正式站既有的設定：全程 `Cloudflared` 服務照常執行，kbs0830.com 回 200
 
 驗證：
-- 手機用行動網路開網址，HTTPS 正常；devtools 有顯示 h3 就記錄，沒有不算失敗
-- SSE 經 Tunnel 沒被緩衝（看儀表板的實測延遲）
-- 限流與冷卻實際觸發一次；reset 可以把展示拉回初始狀態
+- [x] 桌機 Chrome 開外部網址：整頁與資源的 `nextHopProtocol` 都是 `h3`；alt-svc 為 `h3=":443"`。Tunnel 連到 Cloudflare 走 QUIC（台北、高雄機房各兩條），金鑰交換優先 X25519MLKEM768
+- [x] SSE 經 Tunnel 沒被緩衝：4 秒內收到 4 筆 state；儀表板實測推播延遲約 144 ms（桌機經外部網址）
+- [x] 經外部網址：實驗端點不帶 token 回 401；限流只對來自本機 cloudflared 的連線採信 `CF-Connecting-IP`（有測試）；匯出端點也走每 IP 限流
+- [x] 常駐腳本：照排程方式（Windows PowerShell 5.1）實跑；強制結束 controller 後 5 秒自動重開；log 內沒有 token；安裝排程後重開也連上 Pi
+- [ ] 手機用行動網路開網址
+- [ ] 限流與冷卻在外部網址實際觸發一次；reset 可以把展示拉回初始狀態（reset 是否改成需要 token 待使用者決定）
 
 ### 階段 7 — 影片、講稿、投影片
 

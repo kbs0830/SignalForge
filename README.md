@@ -4,7 +4,7 @@
 
 | | |
 |---|---|
-| 線上展示 | https://traffic.kbs0830.com （階段 6 上線後開放） |
+| 線上展示 | https://traffic.kbs0830.com （2026-12-15 上線，桌機開機自動啟動） |
 | 課程 | 115 學年第一學期「智聯網系統設計與應用實務」期末專題（高科大智慧商務系） |
 | 報告日 | 2026-12-22（demo 影片與投影片都要在 12-21 前寄給老師） |
 | 目前狀態 | **階段 1–3 完成並驗證**（2026-12-15）：狀態機、HTTP API、SSE、WASM 儀表板；Raspberry Pi 上的 simulator 以 CoAP over DTLS 1.3 ＋ CBOR 連上桌機的 controller，實機測過離線判定與自動重連，封包擷取確認線上只有 DTLS 1.3，雷達不受影響；對照實驗（批次引擎、SQLite＋DuckDB、Parquet／CSV 匯出、儀表板對照圖），單一種子下兩個情境智慧模式都優於固定模式。**尚未**：OpenTelemetry（階段 4）以後。進度看 [docs/PLAN.md](docs/PLAN.md) |
