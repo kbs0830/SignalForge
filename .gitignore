@@ -1,0 +1,34 @@
+# Rust 編譯產物（Cargo.lock 要入版控，不可加進來）
+target/
+
+# Trunk / WASM 打包產物
+dist/
+
+# 機密：憑證、金鑰、環境變數檔一律不入版控
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.der
+secrets/
+
+# 執行期資料與匯出檔
+data/
+exports/
+*.db
+*.db-wal
+*.db-shm
+*.duckdb
+*.duckdb.wal
+
+# Claude Code 本機設定
+.claude/settings.local.json
+.claude/hookify.*.local.md
+
+# OS／編輯器
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/

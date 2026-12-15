@@ -1,0 +1,8 @@
+# 桌機、筆電是 Windows，Pi 與 CI 是 Linux：文字檔在 repo 內一律 LF
+* text=auto eol=lf
+
+*.pdf binary
+*.png binary
+*.jpg binary
+*.wasm binary
+*.parquet binary

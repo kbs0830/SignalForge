@@ -1,0 +1,191 @@
+# SignalForge 施工計畫
+
+> 依據：[SPEC.md](SPEC.md)（最終規格 v6）。本檔記錄施工順序、每階段怎麼驗證、進度，以及規格沒寫死而在施工時補上的定案。
+> 最後更新：2026-12-15（規劃完成，尚未開工）
+
+## 1. 現況
+
+| 項目 | 狀態 |
+|---|---|
+| 最終規格 v6 | 已入 repo（[SPEC.md](SPEC.md)） |
+| 課程 PDF 核對 | 完成。評分比例與規格第 1 節一致；多出兩件事見下方 |
+| 最新穩定版查詢 | 完成（2026-12-15），見 [TECH-VERSIONS.md](TECH-VERSIONS.md) |
+| DTLS 1.3 可行性 | 文件層級確認：`dimpl` 0.9.0 支援。實際握手留到階段 2 第一件事 |
+| 桌機開發工具鏈 | **未安裝**（Rust、MSVC Build Tools 都沒有），是開工的前置條件，見第 3 節 |
+| 程式碼 | 尚未開始 |
+
+課程 PDF 比規格多出的兩件事：
+
+1. **投影片也要在報告前一天（12/21）寄到老師信箱**，不只影片。規格只寫了影片。
+2. 課程講的物聯網三層是「感知層、網路層、應用層」，而且要求**以網路層技術為主軸**。規格的三層叫「感知／運算／展示」。報告與投影片要用課程的說法對應，並把網路層（CoAP over DTLS 1.3、HTTP＋SSE、QUIC／HTTP/3）當主軸講，對照表已寫在 README。
+
+## 2. 時程
+
+今天 12/15（二），報告 12/22（二），可用 7 天。口頭報告佔 30%，講稿與影片從 12/18 起與施工平行，不壓到最後。
+
+| 日期 | 目標 |
+|---|---|
+| 12/15（二） | 主文件、施工計畫、推上 GitHub；安裝工具鏈；階段 1 動工 |
+| 12/16（三） | 階段 1 完成：狀態機、API、SSE、儀表板動畫在本機可操作 |
+| 12/17（四） | 階段 2：CoAP over DTLS 1.3 ＋ CBOR 兩行程互通；階段 5：CI 產出 Pi 執行檔；Pi 部署、確認雷達共存 |
+| 12/18（五） | 階段 3：實驗引擎、DuckDB、Parquet／CSV、對照圖。講稿與影片腳本開始 |
+| 12/19（六） | 階段 4：OpenTelemetry；階段 6：Tunnel 上線、手機驗證、斷線測試 |
+| 12/20（日） | 畫面與動畫收尾、驗收清單逐項過；錄 demo 影片、上字幕；投影片 |
+| 12/21（一） | **影片與投影片寄老師**；筆電離線備援演練；全組彩排 |
+| 12/22（二） | 現場報告（時段待確認：09:20／10:10／10:45） |
+
+## 3. 開工前置
+
+### 3.1 桌機工具鏈（擋住開工）
+
+2026-12-15 檢查結果：`rustc`、`cargo`、`rustup`、`trunk`、`cmake` 都沒有，也沒有 Visual Studio／Build Tools。已有 `git`、`gh`、`cloudflared`、`duckdb` CLI、Node。
+
+| 要裝的 | 為什麼 | 誰裝 |
+|---|---|---|
+| Visual Studio Build Tools 2026，「使用 C++ 的桌面開發」工作負載（winget ID `Microsoft.VisualStudio.BuildTools`，查到 18.13.0） | Rust 在 Windows 的連結器；DuckDB（C++）與 SQLite（C）要從原始碼編 | **使用者**（要管理員權限） |
+| Rustup（winget ID `Rustlang.Rustup`，查到 1.29.3） | Rust 工具鏈管理 | 使用者同意後可由 Claude 裝（不需管理員） |
+| Rust stable ＋ target `wasm32-unknown-unknown`、`aarch64-unknown-linux-gnu` | 編譯三邊 | Claude（rustup） |
+| Trunk | 打包 WASM，會自動抓 Tailwind CLI 與 wasm-opt | Claude（cargo） |
+
+winget ID 已確認存在；安裝後以實際 `cargo build` 通過為準。
+
+### 3.2 之後各階段需要使用者處理的事
+
+| 階段 | 事項 | 原因 |
+|---|---|---|
+| 2 | 開 Windows 防火牆 UDP 5684 入站 | 要管理員權限 |
+| 2 | 提供 Pi 的 SSH 連線方式，確認可以部署 | Pi 上有 FR24 雷達，動之前先確認 |
+| 2、3 | 設定環境變數：DTLS 金鑰路徑、對端憑證指紋、管理 token | 機密不經對話。金鑰由工具產生到 `secrets/`，不會印出來 |
+| 6 | 在 Cloudflare 建立 Tunnel、綁 traffic.kbs0830.com | 憑證在 Cloudflare 後台 |
+| 6 | 匯入工作排程器 XML | 要管理員權限 |
+| 7 | 寄影片與投影片給老師 | 寄信前由使用者確認收件人與格式 |
+
+## 4. 七個階段
+
+每階段的「驗證」做完才算完成；回報格式固定為：做了什麼、如何驗證、剩什麼。
+
+### 階段 1 — 狀態機 ＋ API ＋ SSE ＋ Leptos WASM 儀表板
+
+- [ ] workspace：`Cargo.toml`（resolver 3、Edition 2024、依賴版本集中在 `workspace.dependencies`）、`rust-toolchain.toml`、release profile（LTO；WASM 另外做體積最佳化＋wasm-opt）
+- [ ] `shared`：共用型別（方向、號誌狀態、模式、情境、事件）、模擬核心（Poisson 到達、逐台 FIFO 佇列含到達與駛離時間戳、綠燈每 2 秒放行 1 輛、固定種子）
+- [ ] `controller` 狀態機：純邏輯模組（不碰 IO），涵蓋規格 6.1–6.4 全部規則；由單一 Tokio task 擁有，指令走 mpsc
+- [ ] `controller` HTTP：規格第 7 節除實驗以外的 API、SSE（state／event／health、15 秒 comment ping、防緩衝標頭）、每 IP 限流、救護車與情境 20 秒冷卻、serve 儀表板靜態檔（壓縮傳輸）
+- [ ] `dashboard`：Leptos CSR ＋ Tailwind v4；Canvas 2D 路口場景（道路、斑馬線、車輛、行人、燈號、建築與綠地）；tick 之間位置內插；數據卡、控制區、即時折線圖、連線狀態、救護車橫幅與方向箭頭、「系統特色」區塊；實測的推播延遲與幀率
+- [ ] 這階段還沒有 Pi：controller 內先用一個行程內的模擬 task 餵資料當開發鷹架，**階段 2 接上 CoAP 後移除**，不留第二條資料路徑
+
+驗證：
+- 狀態機單元測試，每條轉移與每個邊界各一個案例：救護車在黃燈、全紅、行人時相、同向綠燈時觸發；行人連按不重複排入；最小綠燈 10 秒；優先序（救護車 > 行人 > 提前切換）
+- 模擬核心測試：同種子兩次結果相同；手算小案例核對等待時間
+- 每支 API 實際打一次；SSE 斷線重連實測
+- 瀏覽器實際開畫面（桌機與手機尺寸）並截圖；確認車輛與倒數不跳格
+
+### 階段 2 — Pi 模擬器：CoAP over DTLS 1.3 ＋ CBOR
+
+- [ ] **先做最小握手**：兩個行程用 `dimpl` 的 `Dtls::new_13` 互通一筆資料，確認雙向憑證可用。不通就照規格回報阻礙與證據
+- [ ] DTLS 傳輸：Tokio `UdpSocket` ＋ dimpl（純 Rust 加密後端）。ECDSA P-256 自簽憑證、雙向驗證、SHA-256 指紋釘選（dimpl 不做 PKI 驗證，指紋比對自己做）。金鑰與對端指紋由環境變數注入
+- [ ] CoAP：`coap-lite` 編解碼；confirmable ＋ piggyback 回應；RFC 7252 退避重傳（逾時 2 秒起、每次加倍、最多 4 次）；Content-Format `application/cbor`
+- [ ] 資源 `/sensors/queue`（每秒）、`/sensors/event`（即時）、`/sensors/health`（每 10 秒）
+- [ ] 下行：回應帶目前燈號、`desired_scenario`、`reset_command_id`；Pi 套用後回報 `applied_command_id`，儀表板顯示 Pi 實際套用的情境
+- [ ] 上報帶 `seq` 與時間戳，controller 丟棄遲到封包
+- [ ] 雙向 5 秒離線判定；斷線後重新握手
+- [ ] Pi 部署：先 `uname -m`、列 systemd 服務、確認 UDP 5684 未占用；unit 設 `Nice=10`、`CPUQuota=30%`、`MemoryMax=128M`、`Restart=on-failure`
+
+驗證：
+- 封包擷取只看到 DTLS 紀錄，沒有明文 CoAP；ServerHello 的 `supported_versions` 為 DTLS 1.3
+- controller 端有解碼後的 log；儀表板顯示實測的 CBOR payload 大小
+- 拔 Pi 網路：5 秒內儀表板顯示「感知離線」，Pi 停止扣減排隊；接回後自動恢復
+- 部署前後各看一次 FR24 雷達狀態，確認上傳沒中斷
+
+### 階段 3 — 實驗引擎 ＋ DuckDB ＋ Parquet／CSV ＋ 對照圖
+
+- [ ] 批次引擎：與即時模式同一份模擬核心、同一份狀態機，用虛擬時鐘跑（不 sleep）
+- [ ] 同種子跑固定與智慧各 10 分鐘模擬時間；情境：尖峰不對稱、離峰均衡（突發壅塞只做暫態展示，不進穩態對照）
+- [ ] 指標：平均等待、等待分布、總通過、最大排隊、救護車通過時間
+- [ ] 每秒時序與逐台紀錄寫 SQLite（WAL）；DuckDB 做分析並匯出 Parquet ＋ CSV
+- [ ] API：`POST /api/experiments/run`（要管理 token，未設定 token 時端點關閉）、`GET /api/experiments`、`GET /api/experiments/{id}/export`
+- [ ] 儀表板：對照長條圖、實測運算耗時
+
+驗證：
+- 同種子跑兩次，輸出逐筆相同
+- 用 DuckDB CLI 開匯出的 Parquet，筆數與 SQLite 對得上
+- 智慧模式沒有優勢的情境如實記錄並寫原因，不換種子
+
+### 階段 4 — OpenTelemetry 全鏈路追蹤
+
+- [ ] `tracing` ＋ OpenTelemetry（OTLP 匯出）；端點由環境變數設定
+- [ ] trace：CoAP 上報 → 狀態機決策 → SSE 推播。Pi 到 controller 之間用 CBOR 欄位帶 W3C trace context，讓跨裝置的 span 接成同一條
+- [ ] metrics：tick 耗時、SSE 訂閱數、CoAP 重傳次數、排隊長度
+
+驗證：在 OTLP 後端看到一條從 Pi 到 controller 的 trace，截圖留給報告用。（要在桌機裝一個看 trace 的後端，裝之前先問使用者。）
+
+### 階段 5 — GitHub Actions 交叉編譯
+
+- [ ] workflow：fmt、clippy、test；simulator 交叉編譯 Pi target；controller Windows x64；dashboard WASM；產物上傳
+- [ ] Pi 的 target 以 `uname -m` 結果為準
+
+驗證：Actions 通過；在 Pi 上實際執行 CI 產物。
+
+### 階段 6 — Tunnel 上線
+
+- [ ] `deploy/cloudflared-config.yml`、`deploy/controller-windows-task.xml`
+- [ ] 另開獨立 Tunnel 綁 traffic.kbs0830.com，不動 kbs0830 正式站既有的設定
+
+驗證：
+- 手機用行動網路開網址，HTTPS 正常；devtools 有顯示 h3 就記錄，沒有不算失敗
+- SSE 經 Tunnel 沒被緩衝（看儀表板的實測延遲）
+- 限流與冷卻實際觸發一次；reset 可以把展示拉回初始狀態
+
+### 階段 7 — 影片、講稿、投影片
+
+- [ ] 約 1 分鐘 demo 影片腳本、錄製、上字幕
+- [ ] 五人講稿（30 分鐘含影片 1 分鐘），特色逐項對應儀表板的「系統特色」區塊
+- [ ] 投影片：三層對應（用課程的說法）、三種通訊、實驗表格與圖、技術延伸（規格第 11 節）
+- [ ] 12/21 前寄出影片與投影片
+
+## 5. 施工定案（規格沒寫死的部分）
+
+以下是規格沒有明講、施工時需要一個答案的地方。標 ★ 的兩項會影響展示行為，請確認；其餘照這裡做，有意見再改。
+
+| # | 議題 | 定案 | 理由 |
+|---|---|---|---|
+| ★1 | 固定模式要不要做救護車優先 | **不做**。固定模式是純傳統定時號誌（對照組），救護車照正常週期等綠燈；儀表板會明講「固定模式不提供優先」 | 規格第 9 節把「救護車通過時間」列為兩模式的對照指標，兩邊都優先就比不出差異 |
+| ★2 | 行人時相插在哪 | **下一次時相切換的全紅之後**，不是等整個週期跑完 | 規格寫「下一週期」。固定模式一個週期 68 秒，按了要等一分鐘以上才看到，一分鐘的影片拍不進去 |
+| 3 | 救護車在車陣裡怎麼通過 | 模擬核心把救護車排到該方向隊首（前車讓道），綠燈後駛離並經 `/sensors/event` 回報通過；controller 收到就提前結束優先時相，15 秒是上限 | 規格寫「15 秒或收到通過訊號」。若排在隊尾，前面超過 7 台車時 15 秒走不完 |
+| 4 | 被中斷方向的補償綠燈 | 該方向下一個綠燈 = max(正常算出的秒數, 被中斷時剩餘秒數)，上限 60 | 規格只寫「補償」 |
+| 5 | 狀態機放哪個 crate | 型別在 `shared`（WASM 也要用），轉移邏輯在 `controller` 的純模組，即時與批次共用 | 實驗與展示必須是同一份決策邏輯 |
+| 6 | 全紅之後去哪 | 由狀態機內部欄位記錄，規格的 `SignalState` enum 不改 | — |
+| 7 | 感知離線時號誌怎麼運作 | 智慧模式改用固定秒數繼續輪轉，儀表板標示「感知離線」；恢復後回到動態配時 | 號誌不能因為感測器斷線就停住；這是失效安全，不是技術降級 |
+| 8 | DTLS 1.3 用憑證還是 PSK | 憑證（ECDSA P-256）＋雙向指紋釘選 | dimpl 的 PSK 只支援 DTLS 1.2 |
+| 9 | CoAP 函式庫 | `coap-lite` 只負責訊息編解碼，傳輸與重傳自己接在 dimpl 上 | 需要自己掌握 UDP 才能接 DTLS 1.3 |
+| 10 | CBOR 函式庫 | `minicbor`（整數鍵，payload 精簡） | 維護活躍；payload 大小可以實測後顯示在儀表板 |
+| 11 | SQLite 函式庫 | `sqlx`（async，搭配 `migrations/`） | 與 Tokio 一致 |
+| 12 | DuckDB 怎麼讀到資料 | controller 把實驗資料寫進 DuckDB 再分析匯出；DuckDB 用 bundled 編譯，不在執行期下載 extension | 展示現場不依賴外網 |
+| 13 | 推播延遲怎麼量 | 先用 `/api/health` 的伺服器時間估出瀏覽器與桌機的時鐘差，再算延遲 | 手機與桌機時鐘不同步，直接相減會得到假數字 |
+| 14 | 限流用哪個 IP | 連線來自本機（cloudflared）時採信 `CF-Connecting-IP`，否則用連線位址 | 經 Tunnel 的請求在 controller 看起來全部來自本機 |
+| 15 | 20 秒冷卻的範圍 | 全站共用，不是每 IP 各算；回 429 與 `Retry-After`，按鈕顯示倒數 | 目的是防展示被打亂，換一支手機就能繞過的冷卻沒有用 |
+| 16 | 「批次加速最高 100 倍」 | 批次用虛擬時鐘全速跑，實際倍率以實測顯示 | 10 分鐘的模擬不需要刻意放慢 |
+| 17 | 路由寫法 | Axum 0.8 寫成 `/api/experiments/{id}/export`，對外網址與規格相同 | 0.8 的路徑參數語法 |
+
+## 6. 風險
+
+| 風險 | 對策 |
+|---|---|
+| 工具鏈未裝，Build Tools 要管理員 | 第 3.1 節，今天處理 |
+| dimpl 的 DTLS 1.3 雙向憑證、在 Pi 上執行都還沒實測 | 階段 2 第一件事就做最小握手；不通則回報證據，不默默降級 |
+| DuckDB 首次從原始碼編譯很久 | 階段 1 就先把依賴編起來；CI 加快取 |
+| Pi 可能是 32 位元系統 | 部署前 `uname -m`，CI target 跟著改 |
+| 公開網址被亂按 | 限流、冷卻、reset |
+| 報告當天家裡網路或桌機出狀況 | 筆電可獨立跑 controller ＋ simulator；影片墊底 |
+| 口頭報告佔 30% 卻排在最後 | 12/18 起講稿與影片腳本與施工平行 |
+
+## 7. 待使用者確認
+
+1. **Pi 展示方式**：留家（預設）或帶去學校。規格第 13 節。
+2. **固定模式不做救護車優先**（第 5 節 ★1）。
+3. **行人時相插在下一次時相切換**（第 5 節 ★2）。
+4. 12/22 的報告時段。
+5. 老師信箱與影片格式，寄出前再確認一次。
+
+## 8. 驗收
+
+驗收清單在規格第 15 節，共 14 項。各項在對應階段的「驗證」完成後回到規格勾選，12/20 逐項過一次。
