@@ -12,6 +12,7 @@
 //!    停止放行（規格要求），連上後以 controller 的回應為準。啟動時 controller 還沒開也走同一套重試。
 
 pub mod config;
+pub mod pi_metrics;
 
 use std::future::Future;
 use std::net::SocketAddr;

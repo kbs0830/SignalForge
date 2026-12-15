@@ -48,6 +48,14 @@ tracing = "0.1.45"
 tracing-subscriber = { version = "0.3.24", features = ["env-filter"] }
 anyhow = "1.0.105"
 
+# 後台（admin）：Cloudflare Access JWT 驗證與主機數值
+# rsa 0.10.0：純 Rust，只用 RS256 驗簽（PKCS#1 v1.5 + SHA-256）；與已有的 sha2 0.11 同一個 RustCrypto 世代，免 C 工具鏈
+rsa = { version = "0.10.0", default-features = false, features = ["std", "pkcs1v15"] }
+# ureq 3.6.0：同步、依賴少的 HTTP 客戶端。TLS 用 native-tls（Windows 走 SChannel），不用預設 rustls（會拉 aws-lc-rs，要 C 編譯器／NASM）
+ureq = { version = "3.6.0", default-features = false, features = ["native-tls"] }
+# sysinfo 0.40.5：只開 system（CPU／記憶體／行程），不拉 disk／network／component 等
+sysinfo = { version = "0.40.5", default-features = false, features = ["system"] }
+
 # 對照實驗（階段 3）：SQLite（WAL）存原始紀錄，DuckDB 做分析並匯出 Parquet／CSV
 # sqlx 0.9.1：只開 tokio runtime、內嵌編譯的 SQLite、migrations；不開預設的 any／json，
 # 也不用編譯期檢查的 query! 巨集（一律用執行期的 sqlx::query）。`macros` 只為了 `sqlx::migrate!` 內嵌 SQL。

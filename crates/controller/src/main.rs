@@ -10,10 +10,12 @@
 //! 管理 token（保護 `POST /api/experiments/run`）：環境變數 `SF_ADMIN_TOKEN`，或同一個 env 檔裡的同名鍵。
 //! 沒設定或少於 32 字元時實驗端點關閉；controller 其他功能照常。
 
+mod admin_auth;
 mod coap;
 mod config;
 mod engine;
 mod experiment;
+mod host_metrics;
 mod http;
 mod machine;
 
