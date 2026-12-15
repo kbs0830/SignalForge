@@ -115,15 +115,28 @@ impl HttpJwksSource {
     }
 }
 
+/// 抓 JWKS 用的 HTTP 客戶端。
+///
+/// ureq 3 預設的 TLS 是 rustls；我們只開了 `native-tls` 功能，所以一定要明確指定，
+/// 否則一連 https 就 panic（2026-12-15 正式站實際發生：後台登入後一律 404）。
+fn jwks_agent() -> ureq::Agent {
+    ureq::Agent::config_builder()
+        .timeout_global(Some(FETCH_TIMEOUT))
+        .tls_config(
+            ureq::tls::TlsConfig::builder()
+                .provider(ureq::tls::TlsProvider::NativeTls)
+                .build(),
+        )
+        .build()
+        .into()
+}
+
 impl JwksSource for HttpJwksSource {
     fn fetch(&self) -> Pin<Box<dyn Future<Output = Result<String, String>> + Send + '_>> {
         let url = self.url.clone();
         Box::pin(async move {
             let job = tokio::task::spawn_blocking(move || {
-                let agent: ureq::Agent = ureq::Agent::config_builder()
-                    .timeout_global(Some(FETCH_TIMEOUT))
-                    .build()
-                    .into();
+                let agent = jwks_agent();
                 let mut resp = agent.get(&url).call().map_err(|e| e.to_string())?;
                 resp.body_mut()
                     .with_config()
@@ -827,5 +840,16 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(r.status(), StatusCode::OK);
+    }
+
+    #[test]
+    fn jwks_客戶端連_https_不會因為_tls_設定而_panic() {
+        // 連一個沒人聽的本機埠：應該是普通的連線錯誤，不能是「provider 沒啟用」的 panic。
+        let err = jwks_agent()
+            .get("https://127.0.0.1:1/cdn-cgi/access/certs")
+            .call()
+            .expect_err("沒人聽的埠應該連不上");
+        let msg = err.to_string();
+        assert!(!msg.contains("provider"), "TLS 設定有誤：{msg}");
     }
 }

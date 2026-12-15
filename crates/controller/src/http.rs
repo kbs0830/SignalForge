@@ -176,10 +176,11 @@ fn is_external_visitor(peer: SocketAddr, headers: &HeaderMap) -> bool {
     peer.ip().is_loopback() && headers.contains_key("cf-connecting-ip")
 }
 
-/// 外部訪客不該看到感知層的區網位址。
+/// 外部訪客不該看到感知層的區網位址與憑證指紋（指紋只在本機與後台顯示）。
 fn hide_lan_address(health: &mut Health) {
     if let Some(t) = &mut health.sensor.transport {
         PEER_HIDDEN.clone_into(&mut t.peer);
+        t.peer_sha256.clear();
     }
 }
 
@@ -888,8 +889,14 @@ mod tests {
         let (app, _handle) = live_app_with_sensor().await;
         let external = first_health_event(&app, "127.0.0.1:50000", Some("203.0.113.9")).await;
         let local = first_health_event(&app, "127.0.0.1:50001", None).await;
-        assert_eq!(external.sensor.transport.unwrap().peer, PEER_HIDDEN);
-        assert_eq!(local.sensor.transport.unwrap().peer, LAN_PEER);
+        let (ext, loc) = (
+            external.sensor.transport.unwrap(),
+            local.sensor.transport.unwrap(),
+        );
+        assert_eq!(ext.peer, PEER_HIDDEN);
+        assert!(ext.peer_sha256.is_empty(), "外部訪客不該看到憑證指紋");
+        assert_eq!(loc.peer, LAN_PEER);
+        assert!(!loc.peer_sha256.is_empty());
     }
 
     #[test]

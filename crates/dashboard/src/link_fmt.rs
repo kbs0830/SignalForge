@@ -39,7 +39,10 @@ pub fn fmt_size_compare(cbor: u32, json: u32) -> String {
 /// 指紋只顯示前 16 個字元加「…」；不到 16 個字元就原樣顯示。
 pub fn short_fingerprint(fp: &str) -> String {
     const KEEP: usize = 16;
-    if fp.chars().count() <= KEEP {
+    if fp.is_empty() {
+        // 對外的 health 不帶指紋（只在本機與後台顯示），雙方仍有互相釘選憑證。
+        "已驗證（後台可看）".to_string()
+    } else if fp.chars().count() <= KEEP {
         fp.to_string()
     } else {
         let head: String = fp.chars().take(KEEP).collect();
@@ -89,6 +92,6 @@ mod tests {
         assert_eq!(short_fingerprint(fp), "0123456789abcdef…");
         assert_eq!(short_fingerprint("abcd"), "abcd");
         assert_eq!(short_fingerprint("0123456789abcdef"), "0123456789abcdef");
-        assert_eq!(short_fingerprint(""), "");
+        assert_eq!(short_fingerprint(""), "已驗證（後台可看）");
     }
 }
