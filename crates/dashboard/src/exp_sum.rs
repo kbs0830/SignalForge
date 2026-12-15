@@ -72,11 +72,23 @@ pub fn observe(e: &ExperimentSummary) -> Option<Obs> {
     })
 }
 
+/// 同一組設定（情境、配置、種子、時長）重跑過就只留最新的一次：
+/// 控制邏輯改版後重跑的結果，不跟舊版的結果混著平均。
 pub fn observations(list: &ExperimentList) -> Vec<Obs> {
-    interchange_only(list)
-        .into_iter()
-        .filter_map(observe)
-        .collect()
+    let mut latest: Vec<(u64, Obs)> = Vec::new();
+    for e in interchange_only(list) {
+        let Some(o) = observe(e) else { continue };
+        let same = |p: &Obs| {
+            (p.scenario, p.layout, p.seed, p.duration_s)
+                == (o.scenario, o.layout, o.seed, o.duration_s)
+        };
+        match latest.iter_mut().find(|(_, p)| same(p)) {
+            Some(slot) if e.id > slot.0 => *slot = (e.id, o),
+            Some(_) => {}
+            None => latest.push((e.id, o)),
+        }
+    }
+    latest.into_iter().map(|(_, o)| o).collect()
 }
 
 /// 一組（情境 × 配置）的平均。
