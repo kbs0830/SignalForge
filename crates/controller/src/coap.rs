@@ -673,6 +673,46 @@ mod tests {
         assert!(r.is_ok(), "{r:?}");
     }
 
+    /// 回歸測試（2026-12-15 正式站）：controller 重開時，socket 在 `CoapServer::bind` 就開始接受握手，
+    /// 但 `coap::start` 要等實驗儲存等初始化完才呼叫。感知層若在這段空檔就握手完成，
+    /// `ServerEvent::Connected` 必須仍能送到 watcher，不然 `sensor.transport` 會一直是 None。
+    #[tokio::test]
+    async fn 啟動前就完成的握手_仍會通知引擎() {
+        let (server_cfg, sensor_cfg) = config_pair();
+        let server = CoapServer::bind("127.0.0.1:0".parse().unwrap(), server_cfg)
+            .await
+            .unwrap();
+        let addr = server.local_addr();
+        // 還沒呼叫 start：感知層先連上並握手完成
+        let client = CoapClient::connect(addr, sensor_cfg).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(300)).await;
+
+        let (engine, handle) = Engine::new(&Config::default(), LINK);
+        let engine_task = tokio::spawn(engine.run());
+        let (_, mut tasks) = start(server, handle.clone());
+        tasks.push(engine_task);
+        let rig = Rig {
+            addr,
+            engine: handle,
+            sensor_cfg: config_pair().1,
+            _tasks: tasks,
+        };
+        let h = wait_health(
+            &rig.engine,
+            Duration::from_secs(3),
+            "啟動前的握手",
+            |h| {
+                h.sensor
+                    .transport
+                    .as_ref()
+                    .is_some_and(|t| t.handshakes == 1)
+            },
+        )
+        .await;
+        assert_eq!(h.sensor.transport.unwrap().dtls_version, "DTLS 1.3");
+        drop(client);
+    }
+
     #[tokio::test]
     async fn 感知層重新連線_握手次數累加() {
         let rig = start_controller().await;
