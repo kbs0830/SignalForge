@@ -3711,7 +3711,6 @@ dependencies = [
  "tower",
  "tower-http 0.7.1",
  "tracing",
- "tracing-subscriber",
  "ureq",
 ]
 
@@ -3744,6 +3743,7 @@ dependencies = [
  "opentelemetry_sdk",
  "p256",
  "sha2 0.11.3",
+ "signalforge-shared",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
@@ -3775,7 +3775,6 @@ dependencies = [
  "signalforge-shared",
  "tokio",
  "tracing",
- "tracing-subscriber",
 ]
 
 [[package]]

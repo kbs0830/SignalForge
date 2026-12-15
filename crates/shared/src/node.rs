@@ -166,6 +166,7 @@ impl SensorNode {
             discharging,
             last_rtt_us: None,
             traffic_applied: self.sim.traffic_settings(),
+            traceparent: None,
             proto_ver: PROTO_VER,
         };
         NodeTick { report, events }
@@ -227,6 +228,7 @@ impl SensorNode {
             right_merge_headway_after_s: small(c.right_merge_headway_after_s),
             weave_headway_s: small(c.weave_headway_s),
             ped_hold_s: c.ped_hold_s,
+            pi: None,
             proto_ver: PROTO_VER,
         }
     }

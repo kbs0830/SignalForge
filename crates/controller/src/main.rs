@@ -9,7 +9,12 @@
 //!
 //! 對照實驗：啟動時開實驗資料庫（`[storage] data_dir`），管理 token 來自 `SF_ADMIN_TOKEN`（環境變數或 `--env-file`）；
 //! 沒設定或少於 32 字元時 `POST /api/experiments/run` 關閉（403）。
+//!
+//! 後台（`/admin`、`/api/admin/*`）：Cloudflare Access（Google 登入）簽的 JWT 在這裡再驗一次，
+//! 需要 `CF_ACCESS_TEAM`、`CF_ACCESS_AUD`、`ADMIN_EMAIL` 三個值（環境變數，或 `--env-file` 指到的檔案）；
+//! 沒設齊時外部一律 404，只有本機直接開（`127.0.0.1`）能進。
 
+mod admin;
 mod admin_auth;
 mod coap;
 mod config;
@@ -27,13 +32,15 @@ use std::process::ExitCode;
 
 use anyhow::{Context, Result, anyhow, bail};
 use signalforge_link::coap::CoapServer;
-use signalforge_link::dtls::{DtlsConfig, fingerprint_hex};
+use signalforge_link::dtls::{DtlsConfig, fingerprint_hex, read_env_file};
 use tokio::net::TcpListener;
 
+use crate::admin_auth::{AdminAuth as AccessAuth, AdminAuthConfig};
 use crate::config::Config;
 use crate::engine::Engine;
 use crate::experiment::ExperimentService;
 use crate::experiment::auth::{AdminAuth, AuthStatus, ENV_ADMIN_TOKEN, MIN_TOKEN_LEN};
+use crate::host_metrics::HostMetrics;
 
 #[tokio::main]
 async fn main() -> ExitCode {
@@ -104,7 +111,30 @@ async fn run() -> Result<()> {
     tokio::spawn(engine.with_inbound_gate(inbound_gate).run());
     let (coap_local, _coap_tasks) = coap::start(coap_server, handle.clone());
 
-    let app = http::router(handle, experiments, admin, &cfg);
+    // 後台登入：三個值行程環境變數優先，其次是 env 檔（不印值；env 檔讀失敗只記路徑）
+    let file_vars = match env_file.as_deref() {
+        Some(path) => read_env_file(path).unwrap_or_default(),
+        None => Default::default(),
+    };
+    let access_cfg = AdminAuthConfig::from_lookup(|name| {
+        std::env::var(name)
+            .ok()
+            .or_else(|| file_vars.get(name).cloned())
+    });
+    if access_cfg.is_some() {
+        tracing::info!("後台登入已設定：Cloudflare Access（Google 登入）");
+    } else {
+        tracing::warn!(
+            "未設定 CF_ACCESS_TEAM／CF_ACCESS_AUD／ADMIN_EMAIL：後台對外一律 404，只有本機直接開能進"
+        );
+    }
+    let access = AccessAuth::new(access_cfg);
+    // 取樣器的前兩次取樣要睡約 0.25 秒（CPU 使用率要兩次才有意義），放 blocking 池
+    let host = tokio::task::spawn_blocking(HostMetrics::start)
+        .await
+        .context("主機數值取樣器啟動失敗")?;
+
+    let app = http::router(handle, experiments, admin, access, host, &cfg);
     tracing::info!(
         http = %listener.local_addr()?,
         coap = %coap_local,

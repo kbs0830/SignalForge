@@ -3,9 +3,6 @@
 //! 刻意不回傳：主機名稱、任何路徑與命令列內容。`cloudflared` 只回「有沒有在跑」。
 //! 取樣用專屬的 OS 執行緒（不佔 tokio 的 worker），取樣器被丟棄後該執行緒自行結束。
 
-// 尚未接進路由；接線後移除。
-#![allow(dead_code)]
-
 use std::sync::{Arc, RwLock, Weak};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};

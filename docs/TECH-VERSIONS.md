@@ -27,6 +27,9 @@
 | duckdb（crate） | 1.20001.0（已使用） | 2026-11-20 | 實驗分析、Parquet／CSV 匯出 | features：`bundled`、`parquet`。實際 DuckDB 版本 `SELECT version()` = v2.0.1；Parquet 靜態連結（`duckdb_extensions()` 顯示 `STATICALLY_LINKED`），連線關閉 extension 自動安裝與載入。controller release 執行檔 51.4 MB（加入前約 6.6 MB），release 冷編譯約 5 分 50 秒 |
 | tower（dev） | 0.5.3 | — | controller 測試 | 只在 dev-dependencies，features：`util` |
 | toml | 1.2.3 | 2026-11-25 | 設定檔 | TOML ＋ 環境變數覆寫 |
+| rsa | 0.10.0（已使用） | 2026-11-08 | 後台登入：驗 Cloudflare Access 簽的 JWT（RS256） | 純 Rust（RustCrypto），`default-features = false`、只開 `std`＋`pkcs1v15`，只做驗簽不做解密與簽章；與已有的 sha2 0.11 同一個 RustCrypto 世代，不需要 C 工具鏈（不拉 ring／aws-lc），也不影響 simulator 的 aarch64-musl 靜態連結 |
+| ureq | 3.6.0（已使用） | 2026-12-05 | 後台登入：抓 Cloudflare 的公鑰集（JWKS） | 同步、依賴少的 HTTP 客戶端，放在 `spawn_blocking` 裡跑，逾時 5 秒、快取一小時。TLS 用 `native-tls`（Windows 走 SChannel），不用預設的 rustls（會拉 aws-lc-rs，要 C 編譯器與 NASM）；只在 controller（桌機），Pi 的執行檔沒有它 |
+| sysinfo | 0.40.5（已使用） | 2026-11-30 | 後台：桌機主機數值（CPU、記憶體、controller 自身 CPU／RSS、運行時間、cloudflared 有沒有在跑） | 跨平台（Windows x64、ARM64 筆電都能用）；只開 `system` feature（CPU、記憶體、行程），不拉 disk／network／component；背景專屬執行緒每 2 秒取樣，不佔 tokio 的 worker；不回傳主機名稱、路徑與命令列 |
 
 ### 通訊（裝置段）
 

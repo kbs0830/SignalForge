@@ -11,7 +11,6 @@ signalforge-shared.workspace = true
 signalforge-link.workspace = true
 tokio.workspace = true
 tracing.workspace = true
-tracing-subscriber.workspace = true
 getrandom.workspace = true
 anyhow.workspace = true
 serde_json.workspace = true

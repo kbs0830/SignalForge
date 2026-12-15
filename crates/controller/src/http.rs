@@ -1,15 +1,17 @@
 //! HTTP API、SSE 推播、儀表板靜態檔（規格第 7、8 節）。
 //!
-//! 展示期間控制端點不驗 token（要讓老師也能按），防濫用做在這裡：
-//! 每 IP 限流在本檔，救護車與情境的 20 秒全站冷卻在引擎裡。
+//! 展示期間公開的控制端點（模式、情境、配置、救護車、行人、車流量）不驗 token（要讓老師也能按），防濫用做在這裡：
+//! 每 IP 限流在本檔，救護車與情境的 20 秒全站冷卻在引擎裡；後台鎖定時這些端點回 423。
+//! 配時、模擬斷線、重置已搬到後台（[`crate::admin`]，Cloudflare Access 身分驗證）。
 //!
 //! 對照實驗端點（`/api/experiments*`）：`POST /api/experiments/run` 必須驗管理 token（沒設定或太短回 403、
-//! 錯 token 回 401），列表與匯出公開唯讀，三者都走每 IP 限流。
+//! 錯 token 回 401；給命令列用，後台另有免 token 的版本），列表與匯出公開唯讀，三者都走每 IP 限流。
 
 use std::convert::Infallible;
 use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 use std::num::NonZeroU32;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use axum::body::{Body, Bytes};
@@ -30,16 +32,19 @@ use signalforge_shared::api::{
     GeometryResponse, Health, ModeRequest, PEER_HIDDEN, ScenarioRequest,
 };
 use signalforge_shared::geo::GeometryView;
-use signalforge_shared::traffic::{TimingSetting, TrafficSettings};
+use signalforge_shared::traffic::TrafficSettings;
 use tokio::io::AsyncReadExt;
 use tokio_stream::wrappers::{BroadcastStream, WatchStream};
 use tower_http::compression::CompressionLayer;
 use tower_http::services::ServeDir;
 
+use crate::admin;
+use crate::admin_auth::{self, AdminAuth as AccessAuth};
 use crate::config::{Config, LimitsConfig};
 use crate::engine::{Control, ControlError, EngineHandle, now_ms};
 use crate::experiment::auth::AdminAuth;
 use crate::experiment::{ExperimentError, ExperimentService};
+use crate::host_metrics::HostMetrics;
 
 /// SSE 心跳間隔：避免 Cloudflare Tunnel 中間層把閒置連線切掉。
 const SSE_PING: Duration = Duration::from_secs(15);
@@ -57,13 +62,17 @@ struct AppState {
     admin: Arc<AdminAuth>,
 }
 
+/// `token_admin` 是命令列用的實驗管理 token；`access` 是後台的 Cloudflare Access 驗證；
+/// `host` 是桌機主機數值取樣器（後台總覽用）。
 pub fn router(
     engine: EngineHandle,
     experiments: ExperimentService,
-    admin: AdminAuth,
+    token_admin: AdminAuth,
+    access: AccessAuth,
+    host: Arc<HostMetrics>,
     cfg: &Config,
 ) -> Router {
-    let admin = Arc::new(admin);
+    let admin = Arc::new(token_admin);
     let limiter = Arc::new(Limiter::new(&cfg.limits));
     tokio::spawn(limiter.clone().cleanup_loop());
 
@@ -72,10 +81,7 @@ pub fn router(
         .route("/scenario", post(set_scenario))
         .route("/ambulance", post(ambulance))
         .route("/pedestrian", post(pedestrian))
-        .route("/reset", post(reset))
         .route("/traffic", post(set_traffic))
-        .route("/timing", post(set_timing))
-        .route("/sensor-outage", post(sensor_outage))
         .route_layer(middleware::from_fn_with_state(limiter.clone(), rate_limit));
 
     // 執行實驗：先過每 IP 限流（外層），再驗管理 token（內層），最後才解析 body
@@ -84,10 +90,24 @@ pub fn router(
         .route_layer(middleware::from_fn_with_state(admin.clone(), require_admin))
         .route_layer(middleware::from_fn_with_state(limiter.clone(), rate_limit));
 
+    // 後台：頁面與 /api/admin/*。一律先過 Cloudflare Access 的 JWT 驗證，驗不過回 404（不透露有後台）；
+    // 沒有每 IP 限流與冷卻，但每個操作有 2 秒防連點
+    let admin_routes = admin::router(Arc::new(admin::AdminState::new(
+        engine.clone(),
+        experiments.clone(),
+        host,
+        limiter.clone(),
+        cfg,
+    )))
+    .route_layer(middleware::from_fn_with_state(
+        Arc::new(access),
+        admin_auth::require_admin,
+    ));
+
     // 匯出要讀檔並傳出整個檔案：公開唯讀，但同樣走每 IP 限流，避免被連續下載拖慢本機
     let export = Router::new()
         .route("/api/experiments/{id}/export", get(export_experiment))
-        .route_layer(middleware::from_fn_with_state(limiter, rate_limit));
+        .route_layer(middleware::from_fn_with_state(limiter.clone(), rate_limit));
 
     if !cfg.server.static_dir.join("index.html").exists() {
         tracing::warn!(
@@ -104,6 +124,7 @@ pub fn router(
         .route("/api/experiments", get(list_experiments))
         .merge(export)
         .merge(run)
+        .merge(admin_routes)
         .nest("/api/control", control)
         .fallback_service(ServeDir::new(&cfg.server.static_dir))
         // 壓縮傳輸（WASM、JS、CSS、JSON）；預設不壓 SSE，不會造成推播被緩衝
@@ -162,7 +183,7 @@ fn hide_lan_address(health: &mut Health) {
     }
 }
 
-fn no_store(body: impl IntoResponse) -> Response {
+pub(crate) fn no_store(body: impl IntoResponse) -> Response {
     ([(header::CACHE_CONTROL, "no-store")], body).into_response()
 }
 
@@ -208,8 +229,12 @@ async fn stream_sse(
         .into_response()
 }
 
+/// 組一則 SSE 事件。序列化包在 `sse.push` span 裡（屬性：事件名稱、位元組數）。
 fn sse_event(name: &str, value: &impl Serialize) -> Event {
+    let span = tracing::info_span!("sse.push", event = name, bytes = tracing::field::Empty);
+    let _entered = span.enter();
     let data = serde_json::to_string(value).unwrap_or_else(|_| "{}".to_owned());
+    span.record("bytes", data.len());
     Event::default().event(name).data(data)
 }
 
@@ -231,10 +256,6 @@ async fn pedestrian(State(app): State<AppState>) -> Response {
     control(&app, Control::Pedestrian).await
 }
 
-async fn reset(State(app): State<AppState>) -> Response {
-    control(&app, Control::Reset).await
-}
-
 /// 車流設定：一次送整組（volume_pct、offramp_right_pct、frontage_onramp_pct、layout、
 /// random_pedestrians、random_ambulances），一起生效。
 async fn set_traffic(
@@ -250,26 +271,7 @@ async fn set_traffic(
     }
 }
 
-/// 配時設定：fixed_green_s、smart_max_green_s、fixed_offset_s。
-async fn set_timing(
-    State(app): State<AppState>,
-    body: Result<Json<TimingSetting>, JsonRejection>,
-) -> Response {
-    match body {
-        Ok(Json(t)) => control(&app, Control::SetTiming(t)).await,
-        Err(e) => bad_body(
-            "需要 fixed_green_s、smart_max_green_s 與 fixed_offset_s",
-            &e,
-        ),
-    }
-}
-
-/// 模擬感知層斷線（沒有 body）。
-async fn sensor_outage(State(app): State<AppState>) -> Response {
-    control(&app, Control::SensorOutage).await
-}
-
-fn bad_body(what: &str, e: &JsonRejection) -> Response {
+pub(crate) fn bad_body(what: &str, e: &JsonRejection) -> Response {
     api_error(
         StatusCode::BAD_REQUEST,
         "invalid_request",
@@ -279,7 +281,12 @@ fn bad_body(what: &str, e: &JsonRejection) -> Response {
 }
 
 async fn control(app: &AppState, c: Control) -> Response {
-    match app.engine.control(c).await {
+    control_result(app.engine.control(c).await)
+}
+
+/// 把引擎對控制指令的回覆轉成 HTTP 回應（公開端點與後台共用）。
+pub(crate) fn control_result(result: Option<Result<String, ControlError>>) -> Response {
+    match result {
         Some(Ok(message)) => Json(ControlOk { ok: true, message }).into_response(),
         Some(Err(ControlError::Cooldown { retry_after_s })) => api_error(
             StatusCode::TOO_MANY_REQUESTS,
@@ -296,6 +303,12 @@ async fn control(app: &AppState, c: Control) -> Response {
         Some(Err(ControlError::Invalid(message))) => {
             api_error(StatusCode::BAD_REQUEST, "invalid_request", message, None)
         }
+        Some(Err(ControlError::Locked)) => api_error(
+            StatusCode::LOCKED,
+            "locked",
+            "展示中，控制已鎖定".to_owned(),
+            None,
+        ),
         Some(Err(ControlError::SensorOutdated)) => api_error(
             StatusCode::CONFLICT,
             "sensor_outdated",
@@ -306,7 +319,7 @@ async fn control(app: &AppState, c: Control) -> Response {
     }
 }
 
-fn engine_unavailable() -> Response {
+pub(crate) fn engine_unavailable() -> Response {
     api_error(
         StatusCode::SERVICE_UNAVAILABLE,
         "engine_unavailable",
@@ -315,7 +328,7 @@ fn engine_unavailable() -> Response {
     )
 }
 
-fn api_error(
+pub(crate) fn api_error(
     status: StatusCode,
     code: &str,
     message: String,
@@ -394,7 +407,7 @@ async fn run_experiment(
     }
 }
 
-fn experiment_error(e: ExperimentError) -> Response {
+pub(crate) fn experiment_error(e: ExperimentError) -> Response {
     match e {
         ExperimentError::Invalid(message) => {
             api_error(StatusCode::BAD_REQUEST, "invalid_request", message, None)
@@ -496,9 +509,11 @@ async fn export_experiment(
 
 // ---------- 每 IP 限流 ----------
 
-struct Limiter {
+pub(crate) struct Limiter {
     inner: DefaultKeyedRateLimiter<IpAddr>,
     clock: DefaultClock,
+    /// 累計被每 IP 限流擋下的次數（後台總覽用）。
+    blocked: AtomicU64,
 }
 
 impl Limiter {
@@ -508,7 +523,18 @@ impl Limiter {
         Self {
             inner: RateLimiter::keyed(Quota::per_minute(per_minute).allow_burst(burst)),
             clock: DefaultClock::default(),
+            blocked: AtomicU64::new(0),
         }
+    }
+
+    /// 累計被擋下的次數。
+    pub(crate) fn blocked(&self) -> u64 {
+        self.blocked.load(Ordering::Relaxed)
+    }
+
+    /// 目前還記著的 IP 數（最近有打控制端點、尚未被定期清掉的來源）。
+    pub(crate) fn tracked_ips(&self) -> usize {
+        self.inner.len()
     }
 
     /// 定期清掉很久沒出現的 IP，避免表一直長大。
@@ -533,6 +559,7 @@ async fn rate_limit(
         Err(not_until) => {
             let wait = not_until.wait_time_from(limiter.clock.now());
             let secs = (wait.as_secs_f64().ceil() as u32).max(1);
+            limiter.blocked.fetch_add(1, Ordering::Relaxed);
             tracing::warn!(%ip, "控制端點限流");
             api_error(
                 StatusCode::TOO_MANY_REQUESTS,
@@ -639,6 +666,7 @@ mod tests {
 
     use axum::body::to_bytes;
     use signalforge_shared::api::{ExperimentSummary, GeometryResponse};
+    use signalforge_shared::traffic::TimingSetting;
     use tower::ServiceExt;
 
     use crate::engine::Engine;
@@ -646,6 +674,12 @@ mod tests {
 
     /// 測試用管理 token（32 字元以上）：在測試內自己組出來，不讀任何 secrets。
     const TEST_TOKEN: &str = "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90";
+
+    /// 主機數值取樣器：啟動要睡約 0.3 秒，所有測試共用一個。
+    fn test_host() -> Arc<HostMetrics> {
+        static HOST: std::sync::OnceLock<Arc<HostMetrics>> = std::sync::OnceLock::new();
+        HOST.get_or_init(HostMetrics::start).clone()
+    }
 
     struct TestApp {
         router: Router,
@@ -675,7 +709,14 @@ mod tests {
         )
         .await
         .unwrap();
-        let router = router(handle, experiments.clone(), AdminAuth::new(token), &cfg);
+        let router = router(
+            handle,
+            experiments.clone(),
+            AdminAuth::new(token),
+            AccessAuth::new(None),
+            test_host(),
+            &cfg,
+        );
         TestApp {
             router,
             experiments,
@@ -739,6 +780,8 @@ mod tests {
             handle.clone(),
             experiments.clone(),
             AdminAuth::new(None),
+            AccessAuth::new(None),
+            test_host(),
             &cfg,
         );
         // 握手訊息是非同步處理的：等 health 出現 transport
@@ -1415,8 +1458,308 @@ mod tests {
         assert_eq!(health.sensor.reports_version_rejected, 1);
     }
 
+    // ---------- 後台：驗證、鎖定、管理操作 ----------
+
+    /// 本機直接開後台的請求（loopback、`Host` 是 127.0.0.1:埠、沒有任何 Cloudflare 標頭）。
+    fn local_req(method: &str, uri: &str, body: Option<&str>) -> Request {
+        let mut builder = axum::http::Request::builder()
+            .method(method)
+            .uri(uri)
+            .header(header::HOST, "127.0.0.1:28787");
+        if body.is_some() {
+            builder = builder.header(header::CONTENT_TYPE, "application/json");
+        }
+        let mut request = builder
+            .body(Body::from(body.unwrap_or_default().to_owned()))
+            .unwrap();
+        request.extensions_mut().insert(ConnectInfo(
+            "127.0.0.1:50000".parse::<SocketAddr>().unwrap(),
+        ));
+        request
+    }
+
+    async fn admin_post(
+        app: &TestApp,
+        uri: &str,
+        body: Option<&str>,
+    ) -> (StatusCode, HeaderMap, Bytes) {
+        send(app, local_req("POST", uri, body)).await
+    }
+
+    const ADMIN_PATHS: [(&str, &str); 7] = [
+        ("GET", "/admin"),
+        ("GET", "/admin/"),
+        ("GET", "/api/admin/overview"),
+        ("POST", "/api/admin/lock"),
+        ("POST", "/api/admin/timing"),
+        ("POST", "/api/admin/sensor-outage"),
+        ("POST", "/api/admin/reset"),
+    ];
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn 配時設定端點_合法_不合法_冷卻() {
+    async fn 後台路由沒驗證一律_404() {
+        let (app, _h) = live_app_with_sensor().await;
+        let mut paths = ADMIN_PATHS.to_vec();
+        paths.push(("POST", "/api/admin/experiments/run"));
+        for (method, uri) in paths {
+            // 區網或外部直接連來（非 loopback）
+            let (status, _, body) =
+                send(&app, req(method, uri, None, Some(r#"{"locked":true}"#))).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{method} {uri}");
+            assert!(body.is_empty(), "404 不帶任何說明：{uri}");
+
+            // 經 Cloudflare Tunnel（loopback ＋ CF-Connecting-IP）但沒有 Access 的 JWT
+            let mut r = local_req(method, uri, Some(r#"{"locked":true}"#));
+            r.headers_mut()
+                .insert("cf-connecting-ip", HeaderValue::from_static("203.0.113.9"));
+            let (status, _, _) = send(&app, r).await;
+            assert_eq!(
+                status,
+                StatusCode::NOT_FOUND,
+                "tunnel 沒 JWT：{method} {uri}"
+            );
+
+            // 帶一個亂寫的 JWT（沒設 CF_ACCESS_*，外部一律拒絕）
+            let mut r = local_req(method, uri, Some(r#"{"locked":true}"#));
+            r.headers_mut()
+                .insert("cf-connecting-ip", HeaderValue::from_static("203.0.113.9"));
+            r.headers_mut().insert(
+                admin_auth::JWT_HEADER,
+                HeaderValue::from_static("aaa.bbb.ccc"),
+            );
+            let (status, _, _) = send(&app, r).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "假 JWT：{method} {uri}");
+        }
+        // 沒驗證的請求什麼狀態都沒動
+        assert!(!live_state(&app).await.controls_locked);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn 本機請求放行_後台頁面與總覽() {
+        let (app, _h) = live_app_with_sensor().await;
+        let (status, headers, body) = send(&app, local_req("GET", "/admin", None)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(
+            headers[header::CONTENT_TYPE]
+                .to_str()
+                .unwrap()
+                .starts_with("text/html")
+        );
+        assert_eq!(headers[header::CACHE_CONTROL], "no-store");
+        assert!(headers.contains_key("content-security-policy"));
+        let html = String::from_utf8(body.to_vec()).unwrap();
+        assert!(html.contains("SignalForge 後台"));
+        // 單一 HTML：不載入任何外部資源
+        for bad in ["src=\"http", "href=\"http", "url(http", "@import"] {
+            assert!(!html.contains(bad), "後台頁面不可載入外部資源：{bad}");
+        }
+
+        let (status, headers, body) =
+            send(&app, local_req("GET", "/api/admin/overview", None)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(headers[header::CACHE_CONTROL], "no-store");
+        let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(v["identity"]["kind"], "local");
+        assert_eq!(v["identity"]["label"], "local");
+        assert!(v["host"]["cpu_logical_cores"].as_u64().unwrap() >= 1);
+        assert!(v["host"]["mem_total_bytes"].as_u64().unwrap() > 0);
+        assert_eq!(v["engine"]["controls_locked"], false);
+        assert_eq!(v["engine"]["sensor_online"], false);
+        assert_eq!(v["engine"]["handshakes"], 1);
+        assert!(v["controller"]["sse_clients"].is_number());
+        // 沒收過 Pi 數值：不是 0，是「沒有資料」；降頻旗標不提供
+        assert_eq!(v["pi"]["reporting"], false);
+        assert!(v["pi"]["data"].is_null());
+        assert_eq!(v["pi"]["throttle"]["available"], false);
+
+        // 收到的數值全是缺值（在 Windows 上跑模擬器）：同樣算沒有資料
+        use signalforge_shared::node::SensorNode;
+        use signalforge_shared::pi::PiHealth;
+        let mut health = SensorNode::new(
+            signalforge_shared::sim::SimConfig::default(),
+            1,
+            1,
+            signalforge_shared::Scenario::PeakAsymmetric,
+        )
+        .health(now_ms(), 5, "9.9.9");
+        health.pi = Some(PiHealth::default());
+        _h.sensor_health(health).await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let (_, _, body) = send(&app, local_req("GET", "/api/admin/overview", None)).await;
+        let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(v["pi"]["reporting"], false);
+        assert_eq!(v["pi"]["throttle"]["available"], false);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn pi_數值只在後台_公開回應沒有() {
+        use signalforge_shared::node::SensorNode;
+        use signalforge_shared::pi::{PiHealth, RadarHealth};
+        use signalforge_shared::sim::SimConfig;
+        let (app, handle) = live_app_with_sensor().await;
+        let mut health = SensorNode::new(
+            SimConfig::default(),
+            1,
+            1,
+            signalforge_shared::Scenario::PeakAsymmetric,
+        )
+        .health(now_ms(), 5, "9.9.9");
+        health.pi = Some(PiHealth {
+            temp_c10: Some(523),
+            // bit0 目前欠壓、bit16 曾經欠壓
+            throttled: Some(0x1_0001),
+            undervolt_alarm: Some(true),
+            arm_mhz: Some(1200),
+            load_x100: Some([52, 40, 31]),
+            mem_total_mb: Some(740),
+            mem_avail_mb: Some(310),
+            uptime_s: Some(86_400),
+            wifi_link: Some(55),
+            wifi_dbm: Some(-61),
+            radar: Some(RadarHealth {
+                feed_connected: true,
+                rx_connected: Some(true),
+                aircraft_tracked: Some(12),
+                shutdown_stuck: None,
+            }),
+        });
+        handle.sensor_health(health).await;
+
+        let mut v = serde_json::Value::Null;
+        for _ in 0..50 {
+            let (_, _, body) = send(&app, local_req("GET", "/api/admin/overview", None)).await;
+            v = serde_json::from_slice(&body).unwrap();
+            if v["pi"]["reporting"] == true {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(v["pi"]["reporting"], true);
+        assert_eq!(v["pi"]["data"]["temp_c10"], 523);
+        assert_eq!(v["pi"]["data"]["radar"]["aircraft_tracked"], 12);
+        assert_eq!(v["pi"]["stale"], false);
+        assert!(v["pi"]["age_ms"].as_u64().unwrap() < 5_000);
+        assert_eq!(v["pi"]["throttle"]["available"], true);
+        let flags: Vec<String> = v["pi"]["throttle"]["flags"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|f| f.as_str().unwrap().to_owned())
+            .collect();
+        assert_eq!(flags, ["目前欠壓", "曾經欠壓"]);
+        assert_eq!(v["pi"]["throttle"]["any_now"], true);
+
+        // 公開回應（狀態、健康、SSE 資料型別）都沒有後台才有的資料
+        for uri in ["/api/state", "/api/health"] {
+            let (status, _, body) = send(&app, get_with(uri, "127.0.0.1:1", None)).await;
+            assert_eq!(status, StatusCode::OK);
+            let text = String::from_utf8(body.to_vec()).unwrap();
+            for secret in [
+                "temp_c10",
+                "wifi_dbm",
+                "aircraft_tracked",
+                "cpu_usage_pct",
+                "cpu_brand",
+                "cloudflared",
+                "email",
+            ] {
+                assert!(!text.contains(secret), "{uri} 不該出現 {secret}");
+            }
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn 鎖定時公開控制回_423_解鎖後恢復() {
+        let (app, _h) = live_app_with_sensor().await;
+        let public: [(&str, Option<&str>); 5] = [
+            ("/api/control/mode", Some(r#"{"mode":"fixed"}"#)),
+            (
+                "/api/control/scenario",
+                Some(r#"{"scenario":"off_peak_balanced"}"#),
+            ),
+            (
+                "/api/control/ambulance",
+                Some(r#"{"direction":"east_west"}"#),
+            ),
+            ("/api/control/pedestrian", None),
+            ("/api/control/traffic", Some(TRAFFIC_OK)),
+        ];
+
+        let (status, _, bytes) =
+            admin_post(&app, "/api/admin/lock", Some(r#"{"locked":true}"#)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(
+            serde_json::from_slice::<ControlOk>(&bytes)
+                .unwrap()
+                .message
+                .contains("鎖定")
+        );
+        assert!(live_state(&app).await.controls_locked);
+
+        for (uri, body) in public {
+            let (status, _, bytes) = post_json(&app, uri, body).await;
+            assert_eq!(status, StatusCode::LOCKED, "{uri}");
+            let e = api_error_of(&bytes);
+            assert_eq!(e.error, "locked");
+            assert!(e.message.contains("鎖定"), "{}", e.message);
+        }
+        // 鎖定時被擋的請求不占任何冷卻
+        let st = live_state(&app).await;
+        assert_eq!(
+            (
+                st.cooldown.ambulance_s,
+                st.cooldown.scenario_s,
+                st.cooldown.traffic_s
+            ),
+            (0, 0, 0)
+        );
+
+        // 後台自己不受鎖定影響（防連點 2 秒過後才能再按，所以這裡改打別種操作）
+        let ok = r#"{"fixed_green_s":45,"smart_max_green_s":80,"fixed_offset_s":20}"#;
+        let (status, _, _) = admin_post(&app, "/api/admin/timing", Some(ok)).await;
+        assert_eq!(status, StatusCode::OK, "鎖定中後台照常能改配時");
+
+        // 解鎖（lock 的防連點 2 秒）：等過再按
+        tokio::time::sleep(Duration::from_millis(2100)).await;
+        let (status, _, _) = admin_post(&app, "/api/admin/lock", Some(r#"{"locked":false}"#)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(!live_state(&app).await.controls_locked);
+        let (status, _, _) =
+            post_json(&app, "/api/control/mode", Some(r#"{"mode":"fixed"}"#)).await;
+        assert_eq!(status, StatusCode::OK);
+
+        // 壞的請求內容
+        tokio::time::sleep(Duration::from_millis(2100)).await;
+        let (status, _, bytes) = admin_post(&app, "/api/admin/lock", Some(r#"{"x":1}"#)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(api_error_of(&bytes).error, "invalid_request");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn 公開端點已沒有配時_斷線_重置() {
+        let (app, _h) = live_app_with_sensor().await;
+        for (uri, body) in [
+            (
+                "/api/control/timing",
+                Some(r#"{"fixed_green_s":45,"smart_max_green_s":80,"fixed_offset_s":20}"#),
+            ),
+            ("/api/control/sensor-outage", None),
+            ("/api/control/reset", None),
+        ] {
+            let (status, _, _) = post_json(&app, uri, body).await;
+            assert!(
+                status == StatusCode::NOT_FOUND || status == StatusCode::METHOD_NOT_ALLOWED,
+                "{uri} 應已移除，卻回 {status}"
+            );
+        }
+        // 沒有任何狀態被改動
+        let st = live_state(&app).await;
+        assert_eq!(st.timing, TimingSetting::default());
+        assert_eq!(st.outage_left_s, 0);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn 後台配時_合法_不合法_不受冷卻_但有防連點() {
         let (app, _h) = live_app_with_sensor().await;
         for (body, expect) in [
             (
@@ -1437,14 +1780,16 @@ mod tests {
             ),
             (r#"{"smart_max_green_s":60}"#, "fixed_green_s"),
         ] {
-            let (status, _, bytes) = post_json(&app, "/api/control/timing", Some(body)).await;
+            tokio::time::sleep(Duration::from_millis(2100)).await;
+            let (status, _, bytes) = admin_post(&app, "/api/admin/timing", Some(body)).await;
             assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
             let e = api_error_of(&bytes);
             assert_eq!(e.error, "invalid_request");
             assert!(e.message.contains(expect), "{}", e.message);
         }
+        tokio::time::sleep(Duration::from_millis(2100)).await;
         let ok = r#"{"fixed_green_s":45,"smart_max_green_s":80,"fixed_offset_s":20}"#;
-        let (status, _, _) = post_json(&app, "/api/control/timing", Some(ok)).await;
+        let (status, _, _) = admin_post(&app, "/api/admin/timing", Some(ok)).await;
         assert_eq!(status, StatusCode::OK);
         let st = live_state(&app).await;
         assert_eq!(
@@ -1455,16 +1800,26 @@ mod tests {
             ),
             (45, 80, 20)
         );
-        assert!(st.cooldown.timing_s > 0);
-        let (status, _, bytes) = post_json(&app, "/api/control/timing", Some(ok)).await;
+
+        // 2 秒內再按：防連點 429（不是 20 秒冷卻）
+        let (status, headers, bytes) = admin_post(&app, "/api/admin/timing", Some(ok)).await;
         assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
-        assert_eq!(api_error_of(&bytes).error, "cooldown");
+        let e = api_error_of(&bytes);
+        assert_eq!(e.error, "too_fast");
+        assert!(e.retry_after_s.unwrap() <= 2);
+        assert!(headers.contains_key(header::RETRY_AFTER));
+
+        // 過 2 秒就能再改：後台不受 20 秒冷卻
+        tokio::time::sleep(Duration::from_millis(2100)).await;
+        let again = r#"{"fixed_green_s":30,"smart_max_green_s":60,"fixed_offset_s":10}"#;
+        let (status, _, _) = admin_post(&app, "/api/admin/timing", Some(again)).await;
+        assert_eq!(status, StatusCode::OK);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn 模擬斷線端點_成功一次_之後冷卻() {
+    async fn 後台模擬斷線與重置() {
         let (app, _h) = live_app_with_sensor().await;
-        let (status, _, bytes) = post_json(&app, "/api/control/sensor-outage", None).await;
+        let (status, _, bytes) = admin_post(&app, "/api/admin/sensor-outage", None).await;
         assert_eq!(status, StatusCode::OK);
         assert!(
             serde_json::from_slice::<ControlOk>(&bytes)
@@ -1474,19 +1829,18 @@ mod tests {
         );
         let st = live_state(&app).await;
         assert!(st.outage_left_s > 0 && st.outage_left_s <= 10);
-        assert!(st.cooldown.outage_s > 10, "冷卻 60 秒");
-        let (status, _, bytes) = post_json(&app, "/api/control/sensor-outage", None).await;
+        // 斷線進行中不能再開一次（引擎回冷卻）
+        tokio::time::sleep(Duration::from_millis(2100)).await;
+        let (status, _, bytes) = admin_post(&app, "/api/admin/sensor-outage", None).await;
         assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
         assert_eq!(api_error_of(&bytes).error, "cooldown");
-    }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn reset_端點恢復車流_車道配置與配時預設() {
-        let (app, _h) = live_app_with_sensor().await;
+        // 重置：車流、車道配置與配時都回預設
         post_json(&app, "/api/control/traffic", Some(TRAFFIC_OK)).await;
-        post_json(
+        tokio::time::sleep(Duration::from_millis(2100)).await;
+        admin_post(
             &app,
-            "/api/control/timing",
+            "/api/admin/timing",
             Some(r#"{"fixed_green_s":45,"smart_max_green_s":80,"fixed_offset_s":20}"#),
         )
         .await;
@@ -1494,13 +1848,43 @@ mod tests {
             live_state(&app).await.layout,
             signalforge_shared::geo::Layout::Before
         );
-        let (status, _, _) = post_json(&app, "/api/control/reset", None).await;
+        tokio::time::sleep(Duration::from_millis(2100)).await;
+        let (status, _, _) = admin_post(&app, "/api/admin/reset", None).await;
         assert_eq!(status, StatusCode::OK);
         let st = live_state(&app).await;
         assert_eq!(st.traffic_desired, TrafficSettings::default());
         assert_eq!(st.timing, TimingSetting::default());
         assert_eq!(st.layout, TrafficSettings::default().layout);
-        assert!(st.cooldown.reset_s > 0);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn 後台跑實驗不需_token() {
+        // 命令列用的 token 沒設定（403），後台身分驗過就能跑
+        let app = test_app(None).await;
+        let body = r#"{"scenario":"peak_asymmetric","seed":7,"duration_s":60}"#;
+        let (status, _, _) =
+            send(&app, req("POST", "/api/experiments/run", None, Some(body))).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+
+        let (status, _, bytes) = admin_post(&app, "/api/admin/experiments/run", Some(body)).await;
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "{}",
+            String::from_utf8_lossy(&bytes)
+        );
+        let summary: ExperimentSummary = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(summary.duration_s, 60);
+        assert_eq!(summary.seed, 7);
+        assert_eq!(app.experiments.list().await.unwrap().len(), 1);
+
+        // 不合法的參數：400，不留紀錄
+        tokio::time::sleep(Duration::from_millis(2100)).await;
+        let bad = r#"{"scenario":"surge","seed":1,"duration_s":60}"#;
+        let (status, _, bytes) = admin_post(&app, "/api/admin/experiments/run", Some(bad)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(api_error_of(&bytes).error, "invalid_request");
+        assert_eq!(app.experiments.list().await.unwrap().len(), 1);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

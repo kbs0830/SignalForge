@@ -13,9 +13,6 @@
 //! 驗不過一律回 `None`；[`require_admin`] 把它變成 404，不透露有後台。
 //! 時間與 JWKS 來源都可注入，測試不連網。
 
-// 尚未接進路由；接線後移除。
-#![allow(dead_code)]
-
 use std::collections::HashMap;
 use std::future::Future;
 use std::net::SocketAddr;
@@ -80,12 +77,8 @@ pub struct AdminAuthConfig {
 }
 
 impl AdminAuthConfig {
-    /// 從 `CF_ACCESS_TEAM`、`CF_ACCESS_AUD`、`ADMIN_EMAIL` 讀；任一個沒設或是空的就回 `None`。
-    pub fn from_env() -> Option<Self> {
-        Self::from_lookup(|k| std::env::var(k).ok())
-    }
-
-    /// 同 [`Self::from_env`]，來源可注入（測試與 env 檔用）。
+    /// 從 `CF_ACCESS_TEAM`、`CF_ACCESS_AUD`、`ADMIN_EMAIL` 讀（來源可注入：行程環境變數與 env 檔）；
+    /// 任一個沒設或是空的就回 `None`。
     pub fn from_lookup(get: impl Fn(&str) -> Option<String>) -> Option<Self> {
         let pick = |k: &str| {
             get(k)
@@ -367,7 +360,7 @@ pub fn is_local_request(headers: &HeaderMap, peer: Option<SocketAddr>) -> bool {
 
 /// axum middleware：驗不過回 404（不透露有後台），通過就把 [`AdminIdentity`] 放進 request extensions。
 ///
-/// 用法（尚未接線）：
+/// 用法：
 /// `router.route_layer(middleware::from_fn_with_state(auth, require_admin))`，
 /// 且伺服器要用 `into_make_service_with_connect_info::<SocketAddr>()`，否則拿不到對端位址，本機請求就不會放行。
 pub async fn require_admin(

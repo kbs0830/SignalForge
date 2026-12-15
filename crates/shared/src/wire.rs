@@ -11,6 +11,9 @@
 //! 版本不是 2（含沒有這個欄位的舊格式，視為版本 0）就回 [`WireError::UnsupportedVersion`]，
 //! 不會把舊格式或未來格式解成錯誤的資料。
 //!
+//! 後台功能加的兩個選用欄位（`QueueReport.traceparent`、`HealthReport.pi`）是**同版本內往後加編號**：
+//! 缺值時 CBOR 不編碼，舊版收得下新封包、新版也解得開舊封包，所以協定版本維持 2。
+//!
 //! 欄位與 variant 的 `#[n(..)]` 編號就是線上格式：同一版本內新增欄位只能往後加編號，不可重用或改號。
 
 use std::fmt;
@@ -20,6 +23,7 @@ use minicbor::{Decode, Decoder, Encode};
 use serde::{Deserialize, Serialize};
 
 use crate::geo::{Arm, Dest, Junction, Layout, Link, lane_count};
+use crate::pi::PiHealth;
 use crate::traffic::TrafficSettings;
 use crate::types::{Direction, JunctionSignal, Scenario};
 
@@ -236,6 +240,13 @@ pub struct QueueReport {
     /// 感知層實際套用中的車流設定（含車道配置）。
     #[n(14)]
     pub traffic_applied: TrafficSettings,
+    /// OpenTelemetry 的 W3C traceparent（二進位，固定 26 位元組）：感知層的 `sensor.report` span，
+    /// controller 以它為父節點接成同一條 trace。沒啟用匯出時為 `None`（CBOR 不編碼這個欄位）。
+    /// 同協定版本內新增的選用欄位：舊版 controller 會忽略它，舊版感知層沒有它也能解。
+    #[n(15)]
+    #[cbor(with = "minicbor::bytes")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub traceparent: Option<Vec<u8>>,
     /// 協定版本，必為 [`PROTO_VER`]。
     #[n(23)]
     pub proto_ver: u8,
@@ -438,6 +449,11 @@ pub struct HealthReport {
     pub weave_headway_s: u8,
     #[n(13)]
     pub ped_hold_s: u8,
+    /// Pi 的主機數值（溫度、時脈、負載、Wi-Fi、FR24 雷達）；讀不到的欄位缺值，整組讀不到就是 `None`。
+    /// 同協定版本內新增的選用欄位，只給後台看。
+    #[n(14)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pi: Option<PiHealth>,
     #[n(23)]
     pub proto_ver: u8,
 }
@@ -572,6 +588,7 @@ mod tests {
             discharging: true,
             last_rtt_us: Some(842),
             traffic_applied: TrafficSettings::default(),
+            traceparent: None,
             proto_ver: PROTO_VER,
         }
     }
@@ -674,6 +691,7 @@ mod tests {
             right_merge_headway_after_s: 2,
             weave_headway_s: 4,
             ped_hold_s: 12,
+            pi: None,
             proto_ver: PROTO_VER,
         };
         assert_eq!(decode_health(&to_vec(&h)).unwrap(), h);
@@ -927,6 +945,8 @@ mod tests {
             junction: Some(Junction::E),
         });
         r.last_rtt_us = Some(u32::MAX);
+        // 最壞情況：帶著 26 位元組的 traceparent（全 0xff，每個位元組都用滿 2 位元組編碼）
+        r.traceparent = Some(vec![0xff; 26]);
         r.traffic_applied = TrafficSettings {
             volume_pct: 200,
             offramp_right_pct: 100,
@@ -1030,5 +1050,124 @@ mod tests {
         let r = sample_report();
         let json = serde_json::to_string(&r).unwrap();
         assert_eq!(serde_json::from_str::<QueueReport>(&json).unwrap(), r);
+    }
+
+    // ---------- 後台加的選用欄位：traceparent 與 Pi 數值 ----------
+
+    /// 最壞情況的 Pi 數值：所有欄位都有值、數字取各型別最大。
+    fn worst_pi() -> crate::pi::PiHealth {
+        use crate::pi::{PiHealth, RadarHealth};
+        PiHealth {
+            temp_c10: Some(i32::MIN),
+            throttled: Some(u32::MAX),
+            undervolt_alarm: Some(true),
+            arm_mhz: Some(u32::MAX),
+            load_x100: Some([u32::MAX; 3]),
+            mem_total_mb: Some(u32::MAX),
+            mem_avail_mb: Some(u32::MAX),
+            uptime_s: Some(u32::MAX),
+            wifi_link: Some(u32::MAX),
+            wifi_dbm: Some(i32::MIN),
+            radar: Some(RadarHealth {
+                feed_connected: true,
+                rx_connected: Some(true),
+                aircraft_tracked: Some(u32::MAX),
+                shutdown_stuck: Some(true),
+            }),
+        }
+    }
+
+    fn sample_health() -> HealthReport {
+        HealthReport {
+            boot_id: u32::MAX,
+            sent_ms: u64::MAX,
+            uptime_s: u64::MAX,
+            version: "0.1.0-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx".to_owned(),
+            reports_sent: u64::MAX,
+            reports_unanswered: u64::MAX,
+            layout: Layout::After,
+            link_travel_s: u16::MAX,
+            link_storage_per_lane: u16::MAX,
+            discharge_headway_s: u8::MAX,
+            right_merge_headway_before_s: u8::MAX,
+            right_merge_headway_after_s: u8::MAX,
+            weave_headway_s: u8::MAX,
+            ped_hold_s: u8::MAX,
+            pi: None,
+            proto_ver: PROTO_VER,
+        }
+    }
+
+    #[test]
+    fn pi_數值最壞大小遠小於上限且缺值不編碼() {
+        let mut h = sample_health();
+        let without = to_vec(&h).len();
+        h.pi = Some(worst_pi());
+        let bytes = to_vec(&h);
+        println!(
+            "HealthReport 最壞（Pi 全欄位、數字取最大）：CBOR {} B（沒有 Pi 數值 {without} B）",
+            bytes.len()
+        );
+        assert!(
+            bytes.len() < 1100,
+            "健康回報 CBOR {} B 超過上限 1100",
+            bytes.len()
+        );
+        assert_eq!(decode_health(&bytes).unwrap(), h);
+
+        // 缺值：整組 None 不編碼；個別欄位 None 也不編碼
+        h.pi = None;
+        assert_eq!(to_vec(&h).len(), without);
+        let mut sparse = worst_pi();
+        sparse.throttled = None;
+        sparse.radar = None;
+        sparse.wifi_dbm = None;
+        h.pi = Some(sparse);
+        let sparse_bytes = to_vec(&h);
+        assert!(sparse_bytes.len() < bytes.len());
+        assert_eq!(decode_health(&sparse_bytes).unwrap(), h);
+        // 空的 PiHealth（Windows 或讀不到）也能往返
+        h.pi = Some(crate::pi::PiHealth::default());
+        assert_eq!(decode_health(&to_vec(&h)).unwrap(), h);
+    }
+
+    #[test]
+    fn 舊版的健康回報與排隊上報沒有新欄位也解得開() {
+        // 舊版健康回報：沒有編號 14 的 pi
+        let old = HealthReport {
+            pi: None,
+            ..sample_health()
+        };
+        let decoded = decode_health(&to_vec(&old)).unwrap();
+        assert_eq!(decoded.pi, None);
+        // 舊版排隊上報：沒有編號 15 的 traceparent
+        let mut r = sample_report();
+        r.traceparent = None;
+        assert_eq!(decode_report(&to_vec(&r)).unwrap().traceparent, None);
+        // 有 traceparent 時是 byte string，往返相同
+        r.traceparent = Some((0u8..26).collect());
+        let back = decode_report(&to_vec(&r)).unwrap();
+        assert_eq!(back.traceparent.as_deref().map(<[u8]>::len), Some(26));
+        assert_eq!(back, r);
+    }
+
+    #[test]
+    fn pi_欄位的編號不得改動() {
+        // 線上格式的 golden bytes：只有溫度 52.3°C（523）與欠壓警報
+        let pi = crate::pi::PiHealth {
+            temp_c10: Some(523),
+            undervolt_alarm: Some(false),
+            ..Default::default()
+        };
+        let expected: &[u8] = &[
+            0xa2, // map(2)
+            0x00, 0x19, 0x02, 0x0b, // 0: temp_c10 = 523
+            0x02, 0xf4, // 2: undervolt_alarm = false
+        ];
+        assert_eq!(to_vec(&pi), expected);
+        assert_eq!(
+            cbor::from_slice::<crate::pi::PiHealth>(expected).unwrap(),
+            pi
+        );
     }
 }

@@ -3,19 +3,14 @@
 //! 實作在 [`signalforge_link::telemetry`]（與 simulator 共用）。**只有設了 `OTEL_EXPORTER_OTLP_ENDPOINT`
 //! 才匯出**，沒設就只有一般的 tracing 日誌。
 //!
-//! 之後在別處接線的小函式（先用 `instruments()` 取得 instrument）：
+//! 接線的地方：
 //!
 //! - tick 耗時：引擎每個 tick 結束呼叫 `instruments().record_tick(elapsed)`
-//! - SSE 訂閱數：`/api/stream` 的連線建立呼叫 `sse_subscribed()`，連線的 stream 被 Drop 時呼叫 `sse_unsubscribed()`
-//! - 排隊長度：每次收到上報後，對每個來向呼叫 `set_queue_length("north", len)`
-//! - 跨裝置 trace：收到 CoAP 上報時用 `set_remote_parent(&span, &traceparent_bytes)` 把 span 接到 Pi 的 span 底下
+//! - SSE 訂閱數：`EngineHandle::sse_guard()` 建立時加一，guard 被 Drop 時減一
+//! - 排隊長度：每次收到上報後，對兩個路口的四個來向設定 `set_queue_length`
+//! - 跨裝置 trace：`coap.on_queue` 用 `set_remote_parent` 接到 Pi 的 `sensor.report` span 底下
 
-// 還沒全部接線：避免未使用警告，接完後可拿掉
-#![allow(dead_code, unused_imports)]
-
-pub use signalforge_link::telemetry::{
-    Guard, TRACEPARENT_LEN, extract_traceparent, inject_traceparent, instruments, set_remote_parent,
-};
+pub use signalforge_link::telemetry::{Guard, instruments, set_remote_parent};
 
 /// OpenTelemetry resource 的 `service.name`。
 pub const SERVICE_NAME: &str = "signalforge-controller";
