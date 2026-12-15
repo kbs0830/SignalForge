@@ -10,11 +10,13 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use common::{
-    Dir, Relay, config_pair, config_pair_with, contains_subslice, fast_timing, stranger_fingerprint,
+    Dir, Relay, config_pair, config_pair_with, contains_subslice, fast_timing, forge_client_hello,
+    stranger_fingerprint,
 };
 use signalforge_link::dtls::{
-    DtlsClient, DtlsConfig, DtlsServer, Identity, LinkError, MAX_PAYLOAD, ProtocolVersion,
-    ServerEvent,
+    DtlsClient, DtlsConfig, DtlsServer, Identity, LinkError, MAX_PAYLOAD, MAX_PENDING_HANDSHAKES,
+    MAX_UNVERIFIED_HANDSHAKES, MAX_UNVERIFIED_PER_IP, ProtocolVersion, ServerEvent, ServerStats,
+    Timing, UNVERIFIED_TTL,
 };
 use signalforge_link::inspect;
 use tokio::net::UdpSocket;
@@ -514,6 +516,344 @@ async fn dtls12_client_無法與_server_完成握手() {
         assert!(
             !matches!(ev, ServerEvent::Connected { .. }),
             "server 不應有任何連線完成：{ev:?}"
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 偽造來源的 ClientHello 洪水、新舊會話並存時的封包分派
+// ---------------------------------------------------------------------------
+
+/// 輪詢 server 的統計，直到符合條件；逾時就 panic 並印出最後一次的數字。
+async fn wait_stats(
+    server: &DtlsServer,
+    dur: Duration,
+    what: &str,
+    pred: impl Fn(&ServerStats) -> bool,
+) -> ServerStats {
+    let deadline = tokio::time::Instant::now() + dur;
+    loop {
+        let stats = server.stats().await.unwrap();
+        if pred(&stats) {
+            return stats;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "等待「{what}」逾時，最後的統計：{stats:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// client 送一筆、server 收到並確認內容，回傳 server 眼中的對端位址。
+async fn client_to_server(client: &DtlsClient, server: &mut DtlsServer, msg: &[u8]) -> SocketAddr {
+    client.send(msg).await.unwrap();
+    let (from, got) = timeout(WAIT, server.recv())
+        .await
+        .expect("server 等不到 client 的資料")
+        .unwrap();
+    assert_eq!(got, msg);
+    from
+}
+
+/// server 送一筆、client 收到並確認內容。
+async fn server_to_client(
+    server: &DtlsServer,
+    client: &mut DtlsClient,
+    peer: SocketAddr,
+    msg: &[u8],
+) {
+    server.send_to(peer, msg).await.unwrap();
+    let got = timeout(WAIT, client.recv())
+        .await
+        .expect("client 等不到 server 的資料")
+        .unwrap();
+    assert_eq!(got, msg);
+}
+
+/// 兩個池子上限的總和：洪水的數量要超過它，才證明「滿了」真的發生過。
+const POOL_LIMITS_TOTAL: usize = MAX_PENDING_HANDSHAKES + MAX_UNVERIFIED_HANDSHAKES;
+
+#[tokio::test]
+async fn 偽造來源的_clienthello_洪水不會擋住合法握手也不影響既有連線() {
+    let (server_cfg, client_cfg) = config_pair();
+    // server 用預設計時：洪水期間垃圾會話靠短逾時清掉，而不是靠重傳用盡
+    let mut server = start_server(server_cfg.with_timing(Timing::default())).await;
+    let addr = server.local_addr();
+
+    // 洪水之前就建立的連線
+    let mut early = DtlsClient::connect(addr, client_cfg.clone()).await.unwrap();
+    early.send(b"early-before-flood").await.unwrap();
+    let (early_peer, got) = timeout(WAIT, server.recv()).await.unwrap().unwrap();
+    assert_eq!(got, b"early-before-flood");
+
+    // 洪水：300 個不同的來源（散在 127.0.0.2 起的 50 個 IP，每個 IP 6 個，低於每 IP 上限），
+    // 各送一個合法格式、沒有 cookie 的 ClientHello 之後就不再回應
+    let flood_count = 300usize;
+    assert!(flood_count > POOL_LIMITS_TOTAL);
+    let id = Identity::generate().unwrap();
+    let mut flood = Vec::with_capacity(flood_count);
+    for i in 0..flood_count {
+        let ip = format!("127.0.0.{}", 2 + i / 6);
+        let sock = UdpSocket::bind((ip.as_str(), 0)).await.unwrap();
+        sock.send_to(&forge_client_hello(&id), addr).await.unwrap();
+        flood.push(sock);
+        if i % 20 == 19 {
+            // 讓 server 有機會消化，避免接收緩衝區被填滿而掉封包
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+    }
+
+    // 尚未通過 cookie 的池子被填到上限、沒有超過；已通過 cookie 的池子完全沒被占用
+    let stats = wait_stats(
+        &server,
+        WAIT,
+        "洪水填滿尚未通過 cookie 的池子",
+        |s| s.pending_unverified >= MAX_UNVERIFIED_HANDSHAKES,
+    )
+    .await;
+    println!("洪水後（{flood_count} 個來源）：{stats:?}");
+    assert_eq!(stats.pending_unverified, MAX_UNVERIFIED_HANDSHAKES);
+    assert_eq!(stats.pending_verified, 0);
+    assert_eq!(stats.active, 1);
+
+    // 洪水還在池子裡的時候，合法的新握手照樣在正常時間內完成
+    let started = Instant::now();
+    let mut late = timeout(WAIT, DtlsClient::connect(addr, client_cfg.clone()))
+        .await
+        .expect("洪水期間合法握手卡住")
+        .unwrap();
+    let took = started.elapsed();
+    println!("洪水期間合法握手耗時 {took:?}");
+    assert!(took < Duration::from_secs(3), "合法握手太慢：{took:?}");
+
+    let late_peer = client_to_server(&late, &mut server, b"late-after-flood").await;
+    assert_eq!(late_peer.port(), late.local_addr().port());
+    server_to_client(&server, &mut late, late_peer, b"late-reply").await;
+    // 洪水之前就建立的連線兩個方向都還正常
+    assert_eq!(
+        client_to_server(&early, &mut server, b"early-after-flood").await,
+        early_peer
+    );
+    server_to_client(&server, &mut early, early_peer, b"early-reply").await;
+
+    let stats = server.stats().await.unwrap();
+    println!("合法握手完成後：{stats:?}");
+    assert_eq!(stats.active, 2);
+    assert!(stats.pending_unverified <= MAX_UNVERIFIED_HANDSHAKES);
+    assert_eq!(stats.pending_verified, 0);
+    drop(flood);
+}
+
+#[tokio::test]
+async fn 同一個來源_ip_的洪水只能擠掉自己的會話() {
+    let (server_cfg, client_cfg) = config_pair();
+    let mut server = start_server(server_cfg.with_timing(Timing::default())).await;
+    let addr = server.local_addr();
+
+    // 同一個 IP（127.0.0.1）換 300 個來源埠，各送一個沒有 cookie 的 ClientHello
+    let id = Identity::generate().unwrap();
+    let mut flood = Vec::new();
+    for i in 0..300usize {
+        let sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        sock.send_to(&forge_client_hello(&id), addr).await.unwrap();
+        flood.push(sock);
+        if i % 20 == 19 {
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+    }
+    let stats = wait_stats(
+        &server,
+        WAIT,
+        "單一 IP 的未通過 cookie 會話停在每 IP 上限",
+        |s| s.pending_unverified >= MAX_UNVERIFIED_PER_IP,
+    )
+    .await;
+    println!("單一 IP 洪水後：{stats:?}");
+    assert_eq!(stats.pending_unverified, MAX_UNVERIFIED_PER_IP);
+
+    // 同一個 IP 的合法 client 照樣握手成功（擠掉的是洪水裡最舊的）
+    let mut client = timeout(WAIT, DtlsClient::connect(addr, client_cfg))
+        .await
+        .expect("單一 IP 洪水期間合法握手卡住")
+        .unwrap();
+    let peer = client_to_server(&client, &mut server, b"hello").await;
+    server_to_client(&server, &mut client, peer, b"world").await;
+    let stats = server.stats().await.unwrap();
+    assert_eq!(stats.active, 1);
+    assert!(stats.pending_unverified <= MAX_UNVERIFIED_PER_IP);
+    drop(flood);
+}
+
+#[tokio::test]
+async fn 未通過_cookie_的會話在短逾時後被清掉() {
+    let (server_cfg, _) = config_pair();
+    // 預設計時：server 的重傳間隔從 1 秒起，不會在 5 秒內因重傳用盡而先消失，清掉靠的是 UNVERIFIED_TTL
+    let server = start_server(server_cfg.with_timing(Timing::default())).await;
+    let addr = server.local_addr();
+
+    let id = Identity::generate().unwrap();
+    let sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let started = Instant::now();
+    sock.send_to(&forge_client_hello(&id), addr).await.unwrap();
+
+    // server 回的是 HelloRetryRequest（要求 cookie），不是真正的 ServerHello
+    let mut buf = vec![0u8; 2048];
+    let n = timeout(WAIT, sock.recv(&mut buf)).await.unwrap().unwrap();
+    let hello = inspect::parse_server_hello(&buf[..n]).expect("應回 ServerHello 類訊息");
+    assert!(hello.is_hello_retry_request);
+
+    wait_stats(
+        &server,
+        WAIT,
+        "會話出現在未通過 cookie 的池子",
+        |s| s.pending_unverified == 1,
+    )
+    .await;
+    // 接近到期之前還在（重傳不會讓它提早消失）
+    tokio::time::sleep(
+        UNVERIFIED_TTL - Duration::from_secs(2) - started.elapsed().min(Duration::from_secs(1)),
+    )
+    .await;
+    assert_eq!(server.stats().await.unwrap().pending_unverified, 1);
+
+    wait_stats(
+        &server,
+        UNVERIFIED_TTL + Duration::from_secs(3),
+        "未通過 cookie 的會話被清掉",
+        |s| s.pending_unverified == 0,
+    )
+    .await;
+    let lived = started.elapsed();
+    println!("未通過 cookie 的會話存活了 {lived:?}（上限 {UNVERIFIED_TTL:?}）");
+    assert!(
+        lived >= UNVERIFIED_TTL - Duration::from_millis(300),
+        "存活 {lived:?}，比逾時短太多"
+    );
+    assert!(
+        lived < UNVERIFIED_TTL + Duration::from_secs(2),
+        "存活 {lived:?}，比逾時長太多"
+    );
+    assert_eq!(server.stats().await.unwrap(), ServerStats::default());
+}
+
+#[tokio::test]
+async fn 金鑰更新後的連線在同位址出現偽造握手時資料照常收送() {
+    let (server_cfg, client_cfg) = config_pair();
+    // 把 AEAD 次數上限調低，連線很快就會自動 KeyUpdate，資料紀錄的 epoch 依序走到 4、5、6
+    // （epoch 6 的低兩位元和握手 epoch 2 相同）。server 用預設計時，偽造的 pending 才不會因重傳用盡先消失。
+    let server_cfg = server_cfg
+        .with_timing(Timing::default())
+        .with_aead_encryption_limit(16);
+    let client_cfg = client_cfg.with_aead_encryption_limit(16);
+    let mut server = start_server(server_cfg).await;
+    let mut events = server.subscribe();
+    let relay = Relay::start(server.local_addr(), false).await;
+
+    let mut client = DtlsClient::connect(relay.addr, client_cfg).await.unwrap();
+    let client_addr = client.local_addr();
+    let peer = relay.server_side_addr(client_addr);
+
+    // client 一直送資料，從轉送器抓到的 client 到 server 的密文紀錄觀察 epoch 位元：3 → 0 → 1 → 2 表示走到了 epoch 6
+    let mut cursor = relay.captured().len();
+    let mut bits: Vec<u8> = Vec::new();
+    let mut sent = 0usize;
+    while !bits.windows(4).any(|w| w == [3, 0, 1, 2]) {
+        assert!(
+            sent < 600,
+            "送了 {sent} 筆資料仍沒走到 epoch 6，觀察到的 epoch 位元：{bits:?}"
+        );
+        assert_eq!(
+            client_to_server(&client, &mut server, format!("pre-{sent}").as_bytes()).await,
+            peer
+        );
+        server_to_client(
+            &server,
+            &mut client,
+            peer,
+            format!("pre-echo-{sent}").as_bytes(),
+        )
+        .await;
+        sent += 1;
+        let all = relay.captured();
+        for c in &all[cursor..] {
+            if c.dir == Dir::ClientToServer && inspect::is_unified_header(c.data[0]) {
+                let b = inspect::unified_epoch_bits(c.data[0]);
+                if bits.last() != Some(&b) {
+                    bits.push(b);
+                }
+            }
+        }
+        cursor = all.len();
+    }
+    println!("送了 {sent} 筆資料後 client 的資料紀錄走到 epoch 6，epoch 位元序列：{bits:?}");
+
+    // 從「同一個位址」注入偽造的無 cookie ClientHello，讓該位址同時有 active 與 pending
+    let id = Identity::generate().unwrap();
+    let inject_mark = relay.captured().len();
+    relay
+        .inject_to_server(client_addr, &forge_client_hello(&id))
+        .await;
+    let stats = wait_stats(&server, WAIT, "偽造的握手出現", |s| {
+        s.pending_unverified == 1
+    })
+    .await;
+    assert_eq!(stats.active, 1);
+
+    // pending 存在期間：epoch 位元為 2 的資料紀錄兩條會話都收到，使用中的連線照樣雙向收送
+    for i in 0..6 {
+        assert_eq!(
+            client_to_server(&client, &mut server, format!("during-{i}").as_bytes()).await,
+            peer
+        );
+        server_to_client(
+            &server,
+            &mut client,
+            peer,
+            format!("during-echo-{i}").as_bytes(),
+        )
+        .await;
+    }
+    let during_epoch2_bits = relay.captured()[inject_mark..]
+        .iter()
+        .filter(|c| c.dir == Dir::ClientToServer && inspect::is_unified_header(c.data[0]))
+        .filter(|c| inspect::unified_epoch_bits(c.data[0]) == 2)
+        .count();
+    assert!(
+        during_epoch2_bits > 0,
+        "pending 存在期間沒有 epoch 位元為 2 的資料紀錄，這個測試沒有涵蓋到要驗的情況"
+    );
+    println!("pending 存在期間，epoch 位元為 2 的資料紀錄有 {during_epoch2_bits} 個，全部正常送達");
+    assert_eq!(server.stats().await.unwrap().pending_unverified, 1);
+
+    // pending 逾時被清掉之後也正常
+    wait_stats(
+        &server,
+        UNVERIFIED_TTL + Duration::from_secs(3),
+        "偽造的握手逾時被清掉",
+        |s| s.pending_unverified == 0,
+    )
+    .await;
+    for i in 0..4 {
+        assert_eq!(
+            client_to_server(&client, &mut server, format!("after-{i}").as_bytes()).await,
+            peer
+        );
+        server_to_client(
+            &server,
+            &mut client,
+            peer,
+            format!("after-echo-{i}").as_bytes(),
+        )
+        .await;
+    }
+    assert_eq!(server.stats().await.unwrap().active, 1);
+
+    // 整個過程中使用中的連線沒有被拒絕或關閉
+    while let Ok(ev) = events.try_recv() {
+        assert!(
+            matches!(ev, ServerEvent::Connected { .. }),
+            "不應有 Connected 以外的事件：{ev:?}"
         );
     }
 }

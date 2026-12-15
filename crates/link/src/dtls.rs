@@ -10,12 +10,13 @@
 //!
 //! 對外以「整個 datagram」為單位收送，一筆 [`DtlsClient::send`] 對應一筆 [`DtlsServer::recv`]。
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::io;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use base64::Engine as _;
@@ -53,8 +54,31 @@ pub const ENV_PEER_SHA256: &str = "SF_DTLS_PEER_SHA256";
 /// 保守取 1100；超過直接回錯，不分片（CoAP 訊息本來就要小於 MTU）。
 pub const MAX_PAYLOAD: usize = 1100;
 
-/// 同時進行中的新握手上限（防止偽造來源位址灌爆記憶體）。
-const MAX_PENDING_HANDSHAKES: usize = 64;
+/// 同時進行中、**已通過 cookie** 的新握手上限。
+///
+/// 通過 cookie 表示對端真的收得到我們送去的 HelloRetryRequest（來源位址不是偽造的），
+/// 這個池子只給這種握手用。滿了就踢掉最舊的（見 [`DtlsServer`] 的說明）。
+pub const MAX_PENDING_HANDSHAKES: usize = 64;
+
+/// 同時存在、**尚未通過 cookie** 的新握手上限（全域）。
+///
+/// 偽造來源位址的 ClientHello 只會停在這個池子裡，不占 [`MAX_PENDING_HANDSHAKES`] 的名額。
+/// 合法 client 的第二個 ClientHello（帶 cookie）一個往返內就會到，所以即使洪水把池子填滿，
+/// 「踢掉最舊的」也不會讓合法 client 被擋在門外。每個會話都是一個完整的 dimpl 狀態機，所以數量必須設上限。
+pub const MAX_UNVERIFIED_HANDSHAKES: usize = 128;
+
+/// 同一個來源 IP 同時存在的尚未通過 cookie 的新握手上限。
+///
+/// 超過時踢掉該 IP 最舊的那個。作用是讓「單一主機換來源埠狂送」只能擠掉自己的會話，
+/// 不會把全域池子洗光；對偽造任意 IP 的攻擊者沒有幫助（那一類靠全域上限與短逾時）。
+pub const MAX_UNVERIFIED_PER_IP: usize = 8;
+
+/// 尚未通過 cookie 的新握手存活時間。
+///
+/// 正常握手只要一個往返就會帶著 cookie 回來；5 秒涵蓋 HelloRetryRequest 掉一兩次包後靠重傳補回來的情況
+/// （server 重傳間隔從 1 秒起倍增），又短到偽造來源的垃圾會話很快就被清掉。
+/// 逾時後若 client 才帶著舊 cookie 回來，cookie 對不上會被拒絕，client 重連即可。
+pub const UNVERIFIED_TTL: Duration = Duration::from_secs(5);
 
 /// 傳輸層錯誤。訊息裡不會出現金鑰、憑證或環境變數的值。
 #[derive(Debug, thiserror::Error)]
@@ -317,6 +341,8 @@ pub struct DtlsConfig {
     identity: Identity,
     peer_sha256: Fingerprint,
     timing: Timing,
+    /// 覆寫 dimpl 的 AEAD 加密次數上限（到了就自動 KeyUpdate）；`None` 用 dimpl 預設值。
+    aead_encryption_limit: Option<u64>,
 }
 
 impl fmt::Debug for DtlsConfig {
@@ -325,6 +351,7 @@ impl fmt::Debug for DtlsConfig {
             .field("identity", &self.identity)
             .field("peer_sha256", &fingerprint_hex(&self.peer_sha256))
             .field("timing", &self.timing)
+            .field("aead_encryption_limit", &self.aead_encryption_limit)
             .finish()
     }
 }
@@ -345,12 +372,22 @@ impl DtlsConfig {
             identity,
             peer_sha256,
             timing: Timing::default(),
+            aead_encryption_limit: None,
         }
     }
 
     /// 取代計時參數。
     pub fn with_timing(mut self, timing: Timing) -> Self {
         self.timing = timing;
+        self
+    }
+
+    /// 調低 AEAD 加密次數上限，讓連線更早自動 KeyUpdate（主要給測試用，正式執行維持 dimpl 預設的 2^23）。
+    ///
+    /// dimpl 在這一端送出的紀錄數到達上限（再往下抖動至 3/4）時會自己發起 KeyUpdate，
+    /// 之後的資料紀錄 epoch 會遞增（3、4、5、6…）。
+    pub fn with_aead_encryption_limit(mut self, limit: u64) -> Self {
+        self.aead_encryption_limit = Some(limit.max(1));
         self
     }
 
@@ -400,7 +437,7 @@ impl DtlsConfig {
     }
 
     fn build_dimpl(&self) -> Result<Arc<dimpl::Config>, LinkError> {
-        let cfg = dimpl::Config::builder()
+        let mut builder = dimpl::Config::builder()
             // 不降級：把 DTLS 1.2 的 cipher suite 全部關掉，只剩 DTLS 1.3。
             .dtls12_cipher_suites(&[])
             // server 一律要求 client 憑證（雙向驗證）；對 client 角色沒有影響。
@@ -409,9 +446,11 @@ impl DtlsConfig {
             .use_server_cookie(true)
             .flight_start_rto(self.timing.flight_start_rto)
             .flight_retries(self.timing.flight_retries)
-            .handshake_timeout(self.timing.handshake_timeout)
-            .build()?;
-        Ok(Arc::new(cfg))
+            .handshake_timeout(self.timing.handshake_timeout);
+        if let Some(limit) = self.aead_encryption_limit {
+            builder = builder.aead_encryption_limit(limit);
+        }
+        Ok(Arc::new(builder.build()?))
     }
 }
 
@@ -504,10 +543,25 @@ struct Drained {
     peer_closed: bool,
 }
 
+/// 會話編號來源：全程式遞增，所以編號大小就是建立順序（server 用來決定「最舊」）。
+static NEXT_SESSION_ID: AtomicU64 = AtomicU64::new(1);
+
 /// 單一連線的狀態機。任何錯誤都是致命的：呼叫端必須丟棄這個會話。
 struct Session {
     dtls: Dtls,
     shared: Arc<Shared>,
+    /// 會話編號（遞增）。
+    id: u64,
+    /// 建立時間。
+    created: Instant,
+    /// 只對 server 端有意義：這個會話是否已通過 cookie（對端確實收得到我們送出的 HelloRetryRequest）。
+    ///
+    /// 判斷依據是 dimpl 輸出的封包：dimpl 的 DTLS 1.3 server 在 `use_server_cookie(true)` 時，
+    /// 第一個沒有 cookie 的 ClientHello 只會回 HelloRetryRequest（ServerHello 的 random 是 RFC 8446 §4.1.3 的固定值）；
+    /// 只有 ClientHello 帶著正確 cookie（HMAC，密鑰是這個會話自己的隨機值）才會往下送出真正的 ServerHello
+    /// （dimpl `dtls13/server.rs` 的 `await_client_hello`）。所以「送出了 random 不是固定值的 ServerHello」
+    /// 等價於「cookie 驗證通過」，而且攻擊者無法偽造 server 的輸出。client 端會話不用這個欄位，固定為 `true`。
+    cookie_verified: bool,
     phase: Phase,
     peer_fp: Option<Fingerprint>,
     /// 握手完成時 dimpl 回報的協商版本（只會是 DTLS 1.3，否則握手已失敗）。
@@ -526,6 +580,9 @@ impl Session {
         Self {
             dtls,
             shared: shared.clone(),
+            id: NEXT_SESSION_ID.fetch_add(1, Ordering::Relaxed),
+            created: now,
+            cookie_verified: client,
             phase: Phase::Handshaking,
             peer_fp: None,
             version: None,
@@ -578,7 +635,15 @@ impl Session {
         let mut out = Drained::default();
         loop {
             match self.dtls.poll_output(&mut self.buf) {
-                Output::Packet(p) => out.packets.push(p.to_vec()),
+                Output::Packet(p) => {
+                    if !self.cookie_verified
+                        && crate::inspect::parse_server_hello(p)
+                            .is_some_and(|hello| !hello.is_hello_retry_request)
+                    {
+                        self.cookie_verified = true;
+                    }
+                    out.packets.push(p.to_vec());
+                }
                 Output::BufferTooSmall { needed } => {
                     self.buf.resize(needed, 0);
                 }
@@ -605,6 +670,7 @@ impl Session {
                         return Err(LinkError::NotDtls13);
                     }
                     self.version = version;
+                    self.cookie_verified = true;
                     self.phase = Phase::Established;
                     out.established_now = true;
                 }
@@ -924,12 +990,31 @@ enum ServerCmd {
         data: Vec<u8>,
         reply: oneshot::Sender<Result<(), LinkError>>,
     },
+    Stats {
+        reply: oneshot::Sender<ServerStats>,
+    },
+}
+
+/// server 目前的會話數量（診斷與測試用）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ServerStats {
+    /// 已完成握手、使用中的連線數。
+    pub active: usize,
+    /// 尚未通過 cookie 的新握手數（上限 [`MAX_UNVERIFIED_HANDSHAKES`]）。
+    pub pending_unverified: usize,
+    /// 已通過 cookie、握手進行中的數量（上限 [`MAX_PENDING_HANDSHAKES`]）。
+    pub pending_verified: usize,
 }
 
 /// DTLS 1.3 server：以對端 `SocketAddr` 區分連線。
 ///
 /// 同一個對端位址可同時有「使用中」與「新握手中」兩條會話；新握手通過驗證後才取代舊連線，
 /// 所以偽造的 ClientHello 無法踢掉既有連線。丟棄時背景工作結束。
+///
+/// 新握手分兩個池子，防止偽造來源位址的 ClientHello 洪水占滿名額：
+/// - 尚未通過 cookie（server 只回了 HelloRetryRequest）：上限 [`MAX_UNVERIFIED_HANDSHAKES`]、
+///   同一來源 IP 上限 [`MAX_UNVERIFIED_PER_IP`]、存活 [`UNVERIFIED_TTL`]；滿了踢最舊的，不拒絕新來的。
+/// - 已通過 cookie（對端確實收得到回覆）：上限 [`MAX_PENDING_HANDSHAKES`]，滿了同樣踢最舊的。
 pub struct DtlsServer {
     cmd: mpsc::Sender<ServerCmd>,
     incoming: mpsc::Receiver<(SocketAddr, Vec<u8>)>,
@@ -979,6 +1064,16 @@ impl DtlsServer {
         self.incoming.recv().await.ok_or(LinkError::Closed)
     }
 
+    /// 讀取目前的會話數量（診斷與測試用）。
+    pub async fn stats(&self) -> Result<ServerStats, LinkError> {
+        let (reply, reply_rx) = oneshot::channel();
+        self.cmd
+            .send(ServerCmd::Stats { reply })
+            .await
+            .map_err(|_| LinkError::Closed)?;
+        reply_rx.await.map_err(|_| LinkError::Closed)
+    }
+
     /// 送一筆訊息給已連線的對端；沒有該對端的連線回 [`LinkError::NoSession`]。
     pub async fn send_to(&self, peer: SocketAddr, data: &[u8]) -> Result<(), LinkError> {
         if data.len() > MAX_PAYLOAD {
@@ -997,6 +1092,153 @@ impl DtlsServer {
             .await
             .map_err(|_| LinkError::Closed)?;
         reply_rx.await.map_err(|_| LinkError::Closed)?
+    }
+}
+
+/// 一個 datagram 該交給同一個對端位址上的哪些會話。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Route {
+    /// 沒有任何會話可收。
+    Drop,
+    /// 只給使用中的連線。
+    Active,
+    /// 只給新握手中的會話（沒有 pending 而且是 ClientHello 時，由呼叫端新建）。
+    Pending,
+    /// 兩條會話都給，沒有對應金鑰的那條解密失敗就會把紀錄丟掉。
+    Both,
+}
+
+/// 依 datagram 的第一個位元組與兩條會話是否存在，決定交給誰（純函式，方便窮舉測試）。
+///
+/// - 明文紀錄（握手，也就是 ClientHello 與其重傳）：一律給新握手的會話，不會碰到使用中的連線。
+/// - unified header（密文）：
+///   - 只有一條會話：給那一條。
+///   - 兩條並存：epoch 位元為 2 的兩條都給，其餘給使用中的連線。
+///     握手 epoch 是 2，但使用中的連線經過 KeyUpdate 後 epoch 會遞增（3、4、5、6…），epoch 6 的低兩位元也是 2，
+///     只看位元無法分辨，所以兩條都給。
+///
+/// 「兩條都給」安全的依據（dimpl 0.9.0 原始碼）：
+/// - 收到解不開的密文紀錄時，`dtls13/incoming.rs` 的 `parse_buffer` 只回 `Ok(None)` 靜默丟棄
+///   （註解引 RFC 9147 §4.5.2），不產生 alert、不關閉連線、也沒有累計失敗次數的計數器。
+/// - 重播視窗只在解密成功後才更新（同檔案 `replay_update`，另有 `window.rs` 的測試 `failed_auth_does_not_advance_window`）；
+///   解密之前的 `replay_check`、`resolve_epoch`、`resolve_sequence` 都是唯讀。
+/// - 對序號的解密（`decrypt_sequence_number`）只改這一份 datagram 的暫存副本。
+/// - 尚未有金鑰的握手會話收到密文紀錄：`dtls13/engine.rs` 的 `parse_packet` 直接丟掉。
+fn route_datagram(first: u8, has_active: bool, has_pending: bool) -> Route {
+    use crate::inspect::{is_unified_header, unified_epoch_bits};
+
+    if !is_unified_header(first) {
+        return Route::Pending;
+    }
+    match (has_active, has_pending) {
+        (false, false) => Route::Drop,
+        (true, false) => Route::Active,
+        (false, true) => Route::Pending,
+        (true, true) if unified_epoch_bits(first) == 2 => Route::Both,
+        (true, true) => Route::Active,
+    }
+}
+
+/// 記帳簿上一個 pending 會話的資料。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Tracked {
+    id: u64,
+    created: Instant,
+    verified: bool,
+}
+
+/// 兩個 pending 池子的記帳：尚未通過 cookie 的與已通過 cookie 的，各自依建立順序（會話編號）排列。
+///
+/// 只記帳、不持有會話；每次動過某個位址的會話後，用 [`reconcile`](Self::reconcile) 對齊該位址目前的狀態。
+#[derive(Default)]
+struct PendingBook {
+    tracked: HashMap<SocketAddr, Tracked>,
+    /// 尚未通過 cookie：編號 → (位址, 建立時間)。
+    unverified: BTreeMap<u64, (SocketAddr, Instant)>,
+    /// 已通過 cookie：編號 → 位址。
+    verified: BTreeMap<u64, SocketAddr>,
+    unverified_per_ip: HashMap<IpAddr, usize>,
+}
+
+impl PendingBook {
+    /// 把 `peer` 的記帳對齊成 `current`（該位址目前的 pending 狀態，沒有就是 `None`）。
+    fn reconcile(&mut self, peer: SocketAddr, current: Option<Tracked>) {
+        let prev = self.tracked.get(&peer).copied();
+        if prev == current {
+            return;
+        }
+        if let Some(p) = prev {
+            if p.verified {
+                self.verified.remove(&p.id);
+            } else {
+                self.unverified.remove(&p.id);
+                if let Some(n) = self.unverified_per_ip.get_mut(&peer.ip()) {
+                    *n -= 1;
+                    if *n == 0 {
+                        self.unverified_per_ip.remove(&peer.ip());
+                    }
+                }
+            }
+        }
+        match current {
+            Some(c) => {
+                if c.verified {
+                    self.verified.insert(c.id, peer);
+                } else {
+                    self.unverified.insert(c.id, (peer, c.created));
+                    *self.unverified_per_ip.entry(peer.ip()).or_default() += 1;
+                }
+                self.tracked.insert(peer, c);
+            }
+            None => {
+                self.tracked.remove(&peer);
+            }
+        }
+    }
+
+    /// 最舊的尚未通過 cookie 的會話何時到期。
+    fn unverified_deadline(&self) -> Option<Instant> {
+        self.unverified
+            .first_key_value()
+            .map(|(_, (_, created))| *created + UNVERIFIED_TTL)
+    }
+
+    /// 已到期的尚未通過 cookie 的會話（最舊的在前）。
+    fn expired(&self, now: Instant) -> Vec<SocketAddr> {
+        self.unverified
+            .values()
+            .take_while(|(_, created)| *created + UNVERIFIED_TTL <= now)
+            .map(|(peer, _)| *peer)
+            .collect()
+    }
+
+    /// 要為來自 `ip` 的新握手（尚未通過 cookie）騰出名額時，該踢掉哪些位址的 pending。
+    ///
+    /// 該 IP 已滿就踢它最舊的；全域池子已滿就踢全域最舊的。最多各踢一個，足以讓加入新的之後不超過上限。
+    fn victims_for_new_unverified(&self, ip: IpAddr) -> Vec<SocketAddr> {
+        let mut victims = Vec::new();
+        if self.unverified_per_ip.get(&ip).copied().unwrap_or(0) >= MAX_UNVERIFIED_PER_IP
+            && let Some((peer, _)) = self.unverified.values().find(|(peer, _)| peer.ip() == ip)
+        {
+            victims.push(*peer);
+        }
+        if self.unverified.len() - victims.len() >= MAX_UNVERIFIED_HANDSHAKES
+            && let Some((peer, _)) = self
+                .unverified
+                .values()
+                .find(|(peer, _)| !victims.contains(peer))
+        {
+            victims.push(*peer);
+        }
+        victims
+    }
+
+    /// 已通過 cookie 的池子裡最舊的（排除 `except`）。
+    fn oldest_verified_except(&self, except: SocketAddr) -> Option<SocketAddr> {
+        self.verified
+            .values()
+            .find(|peer| **peer != except)
+            .copied()
     }
 }
 
@@ -1026,8 +1268,23 @@ impl Slot {
         self.active.iter().chain(self.pending.iter())
     }
 
+    fn pending_meta(&self) -> Option<Tracked> {
+        self.pending.as_ref().map(|s| Tracked {
+            id: s.id,
+            created: s.created,
+            verified: s.cookie_verified,
+        })
+    }
+
     /// 把會話的錯誤轉成事件並丟棄該會話。
-    fn reject(peer: SocketAddr, e: &LinkError, out: &mut SlotOutput) {
+    ///
+    /// `quiet` 為真時只記 debug 日誌、不發 `Rejected` 事件：尚未通過 cookie 的會話什麼都還沒證明，
+    /// 它們的失敗（亂碼、重傳用盡）多半是偽造來源的洪水，不該灌爆事件通道。
+    fn reject(peer: SocketAddr, e: &LinkError, quiet: bool, out: &mut SlotOutput) {
+        if quiet {
+            debug!(peer = %peer, reason = %e, "尚未通過 cookie 的握手失敗，已丟棄");
+            return;
+        }
         warn!(peer = %peer, reason = %e, "DTLS 連線被拒絕或失敗");
         out.events.push(ServerEvent::Rejected {
             peer,
@@ -1062,7 +1319,7 @@ impl Slot {
                         self.pending = Some(s);
                     }
                 }
-                Err(e) => Self::reject(peer, &e, out),
+                Err(e) => Self::reject(peer, &e, !s.cookie_verified, out),
             }
         }
         if let Some(mut s) = self.active.take() {
@@ -1076,12 +1333,12 @@ impl Slot {
                         self.active = Some(s);
                     }
                 }
-                Err(e) => Self::reject(peer, &e, out),
+                Err(e) => Self::reject(peer, &e, false, out),
             }
         }
     }
 
-    /// 收到一個 datagram：依紀錄種類決定交給哪條會話。
+    /// 收到一個 datagram：依 [`route_datagram`] 決定交給哪條會話。
     fn on_datagram(
         &mut self,
         shared: &Arc<Shared>,
@@ -1090,35 +1347,39 @@ impl Slot {
         now: Instant,
         out: &mut SlotOutput,
     ) {
-        use crate::inspect::{is_client_hello, is_unified_header, unified_epoch_bits};
-
         let first = data.first().copied().unwrap_or(0);
-        if is_unified_header(first) {
-            // 密文紀錄。兩條會話並存時，握手 epoch（2）屬於新握手，其他屬於使用中的連線。
-            let to_pending = match (self.active.is_some(), self.pending.is_some()) {
-                (true, true) => unified_epoch_bits(first) == 2,
-                (false, true) => true,
-                _ => false,
-            };
-            let target = if to_pending {
-                &mut self.pending
-            } else {
-                &mut self.active
-            };
-            if let Some(s) = target
-                && let Err(e) = s.handle_datagram(data, now)
-            {
-                *target = None;
-                Self::reject(peer, &e, out);
+        match route_datagram(first, self.active.is_some(), self.pending.is_some()) {
+            Route::Drop => {}
+            Route::Active => self.feed_active(peer, data, now, out),
+            Route::Pending => self.feed_pending(shared, peer, data, now, out),
+            Route::Both => {
+                self.feed_pending(shared, peer, data, now, out);
+                self.feed_active(peer, data, now, out);
             }
-            return;
         }
+    }
 
-        // 明文紀錄：只有握手（ClientHello 與其重傳）會走這條，一律交給新握手的會話，
-        // 不會碰到使用中的連線。
+    fn feed_active(&mut self, peer: SocketAddr, data: &[u8], now: Instant, out: &mut SlotOutput) {
+        if let Some(s) = &mut self.active
+            && let Err(e) = s.handle_datagram(data, now)
+        {
+            self.active = None;
+            Self::reject(peer, &e, false, out);
+        }
+    }
+
+    fn feed_pending(
+        &mut self,
+        shared: &Arc<Shared>,
+        peer: SocketAddr,
+        data: &[u8],
+        now: Instant,
+        out: &mut SlotOutput,
+    ) {
         if self.pending.is_none() {
-            if !is_client_hello(data) {
-                trace!(peer = %peer, "忽略非 ClientHello 的明文 datagram");
+            // 只有 ClientHello 能開新握手；其他明文紀錄一律忽略，不會碰到使用中的連線。
+            if !crate::inspect::is_client_hello(data) {
+                trace!(peer = %peer, "忽略非 ClientHello 的 datagram");
                 return;
             }
             self.pending = Some(Session::new(shared, false, now));
@@ -1126,8 +1387,9 @@ impl Slot {
         if let Some(s) = &mut self.pending
             && let Err(e) = s.handle_datagram(data, now)
         {
+            let quiet = !s.cookie_verified;
             self.pending = None;
-            Self::reject(peer, &e, out);
+            Self::reject(peer, &e, quiet, out);
         }
     }
 
@@ -1138,10 +1400,162 @@ impl Slot {
                 && s.next_timeout.is_some_and(|t| t <= now)
                 && let Err(e) = s.handle_timeout(now)
             {
+                // 尚未通過 cookie 的握手重傳用盡：偽造來源的洪水會大量出現，不發事件。
+                let quiet = !s.cookie_verified && matches!(e, LinkError::HandshakeTimeout);
                 *target = None;
-                Self::reject(peer, &e, out);
+                Self::reject(peer, &e, quiet, out);
             }
         }
+    }
+}
+
+/// server 的全部狀態（不含 socket）。純同步、時間由呼叫端傳入，方便不開 socket 直接測試。
+struct ServerState {
+    shared: Arc<Shared>,
+    peers: HashMap<SocketAddr, Slot>,
+    book: PendingBook,
+    /// 非特定位址一輪處理產生的事件（例如較舊的握手被擠掉），由背景工作取走發出。
+    events: Vec<ServerEvent>,
+}
+
+impl ServerState {
+    fn new(shared: Arc<Shared>) -> Self {
+        Self {
+            shared,
+            peers: HashMap::new(),
+            book: PendingBook::default(),
+            events: Vec::new(),
+        }
+    }
+
+    fn stats(&self) -> ServerStats {
+        ServerStats {
+            active: self.peers.values().filter(|s| s.active.is_some()).count(),
+            pending_unverified: self.book.unverified.len(),
+            pending_verified: self.book.verified.len(),
+        }
+    }
+
+    /// 下一次需要喚醒的時間：任一會話的計時器，或最舊的未通過 cookie 會話的到期時間。
+    fn next_wake(&self) -> Option<Instant> {
+        let sessions = self
+            .peers
+            .values()
+            .flat_map(Slot::sessions)
+            .filter_map(|s| s.next_timeout)
+            .min();
+        [sessions, self.book.unverified_deadline()]
+            .into_iter()
+            .flatten()
+            .min()
+    }
+
+    fn take_events(&mut self) -> Vec<ServerEvent> {
+        std::mem::take(&mut self.events)
+    }
+
+    /// 收到一個 datagram。回傳該位址這一輪要做的外部動作；被忽略的 datagram 回 `None`。
+    fn on_datagram(&mut self, peer: SocketAddr, data: &[u8], now: Instant) -> Option<SlotOutput> {
+        use crate::inspect::{is_client_hello, is_unified_header};
+
+        let first = data.first().copied().unwrap_or(0);
+        let has_pending = self.peers.get(&peer).is_some_and(|s| s.pending.is_some());
+        let opens_handshake = !is_unified_header(first) && !has_pending && is_client_hello(data);
+        if opens_handshake {
+            // 新握手一律先進「尚未通過 cookie」的池子；滿了就踢最舊的，不拒絕新來的。
+            for victim in self.book.victims_for_new_unverified(peer.ip()) {
+                debug!(peer = %victim, "尚未通過 cookie 的握手名額已滿，踢掉最舊的");
+                self.drop_pending(victim);
+            }
+        } else if !self.peers.contains_key(&peer) {
+            trace!(peer = %peer, "忽略未知對端、又不是新 ClientHello 的 datagram");
+            return None;
+        }
+        let slot = self.peers.entry(peer).or_default();
+        let mut out = SlotOutput::default();
+        slot.on_datagram(&self.shared, peer, data, now, &mut out);
+        self.settle(peer, &mut out);
+        Some(out)
+    }
+
+    /// 時間推進：先清掉到期的未通過 cookie 會話，再處理有計時器到期的位址。
+    fn on_timer(&mut self, now: Instant) -> Vec<(SocketAddr, SlotOutput)> {
+        for peer in self.book.expired(now) {
+            debug!(peer = %peer, "尚未通過 cookie 的握手逾時，丟棄");
+            self.drop_pending(peer);
+        }
+        let due: Vec<SocketAddr> = self
+            .peers
+            .iter()
+            .filter(|(_, slot)| {
+                slot.sessions()
+                    .any(|s| s.next_timeout.is_some_and(|t| t <= now))
+            })
+            .map(|(peer, _)| *peer)
+            .collect();
+        let mut outs = Vec::with_capacity(due.len());
+        for peer in due {
+            let mut out = SlotOutput::default();
+            if let Some(slot) = self.peers.get_mut(&peer) {
+                slot.on_timeout(peer, now, &mut out);
+            }
+            self.settle(peer, &mut out);
+            outs.push((peer, out));
+        }
+        outs
+    }
+
+    /// 送一筆資料給使用中的連線，並回傳該位址要做的外部動作（要送出的密文封包）。
+    fn send_active(&mut self, peer: SocketAddr, data: &[u8]) -> Result<SlotOutput, LinkError> {
+        let session = self
+            .peers
+            .get_mut(&peer)
+            .and_then(|slot| slot.active.as_mut())
+            .ok_or(LinkError::NoSession(peer))?;
+        session.send(data)?;
+        let mut out = SlotOutput::default();
+        self.settle(peer, &mut out);
+        Ok(out)
+    }
+
+    /// 取乾淨該位址的輸出、對齊記帳，並維持「已通過 cookie」池子的上限。
+    fn settle(&mut self, peer: SocketAddr, out: &mut SlotOutput) {
+        let tracked = match self.peers.get_mut(&peer) {
+            Some(slot) => {
+                slot.drain(peer, out);
+                let tracked = slot.pending_meta();
+                if slot.is_empty() {
+                    self.peers.remove(&peer);
+                }
+                tracked
+            }
+            None => None,
+        };
+        self.book.reconcile(peer, tracked);
+
+        // 已通過 cookie 的池子超過上限：踢掉最舊的（不含剛剛才通過的這一個）。
+        while self.book.verified.len() > MAX_PENDING_HANDSHAKES {
+            let Some(victim) = self.book.oldest_verified_except(peer) else {
+                break;
+            };
+            warn!(peer = %victim, "同時進行的握手數已達上限，較舊的握手被取代");
+            self.events.push(ServerEvent::Rejected {
+                peer: victim,
+                reason: "同時進行的握手數已達上限，被較新的握手取代".to_owned(),
+            });
+            self.drop_pending(victim);
+        }
+    }
+
+    /// 丟掉某位址的新握手會話（不影響它的使用中連線），位址沒有任何會話時移除。
+    fn drop_pending(&mut self, peer: SocketAddr) {
+        if let Some(slot) = self.peers.get_mut(&peer) {
+            slot.pending = None;
+            if slot.is_empty() {
+                self.peers.remove(&peer);
+            }
+        }
+        self.book.reconcile(peer, None);
     }
 }
 
@@ -1152,15 +1566,11 @@ async fn server_task(
     app_tx: mpsc::Sender<(SocketAddr, Vec<u8>)>,
     events: broadcast::Sender<ServerEvent>,
 ) {
-    let mut peers: HashMap<SocketAddr, Slot> = HashMap::new();
+    let mut state = ServerState::new(shared);
     let mut rbuf = vec![0u8; 4096];
 
     loop {
-        let wake = peers
-            .values()
-            .flat_map(Slot::sessions)
-            .filter_map(|s| s.next_timeout)
-            .min();
+        let wake = state.next_wake();
 
         // 這一輪被動到的位址與它的輸出。
         let mut touched: Option<(SocketAddr, SlotOutput)> = None;
@@ -1169,24 +1579,9 @@ async fn server_task(
         tokio::select! {
             r = socket.recv_from(&mut rbuf) => match r {
                 Ok((n, peer)) => {
-                    let now = Instant::now();
-                    let pending_count = peers.values().filter(|s| s.pending.is_some()).count();
-                    let is_new_handshake = peers.get(&peer).is_none_or(|s| s.pending.is_none());
-                    let first = rbuf.first().copied().unwrap_or(0);
-                    // 新握手的名額已滿：只擋「會開新握手」的明文 ClientHello。
-                    if !crate::inspect::is_unified_header(first)
-                        && is_new_handshake
-                        && pending_count >= MAX_PENDING_HANDSHAKES
-                    {
-                        warn!(peer = %peer, "同時進行的握手數已達上限，丟棄 ClientHello");
-                    } else if crate::inspect::is_unified_header(first) && !peers.contains_key(&peer) {
-                        trace!(peer = %peer, "忽略未知對端的密文 datagram");
-                    } else {
-                        let slot = peers.entry(peer).or_default();
-                        let mut out = SlotOutput::default();
-                        slot.on_datagram(&shared, peer, &rbuf[..n], now, &mut out);
-                        touched = Some((peer, out));
-                    }
+                    touched = state
+                        .on_datagram(peer, &rbuf[..n], Instant::now())
+                        .map(|out| (peer, out));
                 }
                 Err(e) if is_transient_udp_error(&e) => {}
                 Err(e) => {
@@ -1197,19 +1592,22 @@ async fn server_task(
             _ = sleep_until_opt(wake) => timed_out = true,
             cmd = cmd_rx.recv() => match cmd {
                 Some(ServerCmd::SendTo { peer, data, reply }) => {
-                    let result = match peers.get_mut(&peer).and_then(|s| s.active.as_mut()) {
-                        Some(s) => s.send(&data),
-                        None => Err(LinkError::NoSession(peer)),
-                    };
-                    let failed = result.is_err();
-                    let _ = reply.send(result);
-                    if !failed {
-                        touched = Some((peer, SlotOutput::default()));
+                    match state.send_active(peer, &data) {
+                        Ok(out) => {
+                            let _ = reply.send(Ok(()));
+                            touched = Some((peer, out));
+                        }
+                        Err(e) => {
+                            let _ = reply.send(Err(e));
+                        }
                     }
+                }
+                Some(ServerCmd::Stats { reply }) => {
+                    let _ = reply.send(state.stats());
                 }
                 None => {
                     // 上層丟棄了 server：對所有使用中的連線送 close_notify 後結束。
-                    for (peer, slot) in peers.iter_mut() {
+                    for (peer, slot) in state.peers.iter_mut() {
                         if let Some(s) = slot.active.as_mut() {
                             s.close();
                             if let Ok(d) = s.drain() {
@@ -1225,37 +1623,27 @@ async fn server_task(
         }
 
         if timed_out {
-            let now = Instant::now();
-            let addrs: Vec<SocketAddr> = peers.keys().copied().collect();
-            for peer in addrs {
-                let mut out = SlotOutput::default();
-                if let Some(slot) = peers.get_mut(&peer) {
-                    slot.on_timeout(peer, now, &mut out);
-                }
-                flush_slot(&socket, &mut peers, peer, out, &app_tx, &events).await;
+            for (peer, out) in state.on_timer(Instant::now()) {
+                emit(&socket, peer, out, &app_tx, &events).await;
             }
         }
         if let Some((peer, out)) = touched {
-            flush_slot(&socket, &mut peers, peer, out, &app_tx, &events).await;
+            emit(&socket, peer, out, &app_tx, &events).await;
+        }
+        for ev in state.take_events() {
+            let _ = events.send(ev);
         }
     }
 }
 
-/// 取乾淨該位址的會話輸出，送出封包、交付資料、發出事件，位址沒有任何會話時移除。
-async fn flush_slot(
+/// 送出封包、交付資料、發出事件。
+async fn emit(
     socket: &UdpSocket,
-    peers: &mut HashMap<SocketAddr, Slot>,
     peer: SocketAddr,
-    mut out: SlotOutput,
+    out: SlotOutput,
     app_tx: &mpsc::Sender<(SocketAddr, Vec<u8>)>,
     events: &broadcast::Sender<ServerEvent>,
 ) {
-    if let Some(slot) = peers.get_mut(&peer) {
-        slot.drain(peer, &mut out);
-        if slot.is_empty() {
-            peers.remove(&peer);
-        }
-    }
     for p in &out.packets {
         match socket.send_to(p, peer).await {
             Ok(_) => {}
@@ -1411,5 +1799,438 @@ mod tests {
 
         let missing = DtlsConfig::from_env_file(dir.join("nope.env")).unwrap_err();
         assert!(matches!(missing, LinkError::EnvFile { .. }));
+    }
+
+    // -----------------------------------------------------------------------
+    // 封包分派（純函式）
+    // -----------------------------------------------------------------------
+
+    /// unified header 第一個位元組：高三位元 001，低兩位元是 epoch 位元，中間的旗標位元任意。
+    fn unified_first_byte(epoch_bits: u8, flags: u8) -> u8 {
+        0x20 | (flags & 0x1C) | (epoch_bits & 0x03)
+    }
+
+    #[test]
+    fn 分派_明文紀錄一律給新握手會話() {
+        // 明文握手紀錄（content type 22）與其他明文 content type，不論兩條會話是否存在
+        for first in [22u8, 20, 21, 23, 25] {
+            for (a, p) in [(false, false), (true, false), (false, true), (true, true)] {
+                assert_eq!(
+                    route_datagram(first, a, p),
+                    Route::Pending,
+                    "first={first} active={a} pending={p}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn 分派_密文紀錄只有一條會話時給那一條() {
+        for bits in 0..4u8 {
+            let first = unified_first_byte(bits, 0);
+            assert_eq!(
+                route_datagram(first, false, false),
+                Route::Drop,
+                "bits={bits}"
+            );
+            assert_eq!(
+                route_datagram(first, true, false),
+                Route::Active,
+                "bits={bits}"
+            );
+            assert_eq!(
+                route_datagram(first, false, true),
+                Route::Pending,
+                "bits={bits}"
+            );
+        }
+    }
+
+    #[test]
+    fn 分派_兩條並存時_epoch_位元為2兩條都給_其餘給使用中的連線() {
+        for flags in [0x00u8, 0x04, 0x08, 0x0C, 0x10 & 0x1C] {
+            for (bits, want) in [
+                (0u8, Route::Active),
+                (1, Route::Active),
+                (2, Route::Both),
+                (3, Route::Active),
+            ] {
+                let first = unified_first_byte(bits, flags);
+                assert_eq!(
+                    route_datagram(first, true, true),
+                    want,
+                    "bits={bits} flags={flags:#04x}"
+                );
+            }
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // pending 池子與握手（不開 socket：直接驅動 ServerState，時間由測試傳入）
+    // -----------------------------------------------------------------------
+
+    /// 一對互相釘選的設定：(server 用, client 用)。
+    fn state_configs() -> (DtlsConfig, DtlsConfig) {
+        let server_id = Identity::generate().unwrap();
+        let client_id = Identity::generate().unwrap();
+        let (server_fp, client_fp) = (server_id.fingerprint(), client_id.fingerprint());
+        (
+            DtlsConfig::new(server_id, client_fp),
+            DtlsConfig::new(client_id, server_fp),
+        )
+    }
+
+    /// server 狀態與 client 端共用設定。
+    fn new_state() -> (ServerState, Arc<Shared>) {
+        let (server_cfg, client_cfg) = state_configs();
+        (
+            ServerState::new(Shared::new(&server_cfg).unwrap()),
+            Shared::new(&client_cfg).unwrap(),
+        )
+    }
+
+    /// 測試用的假對端位址：`ip_index` 決定 IP，`port` 決定來源埠。
+    fn fake_peer(ip_index: u32, port: u16) -> SocketAddr {
+        SocketAddr::from((
+            [10, 0, (ip_index >> 8) as u8, (ip_index & 0xFF) as u8],
+            port,
+        ))
+    }
+
+    /// 建立 client 會話並推進一次時鐘（dimpl 的 client 要先 `handle_timeout` 才會送出 ClientHello）。
+    fn start_client(client_shared: &Arc<Shared>, now: Instant) -> Session {
+        let mut client = Session::new(client_shared, true, now);
+        client.handle_timeout(now).unwrap();
+        client
+    }
+
+    /// 取一個合法格式、沒有 cookie 的 ClientHello（client 第一次送出的 datagram）。
+    fn client_hello_of(client_shared: &Arc<Shared>, now: Instant) -> Vec<u8> {
+        let mut client = start_client(client_shared, now);
+        let mut packets = client.drain().unwrap().packets;
+        assert_eq!(packets.len(), 1, "ClientHello 應是單一 datagram");
+        packets.remove(0)
+    }
+
+    /// 把 client 要送的 datagram 交給 server，回傳 server 的回覆封包。
+    fn deliver(
+        state: &mut ServerState,
+        peer: SocketAddr,
+        now: Instant,
+        packets: &[Vec<u8>],
+    ) -> Vec<Vec<u8>> {
+        let mut replies = Vec::new();
+        for p in packets {
+            if let Some(out) = state.on_datagram(peer, p, now) {
+                replies.extend(out.packets);
+            }
+        }
+        replies
+    }
+
+    /// 讓 client 會話與 server 狀態互傳封包，直到雙方都沒有新封包。
+    fn pump(state: &mut ServerState, client: &mut Session, peer: SocketAddr, now: Instant) {
+        let mut to_server = client.drain().unwrap().packets;
+        for _ in 0..20 {
+            if to_server.is_empty() {
+                break;
+            }
+            let to_client = deliver(state, peer, now, &to_server);
+            for p in &to_client {
+                client.handle_datagram(p, now).unwrap();
+            }
+            to_server = client.drain().unwrap().packets;
+        }
+    }
+
+    /// 做到「server 送出真正的 ServerHello」為止（cookie 已通過），之後不再回應。回傳 client 會話。
+    fn handshake_until_cookie_verified(
+        state: &mut ServerState,
+        client_shared: &Arc<Shared>,
+        peer: SocketAddr,
+        now: Instant,
+    ) -> Session {
+        let mut client = start_client(client_shared, now);
+        let ch1 = client.drain().unwrap().packets;
+        let hrr = deliver(state, peer, now, &ch1);
+        for p in &hrr {
+            client.handle_datagram(p, now).unwrap();
+        }
+        let ch2 = client.drain().unwrap().packets;
+        deliver(state, peer, now, &ch2);
+        client
+    }
+
+    #[test]
+    fn cookie_通過前後會話分屬不同池子() {
+        let (mut state, client_shared) = new_state();
+        let now = Instant::now();
+        let peer = fake_peer(1, 5000);
+
+        let mut client = start_client(&client_shared, now);
+        let ch1 = client.drain().unwrap().packets;
+
+        // 第一個沒有 cookie 的 ClientHello：只回 HelloRetryRequest，會話在「尚未通過 cookie」池
+        let hrr = deliver(&mut state, peer, now, &ch1);
+        let hello = crate::inspect::parse_server_hello(&hrr[0]).expect("應回 ServerHello 類訊息");
+        assert!(
+            hello.is_hello_retry_request,
+            "第一個回覆應是 HelloRetryRequest"
+        );
+        assert_eq!(
+            state.stats(),
+            ServerStats {
+                active: 0,
+                pending_unverified: 1,
+                pending_verified: 0
+            }
+        );
+
+        // client 帶著 cookie 回來：server 送出真正的 ServerHello，會話換到「已通過 cookie」池
+        for p in &hrr {
+            client.handle_datagram(p, now).unwrap();
+        }
+        let ch2 = client.drain().unwrap().packets;
+        let flight = deliver(&mut state, peer, now, &ch2);
+        let hello = crate::inspect::parse_server_hello(&flight[0]).expect("應回 ServerHello");
+        assert!(
+            !hello.is_hello_retry_request,
+            "cookie 通過後應是真正的 ServerHello"
+        );
+        assert_eq!(
+            state.stats(),
+            ServerStats {
+                active: 0,
+                pending_unverified: 0,
+                pending_verified: 1
+            }
+        );
+
+        // 握手完成：升格為使用中的連線，兩個 pending 池子都清空
+        for p in &flight {
+            client.handle_datagram(p, now).unwrap();
+        }
+        pump(&mut state, &mut client, peer, now);
+        assert_eq!(
+            state.stats(),
+            ServerStats {
+                active: 1,
+                pending_unverified: 0,
+                pending_verified: 0
+            }
+        );
+    }
+
+    #[test]
+    fn 偽造來源洪水_未通過_cookie_的會話有上限且踢最舊的() {
+        let (mut state, client_shared) = new_state();
+        let t0 = Instant::now();
+        let ch = client_hello_of(&client_shared, t0);
+
+        // 兩個池子上限總和是 192；送 300 個不同來源、各一個沒有 cookie 的 ClientHello（IP 都不同，不碰每 IP 上限）
+        let total = 300usize;
+        for i in 0..total {
+            let now = t0 + Duration::from_millis(i as u64);
+            assert!(
+                state
+                    .on_datagram(fake_peer(i as u32, 5000), &ch, now)
+                    .is_some()
+            );
+            let s = state.stats();
+            assert!(s.pending_unverified <= MAX_UNVERIFIED_HANDSHAKES, "{s:?}");
+            assert_eq!(s.pending_verified, 0);
+        }
+        let s = state.stats();
+        assert_eq!(s.pending_unverified, MAX_UNVERIFIED_HANDSHAKES);
+        // 最舊的被踢掉，最新的還在
+        let oldest_kept = total - MAX_UNVERIFIED_HANDSHAKES;
+        assert!(!state.peers.contains_key(&fake_peer(0, 5000)));
+        assert!(
+            !state
+                .peers
+                .contains_key(&fake_peer(oldest_kept as u32 - 1, 5000))
+        );
+        assert!(
+            state
+                .peers
+                .contains_key(&fake_peer(oldest_kept as u32, 5000))
+        );
+        assert!(state.peers.contains_key(&fake_peer(total as u32 - 1, 5000)));
+        // 被踢掉的位址整個移除，不留空的 slot
+        assert_eq!(state.peers.len(), MAX_UNVERIFIED_HANDSHAKES);
+    }
+
+    #[test]
+    fn 同一個來源_ip_的未通過_cookie_會話有上限且只踢自己的() {
+        let (mut state, client_shared) = new_state();
+        let t0 = Instant::now();
+        let ch = client_hello_of(&client_shared, t0);
+
+        // 另一個 IP 先放兩個，確認不會被這個 IP 的洪水擠掉
+        let bystander_a = fake_peer(900, 1111);
+        let bystander_b = fake_peer(900, 2222);
+        state.on_datagram(bystander_a, &ch, t0);
+        state.on_datagram(bystander_b, &ch, t0);
+
+        // 同一個 IP 換 40 個來源埠
+        for i in 0..40u16 {
+            let now = t0 + Duration::from_millis(u64::from(i) + 1);
+            state.on_datagram(fake_peer(7, 6000 + i), &ch, now);
+        }
+        let same_ip = state
+            .peers
+            .keys()
+            .filter(|p| p.ip() == fake_peer(7, 0).ip())
+            .count();
+        assert_eq!(same_ip, MAX_UNVERIFIED_PER_IP);
+        // 留下的是最新的幾個
+        assert!(state.peers.contains_key(&fake_peer(7, 6039)));
+        assert!(!state.peers.contains_key(&fake_peer(7, 6000)));
+        assert!(state.peers.contains_key(&bystander_a));
+        assert!(state.peers.contains_key(&bystander_b));
+        assert_eq!(state.stats().pending_unverified, MAX_UNVERIFIED_PER_IP + 2);
+    }
+
+    #[test]
+    fn 未通過_cookie_的會話在短逾時後被清掉() {
+        let (mut state, client_shared) = new_state();
+        let t0 = Instant::now();
+        let ch = client_hello_of(&client_shared, t0);
+
+        state.on_datagram(fake_peer(1, 5000), &ch, t0);
+        state.on_datagram(fake_peer(2, 5000), &ch, t0 + Duration::from_secs(2));
+        assert_eq!(state.stats().pending_unverified, 2);
+        // 喚醒時間不會晚於最舊會話的到期時間
+        assert!(state.next_wake().unwrap() <= t0 + UNVERIFIED_TTL);
+
+        // 差一點到期：都還在
+        state.on_timer(t0 + UNVERIFIED_TTL - Duration::from_millis(1));
+        assert_eq!(state.stats().pending_unverified, 2);
+        // 最舊的到期：只清它，另一個還在
+        state.on_timer(t0 + UNVERIFIED_TTL);
+        assert_eq!(state.stats().pending_unverified, 1);
+        assert!(!state.peers.contains_key(&fake_peer(1, 5000)));
+        assert!(state.peers.contains_key(&fake_peer(2, 5000)));
+        // 第二個也到期，全部清空、不留 slot
+        state.on_timer(t0 + Duration::from_secs(2) + UNVERIFIED_TTL);
+        assert_eq!(state.stats(), ServerStats::default());
+        assert!(state.peers.is_empty());
+        // 到期是安靜的：不發 Rejected 事件
+        assert!(state.take_events().is_empty());
+    }
+
+    #[test]
+    fn 洪水不影響已通過_cookie_的握手與使用中的連線() {
+        let (mut state, client_shared) = new_state();
+        let t0 = Instant::now();
+        let ch = client_hello_of(&client_shared, t0);
+
+        // 一個已建立的連線、兩個停在「已通過 cookie」的握手
+        let established_peer = fake_peer(1, 5000);
+        let mut established = start_client(&client_shared, t0);
+        pump(&mut state, &mut established, established_peer, t0);
+        assert_eq!(state.stats().active, 1);
+        let _stalled_a =
+            handshake_until_cookie_verified(&mut state, &client_shared, fake_peer(2, 5000), t0);
+        let _stalled_b =
+            handshake_until_cookie_verified(&mut state, &client_shared, fake_peer(3, 5000), t0);
+        assert_eq!(state.stats().pending_verified, 2);
+
+        // 洪水（偽造來源）打滿「尚未通過 cookie」的池子，而且同一個位址的 active 也被打了無 cookie 的 ClientHello
+        for i in 0..400u32 {
+            state.on_datagram(
+                fake_peer(100 + i, 7000),
+                &ch,
+                t0 + Duration::from_millis(u64::from(i)),
+            );
+        }
+        state.on_datagram(established_peer, &ch, t0 + Duration::from_millis(500));
+
+        let s = state.stats();
+        assert_eq!(s.active, 1, "使用中的連線不受影響");
+        assert_eq!(s.pending_verified, 2, "已通過 cookie 的握手不受影響");
+        assert_eq!(s.pending_unverified, MAX_UNVERIFIED_HANDSHAKES);
+        // 同一位址的偽造 ClientHello 只會多出一個 pending，使用中的連線照樣能送資料
+        assert!(state.peers[&established_peer].active.is_some());
+        assert!(state.peers[&established_peer].pending.is_some());
+        let out = state.send_active(established_peer, b"still-alive").unwrap();
+        assert!(!out.packets.is_empty());
+    }
+
+    #[test]
+    fn 已通過_cookie_的池子滿了踢最舊的而且發事件() {
+        let (mut state, client_shared) = new_state();
+        let t0 = Instant::now();
+        let mut clients = Vec::new();
+        for i in 0..=MAX_PENDING_HANDSHAKES as u32 {
+            let now = t0 + Duration::from_millis(u64::from(i));
+            clients.push(handshake_until_cookie_verified(
+                &mut state,
+                &client_shared,
+                fake_peer(i, 5000),
+                now,
+            ));
+            assert!(state.stats().pending_verified <= MAX_PENDING_HANDSHAKES);
+        }
+        let s = state.stats();
+        assert_eq!(s.pending_verified, MAX_PENDING_HANDSHAKES);
+        assert_eq!(s.pending_unverified, 0);
+        // 最舊的（第 0 個）被擠掉，最新的在
+        assert!(!state.peers.contains_key(&fake_peer(0, 5000)));
+        assert!(
+            state
+                .peers
+                .contains_key(&fake_peer(MAX_PENDING_HANDSHAKES as u32, 5000))
+        );
+        let events = state.take_events();
+        assert!(
+            events.iter().any(
+                |e| matches!(e, ServerEvent::Rejected { peer, .. } if *peer == fake_peer(0, 5000))
+            ),
+            "被擠掉的握手應發 Rejected 事件：{events:?}"
+        );
+    }
+
+    #[test]
+    fn 已有使用中連線的位址收到無_cookie_的_clienthello_不影響連線() {
+        let (mut state, client_shared) = new_state();
+        let now = Instant::now();
+        let peer = fake_peer(1, 5000);
+        let ch = client_hello_of(&client_shared, now);
+
+        let mut client = start_client(&client_shared, now);
+        pump(&mut state, &mut client, peer, now);
+        assert_eq!(state.stats().active, 1);
+
+        // 偽造的 ClientHello：只多一個尚未通過 cookie 的 pending，active 不動
+        let out = state.on_datagram(peer, &ch, now).unwrap();
+        assert!(!out.packets.is_empty(), "pending 會回 HelloRetryRequest");
+        assert!(
+            out.events.is_empty(),
+            "不應有 Connected／Closed／Rejected：{:?}",
+            out.events
+        );
+        assert_eq!(
+            state.stats(),
+            ServerStats {
+                active: 1,
+                pending_unverified: 1,
+                pending_verified: 0
+            }
+        );
+
+        // 使用中的連線雙向都還能收送資料
+        client.send(b"c2s").unwrap();
+        let drained = client.drain().unwrap();
+        let mut got = Vec::new();
+        for p in &drained.packets {
+            got.extend(state.on_datagram(peer, p, now).unwrap().app);
+        }
+        assert_eq!(got, vec![b"c2s".to_vec()]);
+        let out = state.send_active(peer, b"s2c").unwrap();
+        for p in &out.packets {
+            client.handle_datagram(p, now).unwrap();
+        }
+        assert_eq!(client.drain().unwrap().app, vec![b"s2c".to_vec()]);
     }
 }

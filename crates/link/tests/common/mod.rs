@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use signalforge_link::dtls::{DtlsConfig, Fingerprint, Identity, Timing};
 use tokio::net::UdpSocket;
@@ -41,6 +41,34 @@ pub fn config_pair_with(
         DtlsConfig::new(server_id, server_pin.unwrap_or(client_fp)).with_timing(fast_timing()),
         DtlsConfig::new(client_id, client_pin.unwrap_or(server_fp)).with_timing(fast_timing()),
     )
+}
+
+/// 用 dimpl 的 DTLS 1.3 client 產生第一個 datagram：合法格式、沒有 cookie 的 ClientHello。
+///
+/// 每次呼叫的 random 與金鑰分享都不同；拿去當偽造來源的洪水封包用（送出後不回應）。
+pub fn forge_client_hello(id: &Identity) -> Vec<u8> {
+    use dimpl::{Config, Dtls, DtlsCertificate, Output};
+
+    let now = Instant::now();
+    let mut dtls = Dtls::new_13(
+        Arc::new(Config::default()),
+        DtlsCertificate {
+            certificate: id.cert_der().to_vec(),
+            private_key: id.key_der().to_vec(),
+        },
+        now,
+    );
+    dtls.set_active(true);
+    dtls.handle_timeout(now).unwrap();
+    let mut buf = vec![0u8; 2048];
+    loop {
+        match dtls.poll_output(&mut buf) {
+            Output::Packet(p) => return p.to_vec(),
+            Output::BufferTooSmall { needed } => buf.resize(needed, 0),
+            Output::Timeout(_) => panic!("dimpl client 沒有送出 ClientHello"),
+            _ => {}
+        }
+    }
 }
 
 /// 一個不屬於任何端點的指紋。
@@ -98,6 +126,8 @@ impl Rules {
 /// UDP 轉送器：client 連到 `addr`，原封不動轉給真正的 server，並記錄每個 datagram。
 pub struct Relay {
     pub addr: SocketAddr,
+    /// client 位址 → 轉送器連向 server 的 socket（server 眼中的「對端位址」就是這個 socket 的位址）。
+    upstreams: Arc<Mutex<HashMap<SocketAddr, Arc<UdpSocket>>>>,
     log: Arc<Mutex<Vec<Captured>>>,
     rules: Arc<Mutex<Rules>>,
     tasks: Arc<Mutex<Vec<JoinHandle<()>>>>,
@@ -111,12 +141,17 @@ impl Relay {
         let log: Arc<Mutex<Vec<Captured>>> = Arc::default();
         let tasks: Arc<Mutex<Vec<JoinHandle<()>>>> = Arc::default();
         let rules: Arc<Mutex<Rules>> = Arc::default();
+        let upstreams: Arc<Mutex<HashMap<SocketAddr, Arc<UdpSocket>>>> = Arc::default();
 
         let main = {
-            let (front, log, tasks, rules) =
-                (front.clone(), log.clone(), tasks.clone(), rules.clone());
+            let (front, log, tasks, rules, upstreams) = (
+                front.clone(),
+                log.clone(),
+                tasks.clone(),
+                rules.clone(),
+                upstreams.clone(),
+            );
             tokio::spawn(async move {
-                let mut upstreams: HashMap<SocketAddr, Arc<UdpSocket>> = HashMap::new();
                 let mut buf = vec![0u8; 4096];
                 loop {
                     let Ok((n, client)) = front.recv_from(&mut buf).await else {
@@ -129,12 +164,13 @@ impl Relay {
                         data: data.clone(),
                         dropped,
                     });
-                    let up = match upstreams.get(&client) {
-                        Some(u) => u.clone(),
+                    let known = upstreams.lock().unwrap().get(&client).cloned();
+                    let up = match known {
+                        Some(u) => u,
                         None => {
                             let u = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
                             u.connect(server).await.unwrap();
-                            upstreams.insert(client, u.clone());
+                            upstreams.lock().unwrap().insert(client, u.clone());
                             // 回程：server -> client
                             let (front, log, up2, rules) =
                                 (front.clone(), log.clone(), u.clone(), rules.clone());
@@ -189,10 +225,38 @@ impl Relay {
         tasks.lock().unwrap().push(main);
         Relay {
             addr,
+            upstreams,
             log,
             rules,
             tasks,
         }
+    }
+
+    /// server 眼中的對端位址：這個 client 經由轉送器連到 server 時，server 看到的來源位址。
+    ///
+    /// client 至少要送過一個 datagram（例如連線完成）才查得到。
+    pub fn server_side_addr(&self, client: SocketAddr) -> SocketAddr {
+        self.upstreams
+            .lock()
+            .unwrap()
+            .get(&client)
+            .expect("這個 client 還沒經過轉送器")
+            .local_addr()
+            .unwrap()
+    }
+
+    /// 從「server 眼中那個 client 的位址」直接對 server 注入一個 datagram（不記錄、不受丟包規則影響）。
+    ///
+    /// server 會把它當成那個 client 送來的；server 的回覆照常經轉送器回到真正的 client。
+    pub async fn inject_to_server(&self, client: SocketAddr, data: &[u8]) {
+        let up = self
+            .upstreams
+            .lock()
+            .unwrap()
+            .get(&client)
+            .expect("這個 client 還沒經過轉送器")
+            .clone();
+        up.send(data).await.unwrap();
     }
 
     /// 丟掉這個方向接下來的 `n` 個 datagram（只記錄、不轉送）。
