@@ -8,7 +8,7 @@ use std::collections::VecDeque;
 
 use serde::{Deserialize, Serialize};
 
-use super::control::{Aspect, PhaseInfo, Presence, SigCtl, Stage, move_flows, out_probs};
+use super::control::{Aspect, Presence, SigCtl, Stage, move_flows, out_probs};
 use super::map::{Control, Demand, LabError, LabMap, LeftMode, Turn, VehicleKind, classify_turn};
 use super::metrics::{RunMetrics, VehRecord};
 use super::net::{NONE, Net, Rel, SegKind, Special};
@@ -205,41 +205,19 @@ pub struct LabFrame {
     pub conflicts_by_kind: [u32; 3],
 }
 
-/// 路網的繪圖幾何（只需取一次）。
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct LabLayout {
-    pub nodes: Vec<LayoutNode>,
-    pub segs: Vec<LayoutSeg>,
-    pub lane_width: f64,
-    pub phases: Vec<Vec<PhaseInfo>>,
-}
+pub use super::layout::{LabLayout, LayoutKind, LayoutNode, LayoutSeg};
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct LayoutNode {
-    pub label: String,
-    pub x: f64,
-    pub y: f64,
-    pub radius: f64,
-    pub control: String,
-}
-
-/// 路段種類（畫面用）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum LayoutKind {
-    Approach,
-    Exit,
-    Cross,
-    Ring,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct LayoutSeg {
-    pub kind: LayoutKind,
-    pub node: usize,
-    pub arm: usize,
-    pub lane: usize,
-    pub pts: Vec<[f64; 2]>,
+/// 路段的繪圖分類：(種類, 路口, 來向, 車道)。
+pub(crate) fn seg_layout_kind(net: &Net, s: &super::net::Seg) -> (LayoutKind, usize, usize, usize) {
+    match s.kind {
+        SegKind::Approach { node, arm, lane } => (LayoutKind::Approach, node, arm, lane),
+        SegKind::Exit => (LayoutKind::Exit, 0, 0, 0),
+        SegKind::Cross { mv } => {
+            let m = &net.moves[mv];
+            (LayoutKind::Cross, m.node, m.in_arm, m.in_lane)
+        }
+        SegKind::Ring { node, k, lane } => (LayoutKind::Ring, node, k, lane),
+    }
 }
 
 /// 微觀模擬。
@@ -1543,6 +1521,11 @@ impl LabSim {
 
     /// 畫面快照：每台車的座標、方向、速度，與各號誌路口的燈號。
     pub fn snapshot(&self) -> LabFrame {
+        let bike_lane_map = self
+            .map
+            .nodes
+            .iter()
+            .any(|n| n.facility.bike_lane && matches!(n.control, Control::Signal(_)));
         let vehicles = self
             .veh
             .iter()
@@ -1550,9 +1533,24 @@ impl LabSim {
                 let (s, _) = v.route[v.ri];
                 let (mut x, mut y, mut h) = self.net.segs[s].at(v.pos);
                 if v.lateral() {
-                    // 輕型車在車道右緣並行（純顯示）：往行進方向的右手邊偏移
-                    x += LATERAL_DRAW_M * libm::sin(h);
-                    y -= LATERAL_DRAW_M * libm::cos(h);
+                    // 輕型車在車道右緣並行（純顯示）：往行進方向的右手邊偏移。
+                    // 有自行車專用道的路網，自行車在進口、出口與路口內都畫在專用道中心線上（橫向位置連續）：
+                    // 路口內的專用動線本身已經在那條線上（不再偏移），進出口與其他動線偏移 半個車道＋BIKE_LANE_EXTRA。
+                    let on_bike_seg = matches!(
+                        self.net.segs[s].kind,
+                        SegKind::Cross { mv } if self.net.moves[mv].special == Special::Bike
+                    );
+                    let off = if v.kind == VehicleKind::Bicycle && bike_lane_map {
+                        if on_bike_seg {
+                            0.0
+                        } else {
+                            LANE_W / 2.0 + BIKE_LANE_EXTRA
+                        }
+                    } else {
+                        LATERAL_DRAW_M
+                    };
+                    x += off * libm::sin(h);
+                    y -= off * libm::cos(h);
                 }
                 if self.map.drive_left {
                     x = -x;
@@ -1631,71 +1629,12 @@ impl LabSim {
 
     /// 路網的繪圖幾何與各號誌路口的時相資訊。
     pub fn layout(&self) -> LabLayout {
-        let nodes = self
-            .map
-            .nodes
+        let phases = self
+            .ctl
             .iter()
-            .zip(&self.net.nodes)
-            .map(|(n, nn)| LayoutNode {
-                label: n.label.clone(),
-                x: if self.map.drive_left {
-                    -nn.center[0]
-                } else {
-                    nn.center[0]
-                },
-                y: nn.center[1],
-                radius: nn.radius,
-                control: match n.control {
-                    Control::Signal(_) => "signal",
-                    Control::AllWayStop => "all_way_stop",
-                    Control::TwoWayStop => "two_way_stop",
-                    Control::TwoWayYield => "two_way_yield",
-                    Control::Uncontrolled => "uncontrolled",
-                    Control::Roundabout { .. } => "roundabout",
-                }
-                .to_string(),
-            })
+            .map(|c| c.as_ref().map(SigCtl::info).unwrap_or_default())
             .collect();
-        let left = self.map.drive_left;
-        let segs = self
-            .net
-            .segs
-            .iter()
-            .map(|s| {
-                let (kind, node, arm, lane) = match s.kind {
-                    SegKind::Approach { node, arm, lane } => {
-                        (LayoutKind::Approach, node, arm, lane)
-                    }
-                    SegKind::Exit => (LayoutKind::Exit, 0, 0, 0),
-                    SegKind::Cross { mv } => {
-                        let m = &self.net.moves[mv];
-                        (LayoutKind::Cross, m.node, m.in_arm, m.in_lane)
-                    }
-                    SegKind::Ring { node, k, lane } => (LayoutKind::Ring, node, k, lane),
-                };
-                LayoutSeg {
-                    kind,
-                    node,
-                    arm,
-                    lane,
-                    pts: s
-                        .pts
-                        .iter()
-                        .map(|p| if left { [-p[0], p[1]] } else { *p })
-                        .collect(),
-                }
-            })
-            .collect();
-        LabLayout {
-            nodes,
-            segs,
-            lane_width: LANE_W,
-            phases: self
-                .ctl
-                .iter()
-                .map(|c| c.as_ref().map(SigCtl::info).unwrap_or_default())
-                .collect(),
-        }
+        super::layout::build(&self.map, &self.net, phases)
     }
 }
 

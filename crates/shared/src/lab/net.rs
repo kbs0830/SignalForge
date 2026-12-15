@@ -2,10 +2,13 @@
 
 use std::collections::HashMap;
 
+use super::geom::{self, NodeGeo, rad, taper_len, unit};
 use super::map::{Control, LabError, LabMap, Turn, classify_turn};
 use super::params::*;
 
 pub(crate) type P = [f64; 2];
+/// 漸變段的取樣段數。
+const TAPER_STEPS: i32 = 16;
 pub(crate) const NONE: usize = usize::MAX;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -135,6 +138,7 @@ pub(crate) struct Ring {
 #[derive(Debug, Clone)]
 pub(crate) struct NodeNet {
     pub center: P,
+    #[allow(dead_code)]
     pub radius: f64,
     pub control: Control,
     pub minor: Vec<bool>,
@@ -162,14 +166,8 @@ pub(crate) struct Net {
     pub seg_move: Vec<usize>,
     /// 各路段上汽車停止線在路段終點之前多遠（輕型車停在終點）。
     pub stop_off: Vec<f64>,
-}
-
-fn rad(d: f64) -> f64 {
-    d * std::f64::consts::PI / 180.0
-}
-
-fn unit(deg: f64) -> P {
-    [libm::cos(rad(deg)), libm::sin(rad(deg))]
+    /// 路口與各來向的幾何（車道位置、停止線、鋪面多邊形）。
+    pub geo: Vec<NodeGeo>,
 }
 
 fn add(a: P, b: P, k: f64) -> P {
@@ -249,11 +247,12 @@ impl Net {
             lane_crosses: vec![],
             seg_move: vec![],
             stop_off: vec![],
+            geo: geom::compute(map),
         };
         for (ni, n) in map.nodes.iter().enumerate() {
             net.nodes.push(NodeNet {
                 center: [n.x, n.y],
-                radius: n.radius(),
+                radius: net.geo[ni].radius,
                 control: n.control.clone(),
                 minor: n.arms.iter().map(|a| a.minor).collect(),
                 in_seg: n
@@ -323,23 +322,70 @@ impl Net {
         Ok(net)
     }
 
-    /// 進口車道停止線點、出口車道起點。
-    fn stop_point(&self, map: &LabMap, ni: usize, arm: usize, lane: usize) -> P {
-        let nn = &self.nodes[ni];
-        let u = unit(map.nodes[ni].arms[arm].angle_deg);
-        let right_in = [-u[1], u[0]];
-        let o = (lane as f64 + 0.5) * LANE_W;
-        let along = (nn.radius * nn.radius - o * o).max(1.0).sqrt();
-        add(add(nn.center, u, along), right_in, o)
+    /// 進口車道停止線點。
+    fn stop_point(&self, ni: usize, arm: usize, lane: usize) -> P {
+        let g = &self.geo[ni];
+        let a = &g.arms[arm];
+        if let Some(r) = g.round {
+            // 圓環：進口落在外緣圓外 1 公尺的圓上
+            let o = (lane as f64 + 0.5) * LANE_W;
+            let rr = r + 1.0;
+            let along = (rr * rr - o * o).max(1.0).sqrt();
+            return add(add(g.center, a.u, along), a.rin, o);
+        }
+        a.in_pt(g.center, lane, 0.0)
     }
 
-    fn exit_point(&self, map: &LabMap, ni: usize, arm: usize, lane: usize) -> P {
-        let nn = &self.nodes[ni];
-        let u = unit(map.nodes[ni].arms[arm].angle_deg);
-        let right_out = [u[1], -u[0]];
-        let o = (lane as f64 + 0.5) * LANE_W;
-        let along = (nn.radius * nn.radius - o * o).max(1.0).sqrt();
-        add(add(nn.center, u, along), right_out, o)
+    /// 出口車道起點。
+    fn exit_point(&self, ni: usize, arm: usize, lane: usize) -> P {
+        let g = &self.geo[ni];
+        let a = &g.arms[arm];
+        if let Some(r) = g.round {
+            let o = (lane as f64 + 0.5) * LANE_W;
+            let rr = r + 1.0;
+            let along = (rr * rr - o * o).max(1.0).sqrt();
+            return add(add(g.center, a.u, along), a.rin, -o);
+        }
+        a.out_pt(g.center, lane, 0.0)
+    }
+
+    /// 進口車道往外的折線（由遠到近）：偏心式專用道有平滑的偏移漸變段。
+    fn in_path(&self, ni: usize, arm: usize, lane: usize, length: f64) -> Vec<P> {
+        let g = &self.geo[ni];
+        let a = &g.arms[arm];
+        if g.round.is_some() {
+            let stop = self.stop_point(ni, arm, lane);
+            return vec![add(stop, a.u, length), stop];
+        }
+        let mut pts = vec![a.in_pt(g.center, lane, length)];
+        if (a.in_near[lane] - a.in_far[lane]).abs() > 1e-9 {
+            let t = taper_len(length);
+            for k in (0..=TAPER_STEPS).rev() {
+                pts.push(a.in_pt(g.center, lane, t * f64::from(k) / f64::from(TAPER_STEPS)));
+            }
+        } else {
+            pts.push(a.in_pt(g.center, lane, 0.0));
+        }
+        pts
+    }
+
+    /// 出口車道往外的折線（由路口端到遠端）：路口端讓出對向專用道的寬度，漸變段平滑收回。
+    fn out_path(&self, ni: usize, arm: usize, lane: usize, length: f64) -> Vec<P> {
+        let g = &self.geo[ni];
+        let a = &g.arms[arm];
+        if g.round.is_some() {
+            let st = self.exit_point(ni, arm, lane);
+            return vec![st, add(st, a.u, length)];
+        }
+        let mut pts = vec![a.out_pt(g.center, lane, 0.0)];
+        if (a.out_near[lane] - a.out_far[lane]).abs() > 1e-9 {
+            let t = taper_len(length);
+            for k in 1..=TAPER_STEPS {
+                pts.push(a.out_pt(g.center, lane, t * f64::from(k) / f64::from(TAPER_STEPS)));
+            }
+        }
+        pts.push(a.out_pt(g.center, lane, length));
+        pts
     }
 
     fn build_edge_segs(&mut self, map: &LabMap) -> Result<(), LabError> {
@@ -349,10 +395,10 @@ impl Net {
                 let v = a.speed_kmh / 3.6;
                 let link = map.link_of(ni, ai);
                 for j in 0..usize::from(a.out_lanes) {
-                    let start = self.exit_point(map, ni, ai, j);
+                    let start = self.exit_point(ni, ai, j);
                     let idx = self.segs.len();
                     if let Some((pn, pa)) = link {
-                        let end = self.stop_point(map, pn, pa, j);
+                        let end = self.stop_point(pn, pa, j);
                         let seg = Seg::new(
                             SegKind::Approach {
                                 node: pn,
@@ -372,10 +418,8 @@ impl Net {
                         self.segs.push(seg);
                         self.nodes[pn].in_seg[pa][j] = idx;
                     } else {
-                        let u = unit(a.angle_deg);
-                        let end = add(start, u, a.length_m);
-                        self.segs
-                            .push(Seg::new(SegKind::Exit, vec![start, end], v, v));
+                        let pts = self.out_path(ni, ai, j, a.length_m);
+                        self.segs.push(Seg::new(SegKind::Exit, pts, v, v));
                     }
                     self.nodes[ni].out_seg[ai][j] = idx;
                 }
@@ -389,9 +433,7 @@ impl Net {
                     if self.nodes[ni].in_seg[ai][l] != NONE {
                         continue;
                     }
-                    let stop = self.stop_point(map, ni, ai, l);
-                    let u = unit(a.angle_deg);
-                    let start = add(stop, u, a.length_m);
+                    let pts = self.in_path(ni, ai, l, a.length_m);
                     let idx = self.segs.len();
                     self.segs.push(Seg::new(
                         SegKind::Approach {
@@ -399,7 +441,7 @@ impl Net {
                             arm: ai,
                             lane: l,
                         },
-                        vec![start, stop],
+                        pts,
                         v,
                         v,
                     ));
@@ -430,8 +472,8 @@ impl Net {
                         Turn::Right => n_out - 1 - (serving.len() - 1 - r).min(n_out - 1),
                         _ => r.min(n_out - 1),
                     };
-                    let p0 = self.stop_point(map, ni, ai, l);
-                    let p3 = self.exit_point(map, ni, o, out_lane);
+                    let p0 = self.stop_point(ni, ai, l);
+                    let p3 = self.exit_point(ni, o, out_lane);
                     let u_in = unit(arm.angle_deg);
                     let u_out = unit(node.arms[o].angle_deg);
                     let dist = ((p3[0] - p0[0]).powi(2) + (p3[1] - p0[1]).powi(2)).sqrt();
@@ -559,7 +601,7 @@ impl Net {
                         .max_by_key(|&m| self.moves[m].in_lane);
                     if let Some(b) = b {
                         let r = self.moves[thr].in_lane;
-                        let p0 = self.stop_point(map, ni, a, r);
+                        let p0 = self.stop_point(ni, a, r);
                         let (bx, by, _) = self.segs[self.moves[b].seg_cross].at(TWO_STAGE_BOX_S);
                         let pts: Vec<P> = (0..=8)
                             .map(|i| {
@@ -605,15 +647,19 @@ impl Net {
             {
                 let r = self.moves[thr].in_lane;
                 let n_out = usize::from(node.arms[t].out_lanes);
-                let o_in = node.arms[a].in_lanes.len() as f64 * LANE_W + BIKE_LANE_EXTRA;
-                let o_out = n_out as f64 * LANE_W + BIKE_LANE_EXTRA;
-                let nn = &self.nodes[ni];
-                let u = unit(node.arms[a].angle_deg);
-                let ut = unit(node.arms[t].angle_deg);
-                let along_in = (nn.radius * nn.radius - o_in * o_in).max(1.0).sqrt();
-                let along_out = (nn.radius * nn.radius - o_out * o_out).max(1.0).sqrt();
-                let p0 = add(add(nn.center, u, along_in), [-u[1], u[0]], o_in);
-                let p3 = add(add(nn.center, ut, along_out), [ut[1], -ut[0]], o_out);
+                // 自行車道：在進口最外側車道外緣再往外 BIKE_LANE_EXTRA，對向出口也一樣，兩端橫向位置相同
+                let (ga, gt) = (&self.geo[ni].arms[a], &self.geo[ni].arms[t]);
+                let c = self.geo[ni].center;
+                let p0 = add(
+                    add(c, ga.u, ga.d_stop),
+                    ga.rin,
+                    ga.lat + ga.in_ext + BIKE_LANE_EXTRA,
+                );
+                let p3 = add(
+                    add(c, gt.u, gt.d_stop),
+                    gt.rin,
+                    gt.lat - gt.out_ext_near - BIKE_LANE_EXTRA,
+                );
                 let pts: Vec<P> = (0..=8)
                     .map(|i| {
                         let f = f64::from(i) / 8.0;

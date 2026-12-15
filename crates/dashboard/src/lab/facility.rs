@@ -9,7 +9,7 @@
 
 use signalforge_shared::lab::map::{Control, LabMap};
 use signalforge_shared::lab::micro::{LabLayout, LayoutKind};
-use signalforge_shared::lab::params::{BIKE_LANE_EXTRA, LANE_W, LATERAL_DRAW_M};
+use signalforge_shared::lab::params::{LANE_W, LATERAL_DRAW_M};
 
 type P = [f64; 2];
 
@@ -17,8 +17,6 @@ type P = [f64; 2];
 const SPECIAL_PTS: usize = 9;
 /// 自行車道向前、向後各畫多長（公尺）。
 const BIKE_EXTEND_M: f64 = 45.0;
-/// 自行車在路口內的位置比在進口段多偏的距離：路口內走 `BIKE_LANE_EXTRA` 外的專用動線，進口段只偏 `LATERAL_DRAW_M`。
-const BIKE_SHIFT_M: f64 = LANE_W / 2.0 + BIKE_LANE_EXTRA;
 /// 轉角護島半徑（公尺），純畫面。
 const ISLAND_R: f64 = 2.0;
 
@@ -71,16 +69,6 @@ fn outer(d: P, drive_left: bool) -> P {
     } else {
         [d[1], -d[0]]
     }
-}
-
-fn dist_to_segment(p: P, a: P, b: P) -> f64 {
-    let ab = sub(b, a);
-    let l2 = ab[0] * ab[0] + ab[1] * ab[1];
-    if l2 < 1e-12 {
-        return dist(p, a);
-    }
-    let t = (((p[0] - a[0]) * ab[0] + (p[1] - a[1]) * ab[1]) / l2).clamp(0.0, 1.0);
-    dist(p, add(a, ab, t))
 }
 
 /// 兩條直線 `p1 + d1·t` 與 `p2 + d2·s` 的交點；平行回傳 `None`。
@@ -233,17 +221,9 @@ impl FacilityGeom {
     ///
     /// 核心模型在路口內走自行車專用動線（比車道中心再往外 `BIKE_SHIFT_M`），但進口與出口段只偏 `LATERAL_DRAW_M`，
     /// 如果照原樣畫，車一進路口就橫跳 2.75 m。這裡只修畫面位置，不影響任何模擬數字。
-    pub fn bike_shift(&self, pos: P, heading_deg: f64, drive_left: bool) -> P {
-        if self
-            .bike_cross
-            .iter()
-            .any(|[a, b]| dist_to_segment(pos, *a, *b) < 0.2)
-        {
-            return [0.0, 0.0];
-        }
-        let h = heading_deg.to_radians();
-        let o = outer([h.cos(), h.sin()], drive_left);
-        [o[0] * BIKE_SHIFT_M, o[1] * BIKE_SHIFT_M]
+    pub fn bike_shift(&self, _pos: P, _heading_deg: f64, _drive_left: bool) -> P {
+        // 核心模型現在直接把自行車畫在專用道中心線上（進口、路口內、出口連續），畫面不必再補償
+        [0.0, 0.0]
     }
 }
 

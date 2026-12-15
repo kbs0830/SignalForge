@@ -117,3 +117,25 @@ pub const TWO_STAGE_BOX_S: f64 = 2.0;
 pub const BIKE_LANE_EXTRA: f64 = 1.0;
 /// 畫面：機車與自行車往車道右緣偏移的距離（m），純顯示。
 pub const LATERAL_DRAW_M: f64 = 1.0;
+
+// ---- 幾何（階段一：車道、路口、標線的畫面與路網幾何；出處或假設都標在各項）----
+/// 行人穿越道寬度（m）。模型假設：設置規則的穿越道最小寬度未逐條核對，取 3 m。
+pub const CROSSWALK_W: f64 = 3.0;
+/// 路口方框邊緣到穿越道的距離（m）。模型假設。
+pub const CROSSWALK_GAP: f64 = 0.5;
+/// 穿越道外緣到停止線的距離（m）。模型假設。
+pub const STOP_AFTER_CROSSWALK: f64 = 1.0;
+/// 沒有穿越道的路口：停止線到路口方框的距離（m）。模型假設。
+pub const STOP_GAP_NO_CROSSWALK: f64 = 2.5;
+/// 出口側的漸變段長度（m）：進口左轉專用道讓路面變寬後，出口車道從路口端的位置平順回到中線旁。模型假設。
+pub const TAPER_M: f64 = 40.0;
+/// 偏心式左轉專用道：停止線處往分向線（對向）方向偏移的距離（m）。模型假設（沒有查到台灣的標準值）。
+pub const OFFSET_BAY_SHIFT_M: f64 = 1.0;
+/// 路緣轉彎半徑（m）。模型假設。
+pub const CURB_R: f64 = 6.0;
+/// 近路口「禁止變換車道線」（白實線）的長度（m）。模型假設，條文長度未逐條核對。
+pub const NO_LANE_CHANGE_M: f64 = 30.0;
+/// 車道指向箭頭離停止線的距離（m）。模型假設。
+pub const ARROW_DIST_M: f64 = 12.0;
+/// 畫面預設視角：路口中心往四周各取的距離（m）。
+pub const FOCUS_R_M: f64 = 60.0;
