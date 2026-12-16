@@ -449,7 +449,7 @@ cargo test   -p signalforge-shared -p signalforge-controller -p signalforge-link
 <h3>實測效能</h3>
 <ul>
 <li>本機兩個行程的 CoAP 往返約 0.2–0.3 ms；Pi 到桌機（區網、Pi 走 Wi-Fi）約 7–12 ms。</li>
-<li>感知層模擬器在 Pi 上：CPU 約 0.1–0.4%、實體記憶體約 2.2–2.4 MB（桌機量到 Python 直譯器空轉就 13.9 MB，見<a href="#hl-rust">亮點區</a>）。</li>
+<li>感知層模擬器在 Pi 上：2026-12-16 換版後實測 CPU 為單核的 0.13%（1 倍速、30 秒平均）、實體記憶體 3.0 MB、執行檔 4.36 MB；較早的版本是 CPU 約 0.1–0.4%、記憶體約 2.2–2.4 MB（桌機量到 Python 直譯器空轉就 13.9 MB，見<a href="#hl-rust">亮點區</a>）。</li>
 </ul>
 </section>
 

@@ -159,9 +159,9 @@
   </div>
   <div class="col gap24 grow">
     <div style="display:grid;grid-template-columns:1fr 1fr;gap:16px 40px">
-      <div class="stat"><div class="n" style="color:var(--sense);font-size:88px">2.6<small>MB</small></div><div class="t">執行檔，新版 4.36 MB 還沒部署</div></div>
-      <div class="stat"><div class="n" style="color:var(--sense);font-size:88px">2.2<small>MB</small></div><div class="t">連線時的實體記憶體</div></div>
-      <div class="stat"><div class="n" style="color:var(--sense);font-size:88px">0.1~0.4<small>%</small></div><div class="t">CPU 使用率</div></div>
+      <div class="stat"><div class="n" style="color:var(--sense);font-size:88px">4.36<small>MB</small></div><div class="t">執行檔（aarch64 靜態連結）</div></div>
+      <div class="stat"><div class="n" style="color:var(--sense);font-size:88px">3.0<small>MB</small></div><div class="t">連線時的實體記憶體</div></div>
+      <div class="stat"><div class="n" style="color:var(--sense);font-size:88px">0.13<small>%</small></div><div class="t">CPU 使用率（1×，30 秒平均）</div></div>
       <div class="stat"><div class="n" style="color:var(--sense);font-size:72px;padding-top:16px">connected</div><div class="t">雷達 fr24feed，部署前後都是</div></div>
     </div>
     <div class="card"><h3>和 FR24 飛機雷達共用這台 Pi</h3>
@@ -171,7 +171,7 @@
   </div>
 </div><div class="src">資料：專案進度紀錄（2026-12-15 Pi 實機量測），到達率為模型假設值</div></div>
   <div class="ft"><span>SignalForge 訊號鍛造場</span><span class="spk">講者 甘博允<span class="pg"></span></span></div>
-  <aside class="notes"><ul><li>Pi 3 Model B，64 位元 Debian 12，家裡本來就在跑 FR24 雷達，所以程式要輕</li><li>在 Windows 桌機直接交叉編譯成 aarch64 靜態執行檔，約 2.6 MB</li><li>連線時記憶體約 2.2 MB，CPU 0.1 到 0.4%</li><li>Pi 核心沒開 memory cgroup，MemoryMax 不生效，改用 LimitAS（要開得改開機參數，會動到雷達）</li><li>車流參數是假設值：下匝道尖峰每車道 0.0938 輛/秒，平面側車道 0.0782，其餘見資料；到達率本來就是依尖峰現況關鍵車道 v/c 1.0 到 1.15 反推的，加了左轉專用時相、週期變長後，同一個定法乘 68/87 重新推導，不是現場調查值</li><li>新版 simulator 4.36 MB 還沒部署到 Pi</li></ul></aside>
+  <aside class="notes"><ul><li>Pi 3 Model B，64 位元 Debian 12，家裡本來就在跑 FR24 雷達，所以程式要輕</li><li>在 Windows 桌機直接交叉編譯成 aarch64 靜態執行檔，4.36 MB</li><li>12-16 換版後實測：連線時記憶體 3.0 MB，CPU 單核的 0.13%（1 倍速、30 秒平均）；較早的版本是 2.6 MB、2.2 MB、0.1 到 0.4%</li><li>Pi 核心沒開 memory cgroup，MemoryMax 不生效，改用 LimitAS（要開得改開機參數，會動到雷達）</li><li>車流參數是假設值：下匝道尖峰每車道 0.0938 輛/秒，平面側車道 0.0782，其餘見資料；到達率本來就是依尖峰現況關鍵車道 v/c 1.0 到 1.15 反推的，加了左轉專用時相、週期變長後，同一個定法乘 68/87 重新推導，不是現場調查值</li><li>新版 simulator 4.36 MB 還沒部署到 Pi</li></ul></aside>
 </section>
 <section class="slide L-net">
   <div class="hd"><div class="chip"><i class="s"></i><i class="n on"></i><i class="a"></i><b>網路層（本次報告的主軸）</b></div><h1>網路層：三段通訊，三套協定</h1></div>
