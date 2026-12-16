@@ -310,7 +310,7 @@ pub fn ControlPanel() -> impl IntoView {
         view! {
             <button
                 type="button"
-                class="act min-w-[12rem] flex-1"
+                class="act min-w-0 px-2"
                 title=tip
                 prop:disabled=move || off_cd(cd_amb).get() || amb_active.get()
                 on:click=move |_| send_ambulance(dir)
@@ -341,7 +341,7 @@ pub fn ControlPanel() -> impl IntoView {
                     })
             }}
 
-            <div class="mt-4 grid gap-4">
+            <div class="mt-3 grid gap-2.5">
                 <Row label="號誌" cooldown=cd_mode>
                     <div class="sw-group">
                         {seg(
@@ -433,25 +433,25 @@ pub fn ControlPanel() -> impl IntoView {
                 </Row>
             </div>
 
-            <div class="mt-4 flex flex-wrap gap-2">
+            <div class="mt-3 grid grid-cols-3 gap-2">
                 {amb_btn(
                     Direction::NorthSouth,
-                    "叫救護車：下匝道",
+                    "救護車：下匝道",
                     "從下匝道直行武營路，只經過西側路口",
                 )}
                 {amb_btn(
                     Direction::EastWest,
-                    "叫救護車：中正一路",
+                    "救護車：中正一路",
                     "一路往東，經連接段通過兩個路口",
                 )}
                 <button
                     type="button"
-                    class="act min-w-[12rem] flex-1"
+                    class="act min-w-0 px-2"
                     title="改善前：西側路口全紅讓行人過；改善後：只暫停右轉車流"
                     prop:disabled=move || off_cd(cd_ped).get() || ped_pending.get()
                     on:click=move |_| act(sig, CD_PEDESTRIAN, post_empty(API_PEDESTRIAN), || {})
                 >
-                    {move || if ped_pending.get() { "行人按鈕已受理" } else { "行人按鈕" }}
+                    {move || if ped_pending.get() { "行人已受理" } else { "行人" }}
                 </button>
             </div>
             {move || {

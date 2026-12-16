@@ -270,7 +270,7 @@ pub fn ScenePanel() -> impl IntoView {
                     )}
                 </div>
             </div>
-            <div class=move || if sig.view.get() == View::Full { "map-wrap" } else { "map-wrap map-zoom" }>
+            <div class=move || if sig.view.get() == View::Full { "map-wrap max-sm:aspect-[4/3]" } else { "map-wrap map-zoom" }>
                 <canvas
                     node_ref=refs.scene
                     class="block h-full w-full cursor-grab touch-pan-y"
@@ -795,7 +795,7 @@ pub fn EventsPanel() -> impl IntoView {
             >
                 <ul class="mt-1 border-t border-kerb">
                     {move || {
-                        events.with(|v| v.iter().take(3).cloned().map(event_row).collect_view())
+                        events.with(|v| v.iter().take(2).cloned().map(event_row).collect_view())
                     }}
                 </ul>
                 <details class="fold">

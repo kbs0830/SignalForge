@@ -58,7 +58,12 @@ struct Cam {
 }
 
 fn camera(fit: Fit, view: View, uv: UserView) -> Cam {
-    let (vx, vy, vw, vh) = view_rect(view);
+    let (vx, vy, vw, vh) = if view == View::Full && fit.css_w < 480.0 {
+        // 手機：全景左右各裁掉 100 px 的外圍路段，同樣寬度下放大約兩成，字比較看得清楚
+        (100.0, WORLD_TOP, WORLD_W - 200.0, WORLD_H)
+    } else {
+        view_rect(view)
+    };
     let scale = (fit.css_w / vw).min(fit.css_h / vh);
     let base = (
         scale,
@@ -144,7 +149,13 @@ impl SceneRenderer {
             let _ = ctx.draw_image_with_html_canvas_element(&b.canvas, 0.0, 0.0);
         }
         apply_cam(&ctx, fit, cam);
+        // 世界範圍外（鏡頭放大、平移後看得到的邊界外）不畫車：排隊太長的尾巴在路的盡頭就切掉
+        ctx.save();
+        ctx.begin_path();
+        ctx.rect(0.0, WORLD_TOP, WORLD_W, WORLD_H);
+        ctx.clip();
         paint_dynamic(&ctx, scene, now_ms, cam.scale);
+        ctx.restore();
         ctx.xform(1.0, 0.0, 0.0, 1.0, 0.0, 0.0);
         if let Some(f) = &self.fg {
             let _ = ctx.draw_image_with_html_canvas_element(&f.canvas, 0.0, 0.0);
@@ -628,7 +639,7 @@ fn paint_lane_arrows(ctx: &CanvasRenderingContext2d, arm: Arm) {
     for lane in 0..lane_count(Junction::W, arm) {
         let lat = lane_lat(arm, lane);
         let (sx, sy) = match arm {
-            Arm::Frontage | Arm::OffRamp => (lat, N_STOP - 30.0),
+            Arm::Frontage | Arm::OffRamp => (lat, N_STOP - 38.0),
             Arm::Eb => (EB_STOP - 30.0, lat),
             Arm::Wb => (WB_STOP + 30.0, lat),
         };
@@ -672,10 +683,11 @@ fn paint_labels(ctx: &CanvasRenderingContext2d, scale: f64) {
     let fs = (MIN_PX + 1.0) / scale.max(0.1);
     let fs = fs.clamp(MIN_PX, 26.0);
     let t = |s: &str, x: f64, y: f64| ctx.text_halo(s, x, y, fs, "700", PAL.text, "center");
-    t("中正一路", 210.0, 598.0);
-    t("中正一路", 990.0, 442.0);
+    // 路名放在路面外側的街廓上，避開號誌燈箱（EB/WB 燈箱在停止線外 8px 處）與倒數數字
+    t("中正一路", 130.0, 618.0);
+    t("中正一路", 1070.0, 422.0);
     // 兩個路口對稱，路名只標一次（西側路口的那一組）
-    t("平面側車道", 300.0, 268.0);
+    ctx.text_halo("平面側車道", 266.0, 268.0, fs, "700", PAL.text, "right");
     t("下匝道", 420.0, 290.0);
     t("武營路・三多路", 300.0, 812.0);
     t("上匝道", 452.0, 752.0);
@@ -786,7 +798,7 @@ fn paint_dynamic(ctx: &CanvasRenderingContext2d, scene: &Scene, now_ms: f64, sca
     let Some(st) = &scene.live else {
         return;
     };
-    paint_link(ctx, st, scene.time);
+    paint_link(ctx, st, scene.time, scale);
     for j in Junction::ALL {
         paint_signals(ctx, scene, st, j, now_ms, scale);
     }
@@ -825,10 +837,10 @@ fn paint_dynamic(ctx: &CanvasRenderingContext2d, scene: &Scene, now_ms: f64, sca
     }
 }
 
-fn paint_link(ctx: &CanvasRenderingContext2d, st: &LiveState, time: f64) {
+fn paint_link(ctx: &CanvasRenderingContext2d, st: &LiveState, time: f64, scale: f64) {
     for (link, y0, label_x, label_y) in [
-        (Link::Westbound, 474.0, 455.0, 462.0),
-        (Link::Eastbound, 524.0, 745.0, 578.0),
+        (Link::Westbound, 474.0, 512.0, 452.0),
+        (Link::Eastbound, 524.0, 688.0, 584.0),
     ] {
         let d = st.link.get(link);
         let ratio = if d.capacity > 0 {
@@ -868,14 +880,25 @@ fn paint_link(ctx: &CanvasRenderingContext2d, st: &LiveState, time: f64) {
             d.capacity,
             if full { " 滿載" } else { "" }
         );
-        chip(ctx, &text, label_x, label_y, full, ratio);
+        chip(ctx, &text, label_x, label_y, full, ratio, scale);
     }
 }
 
 /// 連接段占用的小標籤：白底深色字，底下一條占用比例細條；滿載時改紅底白字。
-fn chip(ctx: &CanvasRenderingContext2d, text: &str, cx: f64, cy: f64, full: bool, ratio: f64) {
-    let w = ctx.text_width(text, MIN_PX, "700") + 18.0;
-    let (x, y, h) = (cx - w / 2.0, cy - 11.0, 22.0);
+fn chip(
+    ctx: &CanvasRenderingContext2d,
+    text: &str,
+    cx: f64,
+    cy: f64,
+    full: bool,
+    ratio: f64,
+    scale: f64,
+) {
+    // 縮小時字以螢幕 13 px 定大小（世界座標下放大），牌子跟著長高
+    let fs = (MIN_PX / scale.max(0.1)).clamp(MIN_PX, 32.0);
+    let w = ctx.text_width(text, fs, "700") + 18.0 * fs / MIN_PX;
+    let h = 22.0 * fs / MIN_PX;
+    let (x, y) = (cx - w / 2.0, cy - h / 2.0);
     if full {
         ctx.fill_rrect(PAL.alert, x, y, w, h, 6.0);
     } else {
@@ -899,7 +922,7 @@ fn chip(ctx: &CanvasRenderingContext2d, text: &str, cx: f64, cy: f64, full: bool
         text,
         cx,
         cy - 1.5,
-        MIN_PX,
+        fs,
         "700",
         if full { "#FFFFFF" } else { PAL.text },
         "center",
@@ -938,10 +961,12 @@ fn paint_signals(
         }
         // 橫式燈箱與倒數
         let anchor = match local {
-            Arm::Frontage => (XW - 51.0 - 22.0, N_STOP - 14.0),
-            Arm::OffRamp => (XW + 51.0 + 22.0, N_STOP - 14.0),
+            // 每個燈箱貼著它管的來向、停止線外側的路緣；北側兩個放高一點，避免和
+            // 東側（連接段）來向的燈箱在路口東北角疊在一起（兩個之間至少隔 30 px）。
+            Arm::Frontage => (XW - 51.0 - 22.0, N_STOP - 38.0),
+            Arm::OffRamp => (XW + 51.0 + 22.0, N_STOP - 38.0),
             Arm::Eb => (EB_STOP - 8.0, BOX_B + 24.0),
-            Arm::Wb => (WB_STOP + 8.0, BOX_T - 24.0),
+            Arm::Wb => (WB_STOP + 36.0, WB_EDGE - 26.0),
         };
         let (hx, hy) = f.pt(anchor);
         paint_head(
@@ -1265,7 +1290,7 @@ fn signal_text(inter: &IntersectionState, ped_hold: bool) -> String {
     s
 }
 
-fn paint_overlay(ctx: &CanvasRenderingContext2d, scene: &Scene, now_ms: f64, _scale: f64) {
+fn paint_overlay(ctx: &CanvasRenderingContext2d, scene: &Scene, now_ms: f64, scale: f64) {
     for d in &scene.deco {
         ctx.save();
         let _ = ctx.translate(d.x, d.y);
@@ -1287,6 +1312,48 @@ fn paint_overlay(ctx: &CanvasRenderingContext2d, scene: &Scene, now_ms: f64, _sc
     };
     for j in Junction::ALL {
         let inter = st.intersection(j);
+        // 小畫布（手機全景）：只留路口名與倒數，字以螢幕 13 px 定大小
+        if scale < 0.55 {
+            let fs = MIN_PX / scale;
+            let rem = (f64::from(inter.signal.remaining()) - elapsed).max(0.0);
+            let lamp = inter
+                .arms
+                .iter()
+                .map(|a| arm_lamp(inter, a.arm))
+                .find(|l| *l != Lamp::Red)
+                .unwrap_or(Lamp::Red);
+            let name = j.label();
+            let num = format!("{} 秒", rem.ceil() as i64);
+            let (nw, mw) = (
+                ctx.text_width(name, fs, "700"),
+                ctx.text_width(&num, fs, "700"),
+            );
+            let (w, h) = (nw + mw + fs * 2.6, fs * 1.9);
+            // 手機全景左右各裁掉 100 px，牌子也往裡縮
+            let m = 108.0;
+            let (x, y) = match j {
+                Junction::W => (m, 340.0),
+                Junction::E => (2.0 * CX - m - w, 2.0 * CY - 340.0 - h),
+            };
+            ctx.fill_rrect(CARD_BG, x, y, w, h, fs * 0.5);
+            ctx.fill_circle(
+                &rgba(lamp_rgb(lamp), 1.0),
+                x + fs * 0.8,
+                y + h / 2.0,
+                fs * 0.32,
+            );
+            ctx.text_at(name, x + fs * 1.4, y + h / 2.0, fs, "700", PAL.text, "left");
+            ctx.text_at(
+                &num,
+                x + w - fs * 0.5,
+                y + h / 2.0,
+                fs,
+                "700",
+                PAL.text,
+                "right",
+            );
+            continue;
+        }
         // 狀態牌：W 在西側街廓下半，E 在東側街廓上半（點對稱）
         let (w, h) = (236.0, 52.0);
         let (x, y) = match j {
