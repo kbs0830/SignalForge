@@ -1445,7 +1445,7 @@ mod tests {
         let st = live_state(&app).await;
         assert_eq!(st.traffic_desired, expected);
         assert_eq!(st.layout, signalforge_shared::geo::Layout::Before);
-        assert_eq!(st.intersections[0].phases.len(), 2, "現況只有兩個時相");
+        assert_eq!(st.intersections[0].phases.len(), 3, "現況三個時相");
         assert!(st.cooldown.traffic_s > 0);
 
         // 冷卻中：429 ＋ Retry-After

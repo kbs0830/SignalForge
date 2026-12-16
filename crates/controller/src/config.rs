@@ -290,6 +290,7 @@ mod tests {
         assert_eq!(c.timing.yellow_s, 3);
         assert_eq!(c.timing.all_red_s, 1);
         assert_eq!(c.timing.fixed_green_s, 30);
+        assert_eq!(c.timing.fixed_left_green_s, 15);
         assert_eq!(c.limits.cooldown_s, 20);
         assert_eq!(c.storage.data_dir, PathBuf::from("data"));
         assert_eq!(c.sim.layout, Layout::After);

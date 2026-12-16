@@ -40,8 +40,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::geo::{
     Arm, ArmSet, Dest, ENTRY_POINTS, Junction, LINK_LANES, Layout, Link, MoveSet, RouteClass,
-    crossing_partner, entry_index, is_crossing, is_right_merge, lane_count, lane_dests,
-    lanes_for, leads_to_link, phases, primary_lanes, route_class,
+    crossing_partner, entry_index, is_crossing, is_right_merge, lane_count, lane_dests, lanes_for,
+    leads_to_link, phases, primary_lanes, route_class,
 };
 use crate::rng::SimRng;
 use crate::traffic::TrafficSettings;
@@ -595,7 +595,12 @@ impl Interchange {
             .map(|p| {
                 primary_lanes(junction, p)
                     .into_iter()
-                    .map(|(arm, li)| (arm, &self.junctions[junction.index()].lanes[arm.index()][li]))
+                    .map(|(arm, li)| {
+                        (
+                            arm,
+                            &self.junctions[junction.index()].lanes[arm.index()][li],
+                        )
+                    })
                     .filter(|(arm, lane)| {
                         let head_blocked = blocked
                             && lane.queue.front().is_some_and(|v| {

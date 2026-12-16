@@ -505,7 +505,11 @@ const fn phases_after(j: Junction) -> [PhaseDef; 4] {
             fed_left(j).union(side_rights(j)),
             fed_left(j),
         ),
-        PhaseDef::plain("frontage", "平面側車道", MoveSet::from_arm(j, Arm::Frontage)),
+        PhaseDef::plain(
+            "frontage",
+            "平面側車道",
+            MoveSet::from_arm(j, Arm::Frontage),
+        ),
         PhaseDef::plain("off_ramp", "下匝道", MoveSet::from_arm(j, Arm::OffRamp)),
     ]
 }
@@ -744,7 +748,9 @@ pub fn head_aspect(
             .is_some_and(|p| p.moves.overlaps(head.moves))
     };
     match *state {
-        SignalState::Green { phase, .. } | SignalState::Ambulance { phase, .. } if serves(phase) => {
+        SignalState::Green { phase, .. } | SignalState::Ambulance { phase, .. }
+            if serves(phase) =>
+        {
             HeadAspect::Green
         }
         SignalState::Yellow { phase, .. } if serves(phase) => HeadAspect::Yellow,
@@ -1231,7 +1237,10 @@ mod tests {
     fn 時相表依配置與路口產生_鍵值穩定() {
         for j in Junction::ALL {
             assert_eq!(keys(j, Layout::Before), ["main", "left", "side"]);
-            assert_eq!(keys(j, Layout::After), ["main", "left", "frontage", "off_ramp"]);
+            assert_eq!(
+                keys(j, Layout::After),
+                ["main", "left", "frontage", "off_ramp"]
+            );
         }
         assert_eq!(phases(Junction::W, Layout::Before).len(), 3);
         assert_eq!(phases(Junction::E, Layout::After).len(), 4);
@@ -1260,7 +1269,10 @@ mod tests {
                 .union(MoveSet::of(Arm::Frontage, Dest::West))
                 .union(MoveSet::of(Arm::OffRamp, Dest::West))
         );
-        assert_eq!(ps[1].arms, ArmSet::from_arms(&[Arm::Wb, Arm::Frontage, Arm::OffRamp]));
+        assert_eq!(
+            ps[1].arms,
+            ArmSet::from_arms(&[Arm::Wb, Arm::Frontage, Arm::OffRamp])
+        );
         assert_eq!(ps[2].moves, MoveSet::from_arm(w, Arm::Frontage));
         assert_eq!(ps[3].moves, MoveSet::from_arm(w, Arm::OffRamp));
         // 現況：left 只有左轉；side 是兩個側向來向的全部
@@ -1434,9 +1446,18 @@ mod tests {
         assert_eq!(phase_of_move(w, Layout::After, Arm::Eb, Dest::East), 0);
         // 右轉在 left 搭便車，但以自己的時相為主
         assert_eq!(phase_of_move(w, Layout::After, Arm::OffRamp, Dest::West), 3);
-        assert_eq!(phase_of_move(w, Layout::After, Arm::Frontage, Dest::West), 2);
-        assert_eq!(phase_of_move(w, Layout::Before, Arm::OffRamp, Dest::Surface), 2);
-        assert_eq!(phase_of_move(Junction::E, Layout::After, Arm::Eb, Dest::Surface), 1);
+        assert_eq!(
+            phase_of_move(w, Layout::After, Arm::Frontage, Dest::West),
+            2
+        );
+        assert_eq!(
+            phase_of_move(w, Layout::Before, Arm::OffRamp, Dest::Surface),
+            2
+        );
+        assert_eq!(
+            phase_of_move(Junction::E, Layout::After, Arm::Eb, Dest::Surface),
+            1
+        );
         // 來向層級的舊介面：看主要時相
         assert_eq!(phase_of_arm(w, Layout::After, Arm::Wb), 0);
         assert_eq!(phase_of_arm(w, Layout::After, Arm::Frontage), 2);
@@ -1476,9 +1497,18 @@ mod tests {
         // 下匝道：圓形（直行平面道路）＋右轉箭頭（往西）
         let off: Vec<_> = after.iter().filter(|h| h.arm == Arm::OffRamp).collect();
         assert_eq!(off.len(), 2);
-        assert_eq!(head_of(&after, Arm::OffRamp, HeadKind::Round).moves, MoveSet::of(Arm::OffRamp, Dest::Surface));
-        assert_eq!(head_of(&after, Arm::OffRamp, HeadKind::RightArrow).moves, MoveSet::of(Arm::OffRamp, Dest::West));
-        assert_eq!(head_of(&after, Arm::OffRamp, HeadKind::RightArrow).lanes, vec![1, 2]);
+        assert_eq!(
+            head_of(&after, Arm::OffRamp, HeadKind::Round).moves,
+            MoveSet::of(Arm::OffRamp, Dest::Surface)
+        );
+        assert_eq!(
+            head_of(&after, Arm::OffRamp, HeadKind::RightArrow).moves,
+            MoveSet::of(Arm::OffRamp, Dest::West)
+        );
+        assert_eq!(
+            head_of(&after, Arm::OffRamp, HeadKind::RightArrow).lanes,
+            vec![1, 2]
+        );
         // 平面側車道同理；Wb 是圓形（直行）＋左轉箭頭；Eb 全部同時相＝單一圓形
         assert_eq!(after.iter().filter(|h| h.arm == Arm::Frontage).count(), 2);
         assert_eq!(head_of(&after, Arm::Wb, HeadKind::LeftArrow).lanes, vec![0]);
@@ -1490,8 +1520,14 @@ mod tests {
         assert_eq!(before.iter().filter(|h| h.arm == Arm::Wb).count(), 2);
         // E 鏡像：被供車的是 Eb
         let e = heads(Junction::E, Layout::After);
-        assert_eq!(head_of(&e, Arm::Eb, HeadKind::LeftArrow).moves, MoveSet::of(Arm::Eb, Dest::Surface));
-        assert_eq!(head_of(&e, Arm::Wb, HeadKind::Round).moves.arms(), ArmSet::of(Arm::Wb));
+        assert_eq!(
+            head_of(&e, Arm::Eb, HeadKind::LeftArrow).moves,
+            MoveSet::of(Arm::Eb, Dest::Surface)
+        );
+        assert_eq!(
+            head_of(&e, Arm::Wb, HeadKind::Round).moves.arms(),
+            ArmSet::of(Arm::Wb)
+        );
     }
 
     #[test]
@@ -1631,7 +1667,8 @@ mod tests {
         assert_eq!(buf, [0x0c], "ArmSet 在 CBOR 裡就是一個小整數");
         assert_eq!(minicbor::decode::<ArmSet>(&buf).unwrap(), set);
         // MoveSet：bit ＝ 來向編號 × 4 ＋ 去向編號，JSON 與 CBOR 都是一個整數
-        let moves = MoveSet::of(Arm::Wb, Dest::Surface).union(MoveSet::of(Arm::OffRamp, Dest::West));
+        let moves =
+            MoveSet::of(Arm::Wb, Dest::Surface).union(MoveSet::of(Arm::OffRamp, Dest::West));
         assert_eq!(moves.0, (1 << 6) | (1 << 12));
         assert_eq!(serde_json::to_string(&moves).unwrap(), "4160");
         let mut buf = Vec::new();

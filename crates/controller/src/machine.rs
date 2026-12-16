@@ -4,9 +4,11 @@
 //! 即時模式由單一 Tokio task 擁有它；實驗批次直接在迴圈裡呼叫，兩邊是同一份決策。
 //!
 //! 每個路口一台 [`Machine`]：建構時給路口、車道配置（→ [`signalforge_shared::geo::phases`] 的時相清單）與配時參數。
-//! 時相以索引表示（0 ＝ 中正一路東西向）。
+//! 時相以索引表示（0 ＝ `main`，中正一路直行）。時相放行的是**動線**（來向 × 去向）：
+//! 現況 3 個時相（main｜left｜side）、改善後 4 個（main｜left｜frontage｜off_ramp），其中 `left` 是被連接段供車的主線的
+//! 左轉專用時相（改善後附帶下匝道與平面側車道的右轉箭頭）。
 //!
-//! - **固定配時**：每個時相 `fixed_green_s` 輪轉；E 路口比 W 晚 `fixed_offset_s`（連動），
+//! - **固定配時**：每個時相 `fixed_green_s` 輪轉（`left` 用 `fixed_left_green_s`）；E 路口比 W 晚 `fixed_offset_s`（連動），
 //!   初始狀態是把固定週期往前快轉「週期 − 相位差」秒；相位差之後被改時，由外面在 W 回到 P0 綠燈起點時
 //!   呼叫 [`Machine::align_fixed_offset`] 對齊（跳轉）。
 //! - **智慧配時**：依 [`Obs`]（每個時相的有效需求、連接段優先時相）決定綠燈秒數與切換；
@@ -32,11 +34,13 @@ pub struct TimingConfig {
     /// 智慧配時的最長綠燈。
     pub smart_max_green_s: u8,
     /// 智慧配時：`green = clamp(base + 時相需求 × per_vehicle, min, smart_max)`。
-    /// 時相需求 = 該時相各來向的關鍵車道（排最長的車道）台數，回堵時通往連接段的車道不算。
+    /// 時相需求 = 該時相**主要動線**所在車道（混合車道整條算）裡排最長的車道台數，回堵時通往連接段的車道不算。
     pub base_green_s: u8,
     pub per_vehicle_s: u8,
-    /// 固定配時每個時相的綠燈秒數。
+    /// 固定配時每個時相的綠燈秒數（左轉專用時相 `left` 除外）。
     pub fixed_green_s: u8,
+    /// 固定配時左轉專用時相的綠燈秒數。**模型假設**：沒有取得交通局的時制計畫。
+    pub fixed_left_green_s: u8,
     /// 固定配時時 E 路口比 W 路口晚幾秒（連動）；預設 10 ≈ 連接段行駛時間。
     pub fixed_offset_s: u8,
     /// 別的時相的需求超過這個台數、而本時相的需求已不超過它，就提前切換（滿最短綠燈後）。
@@ -67,6 +71,7 @@ impl Default for TimingConfig {
             base_green_s: 10,
             per_vehicle_s: 2,
             fixed_green_s: 30,
+            fixed_left_green_s: 15,
             fixed_offset_s: 10,
             early_switch_queue: 15,
             early_end_requires_demand: true,
@@ -87,6 +92,7 @@ impl TimingConfig {
             ("yellow_s", self.yellow_s),
             ("min_green_s", self.min_green_s),
             ("fixed_green_s", self.fixed_green_s),
+            ("fixed_left_green_s", self.fixed_left_green_s),
             ("smart_max_green_s", self.smart_max_green_s),
             ("pedestrian_s", self.pedestrian_s),
             ("ped_hold_s", self.ped_hold_s),
@@ -109,10 +115,13 @@ impl TimingConfig {
                 self.link_priority_ratio
             ));
         }
-        if u16::from(self.fixed_green_s) + u16::from(self.yellow_s) + u16::from(self.all_red_s)
-            > 250
-        {
-            return Err("fixed_green_s 加黃燈與全紅不可超過 250 秒".to_owned());
+        for (name, green) in [
+            ("fixed_green_s", self.fixed_green_s),
+            ("fixed_left_green_s", self.fixed_left_green_s),
+        ] {
+            if u16::from(green) + u16::from(self.yellow_s) + u16::from(self.all_red_s) > 250 {
+                return Err(format!("{name} 加黃燈與全紅不可超過 250 秒"));
+            }
         }
         Ok(())
     }
@@ -121,9 +130,10 @@ impl TimingConfig {
 /// 一個路口這一秒的觀測（由 `coord` 從兩個路口與連接段算出）。
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Obs {
-    /// 每個時相的有效需求（關鍵車道台數；通往已滿連接段的車道不算）。索引 ＝ 時相索引。
+    /// 每個時相的有效需求（主要動線所在車道的最長排隊台數；通往已滿連接段的車道不算）。索引 ＝ 時相索引。
     pub demand: Vec<u32>,
-    /// 連接段優先：這個路口被連接段供車的來向排隊太長時，要優先服務的時相。
+    /// 連接段優先：這個路口被連接段供車的來向排隊太長時，要優先服務的時相
+    /// （該來向的直行時相與左轉時相裡，關鍵車道較長的那一個）。
     pub priority_phase: Option<usize>,
 }
 
@@ -194,6 +204,8 @@ pub struct Machine {
     junction: Junction,
     layout: Layout,
     n_phases: usize,
+    /// 左轉專用時相的索引（固定配時用它自己的綠燈秒數）。
+    left_phase: Option<usize>,
     cfg: TimingConfig,
     mode: Mode,
     state: SignalState,
@@ -220,11 +232,13 @@ pub struct Machine {
 impl Machine {
     /// 建構並回到初始狀態（時相 0 綠燈）。E 路口在固定配時下，初始狀態是固定週期快轉「週期 − 相位差」秒。
     pub fn new(junction: Junction, layout: Layout, cfg: TimingConfig, mode: Mode) -> Self {
-        let n_phases = geo::phases(junction, layout).len().max(1);
+        let phase_defs = geo::phases(junction, layout);
+        let n_phases = phase_defs.len().max(1);
         let mut m = Self {
             junction,
             layout,
             n_phases,
+            left_phase: phase_defs.iter().position(|p| p.key == geo::LEFT_PHASE_KEY),
             cfg,
             mode,
             state: SignalState::AllRed { remaining: 1 },
@@ -307,12 +321,24 @@ impl Machine {
         matches!(self.mode, Mode::Smart) || self.cfg.fixed_mode_ambulance_priority
     }
 
+    /// 固定配時時，某時相的綠燈秒數。
+    fn fixed_green_of(&self, phase: usize) -> u8 {
+        if self.left_phase == Some(phase) {
+            self.cfg.fixed_left_green_s
+        } else {
+            self.cfg.fixed_green_s
+        }
+    }
+
     /// 固定週期長度（秒）：每個時相的綠燈＋黃燈＋全紅。
     pub fn fixed_cycle_s(&self) -> u32 {
-        self.n_phases as u32
-            * (u32::from(self.cfg.fixed_green_s)
-                + u32::from(self.cfg.yellow_s)
-                + u32::from(self.cfg.all_red_s))
+        (0..self.n_phases)
+            .map(|p| {
+                u32::from(self.fixed_green_of(p))
+                    + u32::from(self.cfg.yellow_s)
+                    + u32::from(self.cfg.all_red_s)
+            })
+            .sum()
     }
 
     /// 切換模式。綠燈長度在下一個時相開始時才重算；提前切換規則立即依新模式判斷。
@@ -333,7 +359,7 @@ impl Machine {
         let lag = u32::from(self.cfg.fixed_offset_s) % cycle;
         if lag == 0 {
             // 沒有相位差：與 W 同步，回到時相 0 綠燈起點
-            let green = self.cfg.fixed_green_s;
+            let green = self.fixed_green_of(0);
             self.state = SignalState::green(0, green);
             self.phase_total_s = green;
             self.elapsed_s = 0;
@@ -702,11 +728,15 @@ impl Machine {
                         .saturating_mul(u32::from(c.per_vehicle_s));
                 wanted.clamp(u32::from(c.min_green_s), u32::from(c.smart_max_green_s)) as u8
             }
-            _ => c.fixed_green_s,
+            _ => self.fixed_green_of(phase),
         };
         match self.compensation {
             Some((p, left)) if p == phase => (
-                base.max(left).min(c.smart_max_green_s.max(c.fixed_green_s)),
+                base.max(left).min(
+                    c.smart_max_green_s
+                        .max(c.fixed_green_s)
+                        .max(c.fixed_left_green_s),
+                ),
                 true,
             ),
             _ => (base, false),
@@ -717,10 +747,11 @@ impl Machine {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use signalforge_shared::geo::Arm;
+    use signalforge_shared::geo::{Arm, Dest};
     use signalforge_shared::rng::SimRng;
 
-    /// After：3 時相（0 中正一路、1 平面側車道、2 下匝道）。
+    /// After：4 時相（0 main 中正一路直行、1 left 左轉專用＋右轉箭頭、2 frontage 平面側車道、3 off_ramp 下匝道）。
+    /// Before：3 時相（0 main、1 left、2 side）。
     fn mk(junction: Junction, layout: Layout, mode: Mode) -> Machine {
         Machine::new(junction, layout, TimingConfig::default(), mode)
     }
@@ -772,18 +803,45 @@ mod tests {
     }
 
     #[test]
-    fn 固定配時_三時相各三十秒_黃燈三秒_全紅一秒() {
+    fn 固定配時_四時相_左轉專用十五秒_其餘三十秒_黃燈三秒_全紅一秒() {
         let mut m = fixed();
         assert_eq!(m.state(), SignalState::green(0, 30));
-        // 週期 3 × (30 + 3 + 1) = 102 秒；第 30 秒結束時已轉黃，所以綠燈在紀錄中佔 29 格
-        let states = run(&mut m, 102, None);
+        // 週期 (30+3+1) + (15+3+1) + 2 × (30+3+1) = 121 秒；第 30 秒結束時已轉黃，所以綠燈在紀錄中佔 29 格
+        let states = run(&mut m, 121, None);
         assert_eq!(
             runs(&states),
             r(&[
                 ("綠0", 29),
                 ("黃0", 3),
                 ("全紅", 1),
-                ("綠1", 30),
+                ("綠1", 15),
+                ("黃1", 3),
+                ("全紅", 1),
+                ("綠2", 30),
+                ("黃2", 3),
+                ("全紅", 1),
+                ("綠3", 30),
+                ("黃3", 3),
+                ("全紅", 1),
+                ("綠0", 1),
+            ])
+        );
+        assert_eq!(m.state(), SignalState::green(0, 30));
+        assert_eq!(m.fixed_cycle_s(), 121);
+    }
+
+    #[test]
+    fn 固定配時_現況三時相_週期八十七秒() {
+        let mut m = mk(Junction::W, Layout::Before, Mode::Fixed);
+        assert_eq!(m.n_phases(), 3);
+        let states = run(&mut m, 87, None);
+        assert_eq!(
+            runs(&states),
+            r(&[
+                ("綠0", 29),
+                ("黃0", 3),
+                ("全紅", 1),
+                ("綠1", 15),
                 ("黃1", 3),
                 ("全紅", 1),
                 ("綠2", 30),
@@ -792,35 +850,39 @@ mod tests {
                 ("綠0", 1),
             ])
         );
-        assert_eq!(m.state(), SignalState::green(0, 30));
-        assert_eq!(m.fixed_cycle_s(), 102);
+        assert_eq!(m.fixed_cycle_s(), 87);
     }
 
     #[test]
-    fn 固定配時_現況兩時相_週期六十八秒() {
-        let mut m = mk(Junction::W, Layout::Before, Mode::Fixed);
-        assert_eq!(m.n_phases(), 2);
-        let states = run(&mut m, 68, None);
-        assert_eq!(
-            runs(&states),
-            r(&[
-                ("綠0", 29),
-                ("黃0", 3),
-                ("全紅", 1),
-                ("綠1", 30),
-                ("黃1", 3),
-                ("全紅", 1),
-                ("綠0", 1),
-            ])
+    fn 固定配時_左轉專用秒數可設定_並影響週期與_e_的相位差() {
+        let cfg = TimingConfig {
+            fixed_left_green_s: 20,
+            ..TimingConfig::default()
+        };
+        let mut w = Machine::new(Junction::W, Layout::After, cfg.clone(), Mode::Fixed);
+        assert_eq!(w.fixed_cycle_s(), 126);
+        let states = run(&mut w, 60, None);
+        assert!(
+            runs(&states).iter().any(|(n, c)| n == "綠1" && *c == 20),
+            "{:?}",
+            runs(&states)
         );
+        // E 仍然比 W 晚 fixed_offset_s（週期變成 126 秒也一樣）
+        let mut w2 = Machine::new(Junction::W, Layout::After, cfg.clone(), Mode::Fixed);
+        let mut e2 = Machine::new(Junction::E, Layout::After, cfg, Mode::Fixed);
+        let ws = run(&mut w2, 400, None);
+        let es = run(&mut e2, 400, None);
+        for t in 0..390 {
+            assert_eq!(es[t + 10], ws[t], "t={t}");
+        }
     }
 
     #[test]
     fn 固定配時_e_路口比_w_晚相位差秒() {
         let mut w = fixed();
         let mut e = mk(Junction::E, Layout::After, Mode::Fixed);
-        // E 的初始狀態 ＝ 週期往前快轉 102 − 10 = 92 秒：時相 2 的綠燈已過 92 − 68 = 24 秒，還剩 6 秒（共 30）
-        assert_eq!(e.state(), SignalState::green(2, 6));
+        // E 的初始狀態 ＝ 週期往前快轉 121 − 10 = 111 秒：時相 3 從第 87 秒開始，已過 24 秒，還剩 6 秒（共 30）
+        assert_eq!(e.state(), SignalState::green(3, 6));
         // W 在 t 秒的狀態，E 在 t + 10 秒會是同一個狀態：用「W 的紀錄延後 10 秒」對照 E
         let ws = run(&mut w, 300, None);
         let es = run(&mut e, 300, None);
@@ -845,8 +907,8 @@ mod tests {
         run(&mut e, 7, None);
         e.set_timing(30, 60, 20);
         assert!(e.align_fixed_offset());
-        // 兩時相週期 68：快轉 68 − 20 = 48 秒 → 時相 1 的綠燈已過 48 − 34 = 14 秒，還剩 16
-        assert_eq!(e.state(), SignalState::green(1, 16));
+        // 三時相週期 87：快轉 87 − 20 = 67 秒 → 時相 2（side）從第 53 秒開始，已過 14 秒，還剩 16
+        assert_eq!(e.state(), SignalState::green(2, 16));
         // W 呼叫對齊沒有作用
         let mut w = fixed();
         assert!(!w.align_fixed_offset());
@@ -864,9 +926,12 @@ mod tests {
         run(&mut m, 5, None);
         m.set_timing(45, 60, 10);
         assert_eq!(m.state().remaining(), 25, "進行中的時相不變");
+        // 下一個時相是左轉專用：它用 fixed_left_green_s，不受 fixed_green_s 影響
         let states = run(&mut m, 25 + 3 + 1 + 1, None);
-        assert_eq!(m.state(), SignalState::green(1, 44));
-        assert_eq!(states.last().unwrap(), &SignalState::green(1, 44));
+        assert_eq!(states.last().unwrap(), &SignalState::green(1, 14));
+        // 再下一個時相才吃到新的 45 秒
+        run(&mut m, 14 + 3 + 1 + 1, None);
+        assert_eq!(m.state(), SignalState::green(2, 44));
     }
 
     #[test]
@@ -900,6 +965,65 @@ mod tests {
         assert_eq!(m.state(), SignalState::green(2, 22));
         // 整段過程沒有出現時相 1 的綠燈或黃燈
         assert!(states.iter().all(|s| s.phase() != Some(1)));
+    }
+
+    #[test]
+    fn 智慧配時_左轉專用時相沒有左轉車就跳過_有車才給綠燈() {
+        // 時相 1 ＝ left。沒有左轉車：時相 0 提早結束後直接去時相 2，不給 left 綠燈也不給黃燈
+        let mut m = smart();
+        let o = obs(&[0, 0, 6, 0]);
+        let mut fx = Vec::new();
+        let mut states = Vec::new();
+        for _ in 0..14 {
+            fx.extend(m.tick(o.as_ref()));
+            states.push(m.state());
+        }
+        assert!(fx.contains(&Effect::Skipped { phase: 1 }), "{fx:?}");
+        assert!(states.iter().all(|s| s.phase() != Some(1)));
+        assert_eq!(m.state(), SignalState::green(2, 22));
+        // 有左轉車（5 台）：輪到 left，綠燈 = 10 + 5 × 2 = 20
+        let mut m = smart();
+        let o = obs(&[0, 5, 6, 0]);
+        let states = run(&mut m, 14, o.as_ref());
+        assert_eq!(states.last().copied(), Some(SignalState::green(1, 20)));
+    }
+
+    #[test]
+    fn 智慧配時_連接段優先可以指定左轉專用時相() {
+        let mut m = smart();
+        // 時相 0 綠燈中；left 是優先時相，輪轉順序裡排在它前面沒有別的時相
+        // 但時相 2、3 也有需求：優先時相先走，不被提前切換
+        let o = Some(Obs::new(vec![3, 6, 4, 4]).with_priority(1));
+        let mut fx = Vec::new();
+        let mut first_green = None;
+        for _ in 0..40 {
+            for e in m.tick(o.as_ref()) {
+                if first_green.is_none()
+                    && let Effect::Entered(SignalState::Green { phase, .. }) = e
+                {
+                    first_green = Some(phase);
+                }
+                fx.push(e);
+            }
+        }
+        assert_eq!(first_green, Some(1));
+        // 優先時相是 2：跳過輪轉裡排在前面的 left（欠一次），下一輪補上
+        let mut m = smart();
+        let o = Some(Obs::new(vec![3, 6, 4, 4]).with_priority(2));
+        let mut greens = Vec::new();
+        for _ in 0..400 {
+            m.tick(o.as_ref());
+            if let Some(p) = m.state().green_phase()
+                && greens.last() != Some(&p)
+            {
+                greens.push(p);
+            }
+        }
+        assert_eq!(
+            &greens[..3],
+            &[0, 2, 1],
+            "left 被跳過一次，之後補上：{greens:?}"
+        );
     }
 
     #[test]
@@ -1049,18 +1173,21 @@ mod tests {
     #[test]
     fn 感知離線時智慧配時改用固定秒數() {
         let mut m = smart();
-        let states = run(&mut m, 102, None);
+        let states = run(&mut m, 121, None);
         assert_eq!(
             runs(&states),
             r(&[
                 ("綠0", 29),
                 ("黃0", 3),
                 ("全紅", 1),
-                ("綠1", 30),
+                ("綠1", 15),
                 ("黃1", 3),
                 ("全紅", 1),
                 ("綠2", 30),
                 ("黃2", 3),
+                ("全紅", 1),
+                ("綠3", 30),
+                ("黃3", 3),
                 ("全紅", 1),
                 ("綠0", 1),
             ])
@@ -1123,7 +1250,8 @@ mod tests {
         assert_eq!(m.state(), SignalState::AllRed { remaining: 1 });
         assert_eq!(m.request_pedestrian(), PedestrianDecision::Queued);
         m.tick(None);
-        assert_eq!(m.state(), SignalState::green(1, 30));
+        // 現況 main 之後輪到 left（固定 15 秒）
+        assert_eq!(m.state(), SignalState::green(1, 15));
         assert!(m.pedestrian_pending());
     }
 
@@ -1330,7 +1458,7 @@ mod tests {
         m.request_ambulance(1);
         m.ambulance_passed();
         let states = run(&mut m, 3, None);
-        assert_eq!(states.last().unwrap(), &SignalState::green(1, 30));
+        assert_eq!(states.last().unwrap(), &SignalState::green(1, 15));
     }
 
     #[test]
@@ -1348,13 +1476,22 @@ mod tests {
     }
 
     #[test]
-    fn 時相數跟著配置_現況兩個_改善後三個() {
-        assert_eq!(mk(Junction::W, Layout::Before, Mode::Fixed).n_phases(), 2);
-        assert_eq!(mk(Junction::E, Layout::After, Mode::Fixed).n_phases(), 3);
-        // 每個時相放行的來向就是 geo 的時相表
+    fn 時相數跟著配置_現況三個_改善後四個() {
+        assert_eq!(mk(Junction::W, Layout::Before, Mode::Fixed).n_phases(), 3);
+        assert_eq!(mk(Junction::E, Layout::After, Mode::Fixed).n_phases(), 4);
+        // 每個時相放行的動線就是 geo 的時相表
         let m = fixed();
-        let mask = geo::release_mask(Junction::W, Layout::After, &SignalState::green(2, 5));
+        let mask = geo::release_mask(Junction::W, Layout::After, &SignalState::green(3, 5));
         assert!(mask.contains(Arm::OffRamp) && !mask.contains(Arm::Frontage));
+        // 左轉專用時相：被供車的 Wb 只有左轉放行，下匝道、平面側車道只有右轉放行
+        let left = geo::release_moves(Junction::W, Layout::After, &SignalState::green(1, 5));
+        assert!(left.contains(Arm::Wb, Dest::Surface) && !left.contains(Arm::Wb, Dest::West));
+        assert!(
+            left.contains(Arm::OffRamp, Dest::West) && !left.contains(Arm::OffRamp, Dest::Surface)
+        );
+        assert!(
+            left.contains(Arm::Frontage, Dest::West) && !left.contains(Arm::Frontage, Dest::OnRamp)
+        );
         assert_eq!(m.layout(), Layout::After);
     }
 
@@ -1374,6 +1511,14 @@ mod tests {
                 ped_hold_s: 0,
                 ..TimingConfig::default()
             },
+            TimingConfig {
+                fixed_left_green_s: 0,
+                ..TimingConfig::default()
+            },
+            TimingConfig {
+                fixed_left_green_s: 250,
+                ..TimingConfig::default()
+            },
         ] {
             assert!(bad.validate().is_err());
         }
@@ -1383,9 +1528,12 @@ mod tests {
     #[test]
     fn 安全不變量_隨機操作一萬秒() {
         for seed in 0..12u64 {
-            for layout in Layout::ALL {
+            for (layout, junction) in Layout::ALL
+                .into_iter()
+                .flat_map(|l| Junction::ALL.into_iter().map(move |j| (l, j)))
+            {
                 let mut rng = SimRng::new(seed, 9);
-                let mut m = mk(Junction::W, layout, Mode::Smart);
+                let mut m = mk(junction, layout, Mode::Smart);
                 let n = m.n_phases();
                 let mut prev = m.state();
                 for t in 0..10_000 {
@@ -1428,11 +1576,23 @@ mod tests {
                             m.tick(o.as_ref());
                         }
                         let cur = m.state();
-                        let ctx = format!("seed={seed} {layout:?} t={t} {prev:?} -> {cur:?}");
+                        let ctx = format!(
+                            "seed={seed} {junction:?} {layout:?} t={t} {prev:?} -> {cur:?}"
+                        );
 
                         // 1. 行人時相整個路口都不放行
                         if cur.pedestrian_walk() {
-                            assert!(geo::release_mask(Junction::W, layout, &cur).is_empty());
+                            assert!(geo::release_moves(junction, layout, &cur).is_empty());
+                        }
+                        // 1b. 任何時刻放行集合裡的動線兩兩不衝突（現況 side 時相：下匝道與平面側車道
+                        // 同時放行本來就是現況的問題，交織與匯入衝突照舊存在，由交織衝突次數計）
+                        let released = geo::release_moves(junction, layout, &cur);
+                        let in_before_side = layout == Layout::Before
+                            && cur.phase().is_some_and(|p| {
+                                geo::phases(junction, layout)[usize::from(p)].key == "side"
+                            });
+                        if !in_before_side {
+                            assert_eq!(geo::first_conflict(junction, released), None, "{ctx}");
                         }
                         // 2. 綠燈不會直接變紅燈，中間一定有同時相的黃燈
                         if let Some(p) = prev.green_phase()
