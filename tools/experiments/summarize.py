@@ -6,7 +6,7 @@
     python3 tools/experiments/summarize.py [json 路徑] --json     # 機器讀的 JSON
     python3 tools/experiments/summarize.py 新.json --compare 舊.json   # 逐格列出舊 → 新
 
-預設讀 docs/experiments/interchange-multiseed-2026-12-16.json。
+預設讀 docs/experiments/interchange-multiseed-2026-12-16-left-phase.json（加入左轉專用時相後的重跑）。
 每格是 5 個種子的平均，括號內是最小–最大。配置 before／after＝改善前／改善後。
 """
 import json
@@ -14,7 +14,7 @@ import sys
 from collections import defaultdict
 from pathlib import Path
 
-DEFAULT = Path(__file__).resolve().parents[2] / "docs/experiments/interchange-multiseed-2026-12-16.json"
+DEFAULT = Path(__file__).resolve().parents[2] / "docs/experiments/interchange-multiseed-2026-12-16-left-phase.json"
 SCEN = ["peak_asymmetric", "off_peak_balanced"]
 LAYOUT = ["before", "after"]
 MODE = ["fixed", "smart"]
