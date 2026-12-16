@@ -3,7 +3,30 @@
 use minicbor::{Decode, Encode};
 use serde::{Deserialize, Serialize};
 
+use std::time::Duration;
+
 use crate::geo::{ArmSet, ENTRY_POINTS, Junction, Layout};
+
+/// 即時系統允許的倍速。倍速 k 的意思：每一步仍然代表模擬的 1 秒，只是現實時間每 1000/k 毫秒就走一步。
+pub const SPEEDS: [u8; 4] = [1, 2, 4, 8];
+
+/// 把收到的倍速整理成合法值：只認 1、2、4、8，其餘（含 0、缺值）一律當 1。
+pub const fn normalize_speed(n: u8) -> u8 {
+    match n {
+        2 | 4 | 8 => n,
+        _ => 1,
+    }
+}
+
+/// JSON 欄位缺值時的預設倍速（舊資料相容）。
+pub const fn default_speed() -> u8 {
+    1
+}
+
+/// 倍速 `speed` 下，現實時間每一步（模擬 1 秒）的間隔。
+pub fn speed_period(speed: u8) -> Duration {
+    Duration::from_millis(1000 / u64::from(normalize_speed(speed)))
+}
 
 /// 救護車的行駛路線。
 ///

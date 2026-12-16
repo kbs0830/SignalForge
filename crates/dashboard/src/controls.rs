@@ -12,12 +12,14 @@ use std::time::Duration;
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use signalforge_shared::api::{AmbulanceRequest, ControlOk, ModeRequest, ScenarioRequest};
+use signalforge_shared::api::{
+    AmbulanceRequest, ControlOk, ModeRequest, ScenarioRequest, SpeedRequest,
+};
 use signalforge_shared::geo::Layout;
 use signalforge_shared::traffic::{
     DEST_PCT_MAX, TrafficSettings, VOLUME_PCT_MAX, VOLUME_PCT_MIN, VOLUME_PCT_STEP,
 };
-use signalforge_shared::types::{Direction, Mode, Scenario};
+use signalforge_shared::types::{Direction, Mode, SPEEDS, Scenario};
 
 use crate::anim::perf_now;
 use crate::net::{CtlError, post_empty, post_json};
@@ -28,6 +30,7 @@ const API_SCENARIO: &str = "/api/control/scenario";
 const API_AMBULANCE: &str = "/api/control/ambulance";
 const API_PEDESTRIAN: &str = "/api/control/pedestrian";
 const API_TRAFFIC: &str = "/api/control/traffic";
+const API_SPEED: &str = "/api/control/speed";
 
 /// 本機冷卻格的索引（與 `Sig::local_cd` 對應）。
 const CD_AMBULANCE: usize = 0;
@@ -35,6 +38,7 @@ const CD_SCENARIO: usize = 1;
 const CD_TRAFFIC: usize = 2;
 const CD_PEDESTRIAN: usize = 3;
 const CD_MODE: usize = 4;
+const CD_SPEED: usize = 5;
 
 /// 423 之後停用控制多久，之後允許再試一次（後端解鎖後不必重新整理頁面）。
 const LOCK_RECHECK_S: u64 = 30;
@@ -222,8 +226,10 @@ pub fn ControlPanel() -> impl IntoView {
     let cd_trf = cd(CD_TRAFFIC, |c| c.traffic_s);
     let cd_ped = Signal::derive(move || cooldown_left(sig, CD_PEDESTRIAN, 0));
     let cd_mode = Signal::derive(move || cooldown_left(sig, CD_MODE, 0));
+    let cd_speed = Signal::derive(move || cooldown_left(sig, CD_SPEED, 0));
 
     let mode = Memo::new(move |_| sig.live.with(|l| l.as_ref().map(|s| s.mode)));
+    let speed = Memo::new(move |_| sig.live.with(|l| l.as_ref().map(|s| s.speed)));
     let scenario = Memo::new(move |_| sig.live.with(|l| l.as_ref().map(|s| s.scenario_desired)));
     let amb_active = Memo::new(move |_| {
         sig.live
@@ -240,6 +246,14 @@ pub fn ControlPanel() -> impl IntoView {
             sig,
             CD_MODE,
             post_json(API_MODE, ModeRequest { mode: m }),
+            || {},
+        );
+    };
+    let send_speed = move |k: u8| {
+        act(
+            sig,
+            CD_SPEED,
+            post_json(API_SPEED, SpeedRequest { speed: k }),
             || {},
         );
     };
@@ -365,6 +379,34 @@ pub fn ControlPanel() -> impl IntoView {
                                     Signal::derive(move || dis.get() && !on.get()),
                                     tip,
                                     Box::new(move || send_scenario(sc)),
+                                )
+                            })
+                            .collect_view()}
+                    </div>
+                </Row>
+
+                <Row label="速度" cooldown=cd_speed>
+                    <div class="sw-group">
+                        {SPEEDS
+                            .into_iter()
+                            .map(|k| {
+                                let name = match k {
+                                    1 => "1×",
+                                    2 => "2×",
+                                    4 => "4×",
+                                    _ => "8×",
+                                };
+                                let tip = if k == 1 {
+                                    "正常速度：模擬 1 秒等於現實 1 秒"
+                                } else {
+                                    "加速：每一步仍是模擬 1 秒，現實時間走得比較快；燈號秒數、排隊與等待時間都是模擬秒"
+                                };
+                                seg(
+                                    name,
+                                    Signal::derive(move || speed.get() == Some(k)),
+                                    off_cd(cd_speed),
+                                    tip,
+                                    Box::new(move || send_speed(k)),
                                 )
                             })
                             .collect_view()}

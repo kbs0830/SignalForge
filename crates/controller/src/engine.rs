@@ -22,6 +22,7 @@ use signalforge_shared::api::{
 use signalforge_shared::geo::{self, Arm, Junction, LINK_LANES, Layout, Link, PhaseView};
 use signalforge_shared::pi::PiHealth;
 use signalforge_shared::traffic::{TimingSetting, TrafficSettings};
+use signalforge_shared::types::{SPEEDS, speed_period};
 use signalforge_shared::wire::{
     CommandKind, DownCommand, EventReport, HealthReport, PROTO_VER, QueueReport, ReportAck,
     SensorEvent,
@@ -46,6 +47,17 @@ const QUEUE_APPROACH: [[&str; 4]; 2] = [
     ["e.eb", "e.wb", "e.frontage", "e.off_ramp"],
 ];
 
+/// 引擎的 tick 節拍：每 1000/k 毫秒一步（每一步是模擬的 1 秒）。
+/// 第一個 tick 在一個完整間隔之後；晚到的 tick 不補跑也不順延整條時間軸（`Skip`，格線對齊）。
+/// 不用 `Delay`：Windows 的計時器解析度約 15 毫秒，`Delay` 每次晚到都把後面全部順延，
+/// 8×（125 毫秒）實測 8 秒只走 57 步（理想 64），與感知層的節拍越差越遠；`Skip` 實測 64 步。
+fn tick_interval(speed: u8) -> tokio::time::Interval {
+    let period = speed_period(speed);
+    let mut interval = tokio::time::interval_at(Instant::now() + period, period);
+    interval.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    interval
+}
+
 pub fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -69,6 +81,8 @@ pub enum Control {
     SensorOutage,
     /// 鎖定或解鎖公開的控制端點（只有後台身分能送；鎖定時公開端點回 423）。
     SetLocked(bool),
+    /// 倍速（1、2、4、8）：引擎的 tick 與感知層的節拍都改成每 1000/k 毫秒一步，每一步仍是模擬的 1 秒。
+    SetSpeed(u8),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -307,6 +321,7 @@ impl Drop for SseGuard {
 pub struct EngineStats {
     /// 公開控制是否被後台鎖定。
     pub controls_locked: bool,
+    pub speed: u8,
     pub mode: Mode,
     pub layout: Layout,
     pub scenario_desired: Scenario,
@@ -396,6 +411,10 @@ pub struct Engine {
     inbound_gate: Option<Arc<AtomicBool>>,
     /// 後台鎖定公開控制（展示中）。重啟後預設解鎖。
     controls_locked: bool,
+    /// 倍速（1、2、4、8）。每一步（引擎 tick、感知層一筆上報）仍是模擬的 1 秒；
+    /// 引擎 tick 的間隔是 1000/speed 毫秒，每筆回應都帶它，感知層重連後自然對齊。
+    /// 冷卻、離線判定（5 秒）、救護車逾時、模擬斷線這些都以現實時間計，不受它影響。
+    speed: u8,
     /// 目前處理的控制指令來自後台：略過冷卻與控制鎖（只在 `on_control` 執行期間為 `true`）。
     admin_call: bool,
 
@@ -500,6 +519,7 @@ impl Engine {
             outage_until: None,
             inbound_gate: None,
             controls_locked: false,
+            speed: 1,
             admin_call: false,
             pi: None,
             last_report: None,
@@ -548,9 +568,8 @@ impl Engine {
     }
 
     pub async fn run(mut self) {
-        let mut interval = tokio::time::interval(Duration::from_secs(1));
-        interval.set_missed_tick_behavior(MissedTickBehavior::Delay);
-        interval.tick().await; // 第一個 tick 立即完成，跳過
+        let mut running_speed = self.speed;
+        let mut interval = tick_interval(running_speed);
         loop {
             // biased：同一個時刻到期的 tick 一律先於訊息處理，順序固定（測試與可重現性都靠這個）
             tokio::select! {
@@ -564,6 +583,11 @@ impl Engine {
                     Some(msg) => self.on_msg(msg),
                     None => break,
                 },
+            }
+            // 倍速改了（或 reset 回 1×）：換一個新節拍，從現在起算一個新的間隔
+            if self.speed != running_speed {
+                running_speed = self.speed;
+                interval = tick_interval(running_speed);
             }
         }
     }
@@ -696,7 +720,11 @@ impl Engine {
         }
 
         self.publish();
-        if self.tick.is_multiple_of(HEALTH_EVERY_TICKS) {
+        // 健康狀態每 5 個「現實秒」發布一次：倍速下每個 tick 不到一秒，所以間隔的 tick 數乘上倍速
+        if self
+            .tick
+            .is_multiple_of(HEALTH_EVERY_TICKS * u64::from(self.speed))
+        {
             self.publish_health();
         }
     }
@@ -884,9 +912,31 @@ impl Engine {
                 self.ambulance = None;
                 self.last_ambulance_transit_s = None;
                 self.history.clear();
+                // 倍速也回到 1×（引擎的節拍在 run 迴圈裡跟著換，感知層從下一筆回應對齊）
+                if self.speed != 1 {
+                    self.speed = 1;
+                    self.publish_health();
+                }
                 let text = "已重置：號誌回到初始狀態，模擬從種子重新開始，車流、車道配置與配時設定恢復預設";
                 self.emit(EventKind::System, text);
                 Ok(text.to_owned())
+            }
+            Control::SetSpeed(speed) => {
+                if !SPEEDS.contains(&speed) {
+                    return Err(ControlError::Invalid(format!(
+                        "倍速只能是 1、2、4、8，收到 {speed}"
+                    )));
+                }
+                // 沒有冷卻，與切換智慧／固定配時一樣：只受公開端點的每 IP 限流與後台鎖定；
+                // 值要等下一筆上報的回應才會傳到感知層
+                let text = format!("倍速切換為 {speed}×");
+                if speed != self.speed {
+                    self.speed = speed;
+                    self.emit(EventKind::System, &text);
+                    self.publish();
+                    self.publish_health();
+                }
+                Ok(text)
             }
             Control::SetTraffic(t) => {
                 t.validate().map_err(ControlError::Invalid)?;
@@ -1177,6 +1227,7 @@ impl Engine {
             server_ms: now_ms(),
             signals: self.signals(),
             commands: self.pending.clone(),
+            speed: self.speed,
             proto_ver: PROTO_VER,
         }
     }
@@ -1364,6 +1415,7 @@ impl Engine {
         let sample = self.transport.as_ref().map(|t| t.sample);
         EngineStats {
             controls_locked: self.controls_locked,
+            speed: self.speed,
             mode: self.mode,
             layout: self.layout,
             scenario_desired: self.scenario_desired,
@@ -1451,6 +1503,7 @@ impl Engine {
             timing: self.timing,
             outage_left_s: self.outage_left_s().unwrap_or(0),
             controls_locked: self.controls_locked,
+            speed: self.speed,
         }
     }
 
@@ -1463,6 +1516,7 @@ impl Engine {
                 uptime_s: self.started.elapsed().as_secs(),
                 tick: self.tick,
                 sse_clients: self.sse_clients.load(Ordering::Relaxed),
+                speed: self.speed,
             },
             sensor: SensorHealth {
                 online: self.sensor_online(),
@@ -1590,6 +1644,7 @@ fn placeholder_state(layout: Layout) -> LiveState {
         timing: TimingSetting::default(),
         outage_left_s: 0,
         controls_locked: false,
+        speed: 1,
     }
 }
 
@@ -1601,6 +1656,7 @@ fn placeholder_health() -> Health {
             uptime_s: 0,
             tick: 0,
             sse_clients: 0,
+            speed: 1,
         },
         sensor: SensorHealth {
             online: false,
@@ -2231,6 +2287,77 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn 倍速_引擎的_tick_每秒走_k_步() {
+        let h = start();
+        for k in [4u8, 8, 2, 1] {
+            h.control(Control::SetSpeed(k)).await.unwrap().unwrap();
+            assert_eq!(state(&h).await.speed, k);
+            let before = state(&h).await.tick;
+            secs(4).await;
+            let steps = state(&h).await.tick - before;
+            let want = 4 * u64::from(k);
+            assert!(
+                steps.abs_diff(want) <= 1,
+                "{k}×：4 秒應走約 {want} 步，實際 {steps}"
+            );
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn 倍速_每筆回應都帶倍速_非法值被拒_重置回一倍() {
+        let h = start();
+        let mut n = node();
+        assert_eq!(drive_one(&h, &mut n).await.speed, 1);
+        h.control(Control::SetSpeed(4)).await.unwrap().unwrap();
+        assert_eq!(drive_one(&h, &mut n).await.speed, 4);
+        assert_eq!(
+            drive_one(&h, &mut n).await.speed,
+            4,
+            "每筆都帶，不是只帶一次"
+        );
+        // 非法值被拒，不改目前的倍速；也不占任何冷卻
+        for bad in [0u8, 3, 5, 16, 255] {
+            let err = h
+                .control(Control::SetSpeed(bad))
+                .await
+                .unwrap()
+                .unwrap_err();
+            assert!(matches!(err, ControlError::Invalid(_)), "{bad}");
+        }
+        assert_eq!(state(&h).await.speed, 4);
+        // 沒有冷卻：連續切換都成功
+        h.control(Control::SetSpeed(8)).await.unwrap().unwrap();
+        h.control(Control::SetSpeed(2)).await.unwrap().unwrap();
+        h.control(Control::SetSpeed(4)).await.unwrap().unwrap();
+        // 重置：倍速回到 1×，下一筆回應就帶 1
+        h.control(Control::Reset).await.unwrap().unwrap();
+        assert_eq!(state(&h).await.speed, 1);
+        assert_eq!(drive_one(&h, &mut n).await.speed, 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn 倍速_離線判定與冷卻仍以現實時間計() {
+        let h = start();
+        let mut n = node();
+        drive_one(&h, &mut n).await;
+        h.control(Control::SetSpeed(8)).await.unwrap().unwrap();
+        // 8× 下現實 3 秒（模擬 24 秒）：距離上一筆上報還沒超過 5 個現實秒，仍判定在線
+        secs(3).await;
+        assert!(state(&h).await.sensor.online);
+        // 再 3 秒（共 6 個現實秒沒上報）才離線
+        secs(3).await;
+        assert!(!state(&h).await.sensor.online);
+        // 冷卻是現實秒：8× 下一樣要等 20 個現實秒
+        h.control(Control::SetScenario(Scenario::Surge))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(state(&h).await.cooldown.scenario_s, 20);
+        secs(5).await;
+        assert!(state(&h).await.cooldown.scenario_s >= 14);
     }
 
     #[tokio::test(start_paused = true)]

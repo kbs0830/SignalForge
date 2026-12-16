@@ -110,6 +110,7 @@ async fn start_controller(addr: SocketAddr, cfg: DtlsConfig) -> (FakeController,
                                     )
                                 }),
                                 commands: vec![],
+                                speed: 1,
                                 proto_ver: PROTO_VER,
                             };
                             reports.lock().unwrap().push(report);

@@ -1151,6 +1151,7 @@ mod tests {
             timing: TimingSetting::default(),
             outage_left_s: 0,
             controls_locked: false,
+            speed: 1,
         }
     }
 

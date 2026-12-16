@@ -178,6 +178,10 @@ pub struct LiveState {
     /// 後台鎖定了公開控制（展示中）：控制端點回 423，前台顯示「展示中，控制已鎖定」。
     #[serde(default)]
     pub controls_locked: bool,
+    /// 目前的倍速（1、2、4、8）。每一步仍是模擬的 1 秒，只是現實時間每 1000/k 毫秒走一步；
+    /// 燈號秒數、排隊、等待時間都是模擬秒，儀表板的動畫與「每秒」字樣要自己乘上這個倍數。
+    #[serde(default = "crate::types::default_speed")]
+    pub speed: u8,
 }
 
 impl LiveState {
@@ -241,6 +245,9 @@ pub struct ControllerHealth {
     pub uptime_s: u64,
     pub tick: u64,
     pub sse_clients: u32,
+    /// 目前的倍速（1、2、4、8）。
+    #[serde(default = "crate::types::default_speed")]
+    pub speed: u8,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -322,6 +329,12 @@ pub struct ModeRequest {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ScenarioRequest {
     pub scenario: Scenario,
+}
+
+/// `POST /api/control/speed` 的請求：只收 1、2、4、8，其餘回 400。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SpeedRequest {
+    pub speed: u8,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -698,6 +711,7 @@ mod tests {
             timing: TimingSetting::default(),
             outage_left_s: 0,
             controls_locked: false,
+            speed: 1,
         }
     }
 
@@ -762,6 +776,7 @@ mod tests {
                 uptime_s: 1,
                 tick: 1,
                 sse_clients: 0,
+                speed: 1,
             },
             sensor: SensorHealth {
                 online: true,
