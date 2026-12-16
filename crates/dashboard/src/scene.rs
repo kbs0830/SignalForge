@@ -741,8 +741,8 @@ impl Scene {
 
     // ------------------------------------------------------------ 每幀更新
 
-    /// 以 1 倍速推進（`app.rs` 目前呼叫這個）。
-    /// TODO 合併倍速後改接 state 的倍速：呼叫端改成 `advance(dt, state.speed())`。
+    /// 以 1 倍速推進，只給測試用；畫面的每幀迴圈呼叫 [`Scene::advance`] 並帶入目前倍速。
+    #[cfg(test)]
     pub fn update(&mut self, dt: f64) {
         self.advance(dt, 1.0);
     }

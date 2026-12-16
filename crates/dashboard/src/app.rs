@@ -334,7 +334,8 @@ fn start_frame_loop(rt: RtRef, sig: Sig, refs: Refs) {
                 r.scene.settle();
                 r.fps.restart();
             }
-            r.scene.update(dt);
+            // 倍速 k 時後端每 1000/k 毫秒走一步，動畫的模擬時間也要快 k 倍
+            r.scene.advance(dt, sig.speed_untracked());
             if let Some(canvas) = refs.scene.get_untracked() {
                 r.renderer.draw(
                     &canvas,

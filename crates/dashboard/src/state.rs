@@ -118,7 +118,6 @@ impl Sig {
     }
 
     /// 同 [`Sig::speed`]，但不追蹤：每幀的 requestAnimationFrame 迴圈裡讀這個。
-    #[allow(dead_code, reason = "給地圖動畫的每幀迴圈用，由負責動畫的人接上")]
     pub fn speed_untracked(&self) -> f64 {
         self.live
             .with_untracked(|l| l.as_ref().map_or(1.0, |s| speed_of(s.speed)))
