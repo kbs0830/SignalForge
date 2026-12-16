@@ -6,7 +6,7 @@
 use std::collections::HashMap;
 
 use signalforge_shared::api::{ArmDeparture, LiveState};
-use signalforge_shared::geo::{Arm, ArmSet, Dest, Junction, Layout, Link, lane_count};
+use signalforge_shared::geo::{Arm, Dest, Junction, Layout, Link, MoveSet, lane_count};
 use signalforge_shared::sim::{Interchange, ReleaseSignal, SimConfig};
 use signalforge_shared::types::Scenario;
 
@@ -35,14 +35,14 @@ impl Backend {
     }
 
     /// 這一秒各路口放行的來向：90 秒一輪，主線 45、平面側車道 20、下匝道 20，各留 2 秒清空。
-    fn release(t: u32, j: Junction) -> ArmSet {
+    fn release(t: u32, j: Junction) -> MoveSet {
         let off = if j == Junction::E { 30 } else { 0 };
         let p = (t + off) % 90;
         match p {
-            0..43 => ArmSet::of(Arm::Eb).union(ArmSet::of(Arm::Wb)),
-            45..65 => ArmSet::of(Arm::Frontage),
-            67..87 => ArmSet::of(Arm::OffRamp),
-            _ => ArmSet::EMPTY,
+            0..43 => MoveSet::from_arm(j, Arm::Eb).union(MoveSet::from_arm(j, Arm::Wb)),
+            45..65 => MoveSet::from_arm(j, Arm::Frontage),
+            67..87 => MoveSet::from_arm(j, Arm::OffRamp),
+            _ => MoveSet::EMPTY,
         }
     }
 
