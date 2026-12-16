@@ -39,9 +39,9 @@ use std::collections::VecDeque;
 use serde::{Deserialize, Serialize};
 
 use crate::geo::{
-    Arm, ArmSet, Dest, ENTRY_POINTS, Junction, LINK_LANES, Layout, Link, RouteClass,
+    Arm, ArmSet, Dest, ENTRY_POINTS, Junction, LINK_LANES, Layout, Link, MoveSet, RouteClass,
     crossing_partner, entry_index, is_crossing, is_right_merge, lane_count, lane_dests,
-    leads_to_link, phases, route_class,
+    lanes_for, leads_to_link, phases, primary_lanes, route_class,
 };
 use crate::rng::SimRng;
 use crate::traffic::TrafficSettings;
@@ -294,15 +294,15 @@ pub struct Departure {
 /// 單一 tick 內各路口的放行指令。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ReleaseSignal {
-    /// 這一秒放行的來向。
-    pub release: ArmSet,
+    /// 這一秒放行的動線（來向 × 去向）。
+    pub release: MoveSet,
     /// 行人觸動：W 的 (下匝道, 往西)、(平面側車道, 往西) 不放行。
     pub ped_hold: bool,
 }
 
 impl ReleaseSignal {
     pub const NONE: ReleaseSignal = ReleaseSignal {
-        release: ArmSet::EMPTY,
+        release: MoveSet::EMPTY,
         ped_hold: false,
     };
 }
@@ -375,8 +375,6 @@ struct Lane {
 struct JunctionState {
     /// 依 [`Arm::index`] 排列，每個來向依車道表有數條車道。
     lanes: [Vec<Lane>; 4],
-    /// 上一秒的放行來向（偵測「放行剛開始」）。
-    was_released: ArmSet,
     stats: JunctionStats,
     weaving_conflicts: u64,
 }
@@ -388,7 +386,6 @@ impl JunctionState {
                 let arm = Arm::ALL[i];
                 vec![Lane::default(); lane_count(junction, arm)]
             }),
-            was_released: ArmSet::EMPTY,
             stats: JunctionStats::default(),
             weaving_conflicts: 0,
         }
@@ -589,21 +586,16 @@ impl Interchange {
         self.junctions[junction.index()].stats
     }
 
-    /// 某路口各時相的有效需求（智慧配時用）：時相內各來向的關鍵車道（排最長的車道）台數的最大值，
-    /// 但**通往連接段、而連接段已滿**的車道不算（隊首被擋，綠燈給了也走不了；回堵感知）。
+    /// 某路口各時相的有效需求（智慧配時用）：時相**主要動線**所在的車道（混合車道整條算）中，
+    /// 排最長的車道台數；但**通往連接段、而連接段已滿**的車道不算（隊首被擋，綠燈給了也走不了；回堵感知）。
     pub fn phase_demands(&self, junction: Junction, layout: Layout) -> Vec<u32> {
         let blocked = self.link_full(junction.out_link());
         phases(junction, layout)
             .iter()
             .map(|p| {
-                p.arms
-                    .arms()
+                primary_lanes(junction, p)
                     .into_iter()
-                    .flat_map(|arm| {
-                        self.junctions[junction.index()].lanes[arm.index()]
-                            .iter()
-                            .map(move |l| (arm, l))
-                    })
+                    .map(|(arm, li)| (arm, &self.junctions[junction.index()].lanes[arm.index()][li]))
                     .filter(|(arm, lane)| {
                         let head_blocked = blocked
                             && lane.queue.front().is_some_and(|v| {
@@ -808,24 +800,28 @@ impl Interchange {
             let sig = signals[j.index()];
             let ji = j.index();
             let mut crossed = ArmSet::EMPTY;
+            let released_arms = sig.release.arms();
             for arm in Arm::ALL {
-                let released = sig.release.contains(arm);
-                if released && !self.junctions[ji].was_released.contains(arm) {
-                    // 放行剛開始：每條車道的第一輛都要等一個間隔才起步
-                    for lane in &mut self.junctions[ji].lanes[arm.index()] {
-                        lane.since_release_s = 0;
-                    }
-                }
-                if !released {
-                    continue;
-                }
                 for li in 0..lane_count(j, arm) {
                     let lane = &mut self.junctions[ji].lanes[arm.index()][li];
+                    // 這條車道有沒有任何一條動線在放行；沒有就歸零，下次亮起第一輛要等一個間隔
+                    let open = lane_dests(j, arm)[li]
+                        .iter()
+                        .any(|&d| sig.release.contains(arm, d));
+                    if !open {
+                        lane.since_release_s = 0;
+                        continue;
+                    }
                     lane.since_release_s = (lane.since_release_s + 1).min(cap);
                     let since = lane.since_release_s;
                     let Some(front) = lane.queue.front().copied() else {
                         continue;
                     };
+
+                    // 隊首車的動線沒有放行：整條車道被擋（混合車道被前車擋住）
+                    if !sig.release.contains(arm, front.dest) {
+                        continue;
+                    }
 
                     // 救護車在隊首且放行中：立刻通過，不受放行間隔、連接段容量限制
                     if front.kind == VehicleKind::Ambulance {
@@ -848,7 +844,7 @@ impl Interchange {
                     if layout == Layout::Before
                         && is_crossing(j, arm, front.dest)
                         && let Some(partner) = crossing_partner(arm)
-                        && sig.release.contains(partner)
+                        && released_arms.contains(partner)
                         && crossing_queued[ji][partner.index()]
                     {
                         need = need.max(self.cfg.weave_headway_s);
@@ -873,7 +869,6 @@ impl Interchange {
                     self.depart(j, arm, li, front, t, out);
                 }
             }
-            self.junctions[ji].was_released = sig.release;
             if crossed.contains(Arm::Frontage) && crossed.contains(Arm::OffRamp) {
                 self.junctions[ji].weaving_conflicts += 1;
                 out.weaving_conflicts += 1;
@@ -940,9 +935,10 @@ impl Interchange {
         v.dest = v.next_dest;
         self.junctions[j.index()].stats.arrived += u64::from(v.kind == VehicleKind::Car);
         if v.kind == VehicleKind::Ambulance {
-            // 救護車一律停在 0 號車道隊首（前車讓道）
-            v.lane = 0;
-            self.junctions[j.index()].lanes[arm.index()][0]
+            // 救護車停在能走它去向的車道的隊首（前車讓道）
+            let lane = lanes_for(j, arm, v.dest).first().copied().unwrap_or(0);
+            v.lane = lane as u8;
+            self.junctions[j.index()].lanes[arm.index()][lane]
                 .queue
                 .push_front(v);
         } else {
@@ -1053,6 +1049,7 @@ fn draw_dest(probs: &[(Dest, f64)], u: f64) -> Dest {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::geo::{LEFT_PHASE_KEY, is_left_turn};
     use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
     fn sim(seed: u64, scenario: Scenario) -> Interchange {
@@ -1073,28 +1070,34 @@ mod tests {
         }
     }
 
+    /// 放行這些來向的全部動線。W、E 的動線表只有去向不同（往西／往東），聯集對任一路口都等於它自己的動線。
+    fn rel_moves(arms: &[Arm]) -> MoveSet {
+        arms.iter().fold(MoveSet::EMPTY, |acc, &a| {
+            acc.union(MoveSet::from_arm(Junction::W, a))
+                .union(MoveSet::from_arm(Junction::E, a))
+        })
+    }
+
     fn rel(arms: &[Arm]) -> ReleaseSignal {
         ReleaseSignal {
-            release: ArmSet::from_arms(arms),
+            release: rel_moves(arms),
             ped_hold: false,
         }
     }
 
     /// 簡單的固定號誌：每個時相輪流綠燈 30 秒，中間 4 秒不放行；兩個路口同步。
     fn program(t: u32, layout: Layout) -> [ReleaseSignal; 2] {
-        let ps = phases(Junction::W, layout);
         let slot = 34u32;
-        let cycle = slot * ps.len() as u32;
+        let cycle = slot * phases(Junction::W, layout).len() as u32;
         let p = ((t % cycle) / slot) as usize;
-        let release = if t % slot < 30 {
-            ps[p].arms
-        } else {
-            ArmSet::EMPTY
-        };
-        [ReleaseSignal {
-            release,
+        Junction::ALL.map(|j| ReleaseSignal {
+            release: if t % slot < 30 {
+                phases(j, layout)[p].moves
+            } else {
+                MoveSet::EMPTY
+            },
             ped_hold: false,
-        }; 2]
+        })
     }
 
     fn all_released() -> [ReleaseSignal; 2] {
@@ -1436,7 +1439,7 @@ mod tests {
         let sig = |hold: bool| {
             [
                 ReleaseSignal {
-                    release: ArmSet::from_arms(&[Arm::Frontage, Arm::OffRamp]),
+                    release: rel_moves(&[Arm::Frontage, Arm::OffRamp]),
                     ped_hold: hold,
                 },
                 ReleaseSignal::NONE,
@@ -1483,7 +1486,7 @@ mod tests {
         let mut s = empty(cfg_layout(Layout::After));
         s.place(Junction::E, Arm::OffRamp, Dest::East);
         let hold = ReleaseSignal {
-            release: ArmSet::of(Arm::OffRamp),
+            release: rel_moves(&[Arm::OffRamp]),
             ped_hold: true,
         };
         let outs = run(&mut s, 5, |_| [ReleaseSignal::NONE, hold]);
@@ -1728,7 +1731,7 @@ mod tests {
     }
 
     #[test]
-    fn 救護車_東西路線在_e_等紅燈時排在零號車道隊首() {
+    fn 救護車_東西路線在_e_等紅燈時排在能走往東的車道隊首() {
         let mut s = empty(SimConfig::default());
         for _ in 0..3 {
             s.place(Junction::E, Arm::Eb, Dest::East);
@@ -1749,9 +1752,15 @@ mod tests {
         let q = s.queued_vehicles();
         let first = q
             .iter()
-            .find(|(j, arm, v)| *j == Junction::E && *arm == Arm::Eb && v.lane == 0)
+            .find(|(j, arm, v)| {
+                *j == Junction::E
+                    && *arm == Arm::Eb
+                    && v.lane == lanes_for(Junction::E, Arm::Eb, Dest::East)[0] as u8
+            })
             .unwrap();
+        // E.Eb 的 0 號車道是左轉專用，救護車要往東直行，所以排進第一條能走往東的車道
         assert_eq!(first.2.kind, VehicleKind::Ambulance);
+        assert_eq!(first.2.lane, 1);
         // E 放行：救護車先走，後面的車依間隔
         let o = s.tick(&[ReleaseSignal::NONE, rel(&[Arm::Eb])]);
         assert!(o.events.iter().any(|e| matches!(
@@ -1915,7 +1924,7 @@ mod tests {
     #[test]
     fn 時相需求取關鍵車道_回堵的車道不算() {
         let mut s = empty(SimConfig::default());
-        // P1（Before）：Frontage 上國道 4 台（L0、L1 各 2）、OffRamp 右轉 3 台（L1 2、L2 1）
+        // side（Before）：Frontage 上國道 4 台（L0、L1 各 2）、OffRamp 右轉 3 台（L1 2、L2 1）
         for _ in 0..4 {
             s.place(Junction::W, Arm::Frontage, Dest::OnRamp);
         }
@@ -1926,15 +1935,19 @@ mod tests {
         for _ in 0..6 {
             s.place(Junction::W, Arm::Eb, Dest::East);
         }
-        assert_eq!(s.phase_demands(Junction::W, Layout::Before), vec![2, 2]);
-        // After：三個時相 {Eb,Wb}、{Frontage}、{OffRamp}
-        assert_eq!(s.phase_demands(Junction::W, Layout::After), vec![2, 2, 2]);
+        // 時相：main｜left（沒有左轉車）｜side
+        assert_eq!(s.phase_demands(Junction::W, Layout::Before), vec![2, 0, 2]);
+        // After：main｜left｜frontage｜off_ramp；下匝道右轉車在 left 時相只是搭便車，不計入 left 的需求
+        assert_eq!(
+            s.phase_demands(Junction::W, Layout::After),
+            vec![2, 0, 2, 2]
+        );
 
         // 讓 W.Eb 某車道排更長，確認取最長那條
         for _ in 0..3 {
             s.place(Junction::W, Arm::OffRamp, Dest::Surface);
         }
-        assert_eq!(s.phase_demands(Junction::W, Layout::After)[2], 3);
+        assert_eq!(s.phase_demands(Junction::W, Layout::After)[3], 3);
 
         // 連接段滿載：W.Eb 全是往東（通往連接段）的車道不算 → P0 需求 0；
         // 但 L3 隊首若是往平面道路就仍算
@@ -1972,6 +1985,172 @@ mod tests {
         assert_eq!(s.phase_demands(Junction::W, Layout::Before)[0], 3);
     }
 
+    // ---- 動線級放行（左轉專用時相與右轉箭頭）----
+
+    /// W 在某時相的放行（E 全紅）。
+    fn w_phase(layout: Layout, phase: usize) -> [ReleaseSignal; 2] {
+        [
+            ReleaseSignal {
+                release: phases(Junction::W, layout)[phase].moves,
+                ped_hold: false,
+            },
+            ReleaseSignal::NONE,
+        ]
+    }
+
+    #[test]
+    fn 左轉時相只放行左轉與兩條右轉_其他動線被擋() {
+        let mut s = empty(cfg_layout(Layout::After));
+        for (arm, dest) in [
+            (Arm::Wb, Dest::Surface),
+            (Arm::Wb, Dest::West),
+            (Arm::Frontage, Dest::West),
+            (Arm::Frontage, Dest::Surface),
+            (Arm::Frontage, Dest::OnRamp),
+            (Arm::OffRamp, Dest::West),
+            (Arm::OffRamp, Dest::Surface),
+            (Arm::Eb, Dest::East),
+        ] {
+            for _ in 0..2 {
+                s.place(Junction::W, arm, dest);
+            }
+        }
+        let outs = run(&mut s, 20, |_| w_phase(Layout::After, 1));
+        let mut seen = BTreeSet::new();
+        for d in outs.iter().flat_map(|o| &o.departures) {
+            seen.insert((d.arm.index(), d.dest.code()));
+        }
+        let want: BTreeSet<_> = [
+            (Arm::Wb, Dest::Surface),
+            (Arm::Frontage, Dest::West),
+            (Arm::OffRamp, Dest::West),
+        ]
+        .into_iter()
+        .map(|(a, d)| (a.index(), d.code()))
+        .collect();
+        assert_eq!(seen, want, "left 時相只該有左轉與兩條右轉駛離");
+    }
+
+    #[test]
+    fn 混合車道隊首的動線沒放行_整條車道被擋() {
+        let mut s = empty(cfg_layout(Layout::After));
+        // 平面側車道 L2 能走往平面道路與右轉往西：前面兩台往平面道路（L1、L2 各一），L2 後面再排一台右轉
+        s.place(Junction::W, Arm::Frontage, Dest::Surface);
+        s.place(Junction::W, Arm::Frontage, Dest::Surface);
+        s.place(Junction::W, Arm::Frontage, Dest::West);
+        let lanes = s.lane_queues(Junction::W)[Arm::Frontage.index()].clone();
+        assert_eq!(lanes, vec![0, 1, 2]);
+        // left 時相只放行右轉，L2 隊首要往平面道路：後面那台右轉被擋住
+        let outs = run(&mut s, 12, |_| w_phase(Layout::After, 1));
+        assert!(
+            departure_times(&outs, Junction::W, Arm::Frontage, Dest::West).is_empty(),
+            "被前車擋住的右轉不能走"
+        );
+        // frontage 時相：前車先走，右轉跟著走
+        let outs = run(&mut s, 12, |_| w_phase(Layout::After, 2));
+        assert_eq!(
+            departure_times(&outs, Junction::W, Arm::Frontage, Dest::West).len(),
+            1
+        );
+    }
+
+    #[test]
+    fn 同來向別的動線先亮_也要重新等一個間隔() {
+        let mut s = empty(cfg_layout(Layout::After));
+        s.place(Junction::W, Arm::Wb, Dest::West);
+        // 先放行左轉 10 秒（Wb 這個來向一直在放行），緊接著放行直行：直行車道要等一個間隔，不能立刻走
+        let outs = run(&mut s, 14, |t| {
+            if t < 10 {
+                w_phase(Layout::After, 1)
+            } else {
+                w_phase(Layout::After, 0)
+            }
+        });
+        assert_eq!(
+            departure_times(&outs, Junction::W, Arm::Wb, Dest::West),
+            vec![11],
+            "直行綠燈第一秒是 t=10，要等 2 秒間隔：t=11 才駛離"
+        );
+    }
+
+    #[test]
+    fn 右轉箭頭沿用右轉匯入間隔與行人觸動() {
+        let cfg = SimConfig {
+            right_merge_headway_after_s: 3,
+            ..cfg_layout(Layout::After)
+        };
+        let mut s = empty(cfg.clone());
+        s.place(Junction::W, Arm::OffRamp, Dest::West);
+        let outs = run(&mut s, 8, |_| w_phase(Layout::After, 1));
+        assert_eq!(
+            departure_times(&outs, Junction::W, Arm::OffRamp, Dest::West),
+            vec![2],
+            "右轉匯入間隔 3 秒：第 3 秒（t=2）駛離"
+        );
+        // 行人觸動：left 時相裡的右轉也停，左轉照常
+        let mut s = empty(cfg);
+        s.place(Junction::W, Arm::OffRamp, Dest::West);
+        s.place(Junction::W, Arm::Frontage, Dest::West);
+        s.place(Junction::W, Arm::Wb, Dest::Surface);
+        let outs = run(&mut s, 12, |_| {
+            let mut sig = w_phase(Layout::After, 1);
+            sig[0].ped_hold = true;
+            sig
+        });
+        assert!(departure_times(&outs, Junction::W, Arm::OffRamp, Dest::West).is_empty());
+        assert!(departure_times(&outs, Junction::W, Arm::Frontage, Dest::West).is_empty());
+        assert_eq!(
+            departure_times(&outs, Junction::W, Arm::Wb, Dest::Surface).len(),
+            1
+        );
+    }
+
+    #[test]
+    fn 整段模擬中左轉車只在左轉時相駛離() {
+        for layout in Layout::ALL {
+            let cfg = SimConfig {
+                volume: 1.5,
+                ..cfg_layout(layout)
+            };
+            let mut s = Interchange::new(cfg, 20_261_222, Scenario::PeakAsymmetric);
+            let outs = run(&mut s, 3000, |t| program(t, layout));
+            // program：每 34 秒一個時相，時相 1＝left
+            let mut left_total = 0;
+            for o in &outs {
+                for d in &o.departures {
+                    if is_left_turn(d.junction, d.arm, d.dest) {
+                        let ps = phases(d.junction, layout);
+                        let slot = (d.departure_s % (34 * ps.len() as u32)) / 34;
+                        assert_eq!(ps[slot as usize].key, "left", "t={}", d.departure_s);
+                        left_total += 1;
+                    }
+                }
+            }
+            assert!(left_total > 20, "{layout:?} 左轉駛離只有 {left_total} 輛");
+        }
+    }
+
+    #[test]
+    fn 時相需求只看主要動線所在的車道() {
+        let mut s = empty(cfg_layout(Layout::After));
+        // 被供車來向：左轉 5 台（L0）、直行 3 台（L1、L2）
+        for _ in 0..5 {
+            s.place(Junction::W, Arm::Wb, Dest::Surface);
+        }
+        for _ in 0..3 {
+            s.place(Junction::W, Arm::Wb, Dest::West);
+        }
+        // 下匝道右轉 4 台：在 left 時相只是搭便車，需求算在 off_ramp
+        for _ in 0..4 {
+            s.place(Junction::W, Arm::OffRamp, Dest::West);
+        }
+        let d = s.phase_demands(Junction::W, Layout::After);
+        assert_eq!(d[0], 2, "main：直行 3 台分兩條車道，關鍵車道 2 台");
+        assert_eq!(d[1], 5, "left：只看左轉車道");
+        assert_eq!(d[2], 0);
+        assert_eq!(d[3], 2, "off_ramp：右轉 4 台分兩條車道");
+    }
+
     // ---- 驗算 ----
 
     /// 用公式算某進入點某去向的關鍵車道 v/c（一個週期內每條車道的到達台數 ÷ 一個綠燈能放行的台數）。
@@ -2004,8 +2183,11 @@ mod tests {
 
     fn critical_vc(layout: Layout, scenario: Scenario) -> (f64, (Junction, Arm, Dest)) {
         let cfg = cfg_layout(layout);
-        // 固定配時每時相綠 30、黃 3、全紅 1：每時相 34 秒
-        let cycle = 34.0 * phases(Junction::W, layout).len() as f64;
+        // 固定配時：一般時相綠 30、左轉專用時相綠 15（`fixed_left_green_s`），各加黃 3、全紅 1
+        let cycle: f64 = phases(Junction::W, layout)
+            .iter()
+            .map(|p| if p.key == LEFT_PHASE_KEY { 15.0 } else { 30.0 } + 4.0)
+            .sum();
         let mut best = (0.0, (Junction::W, Arm::Eb, Dest::East));
         for (j, arm) in ENTRY_POINTS {
             for (dest, p) in cfg.route_probs(j, arm) {
@@ -2025,7 +2207,9 @@ mod tests {
     fn 驗算_尖峰現況關鍵車道_vc_在一點零到一點一五() {
         let (vc, who) = critical_vc(Layout::Before, Scenario::PeakAsymmetric);
         println!("尖峰 Before 關鍵車道 v/c = {vc:.4}（{who:?}）");
-        assert!((1.0..=1.15).contains(&vc), "{vc} {who:?}");
+        // 原本（只有 2 個時相、週期 68 秒）的目標是 1.0–1.15；加了 15 秒的左轉專用時相後週期變 87 秒，
+        // 同樣的到達率下固定配時更過飽和（算出來約 1.40）。這是新模型的結果，不調到達率去湊舊目標。
+        assert!((1.0..=1.5).contains(&vc), "{vc} {who:?}");
         assert!(
             is_crossing(who.0, who.1, who.2),
             "關鍵動線應是交織動線 {who:?}"
@@ -2057,12 +2241,14 @@ mod tests {
     fn 驗算_離峰現況關鍵車道_vc_約零點五() {
         let (vc, who) = critical_vc(Layout::Before, Scenario::OffPeakBalanced);
         println!("離峰 Before 關鍵車道 v/c = {vc:.4}（{who:?}）");
-        assert!((0.4..=0.6).contains(&vc), "{vc} {who:?}");
+        // 週期 87 秒（原 68 秒）：原本約 0.5，現在約 0.63
+        assert!((0.55..=0.7).contains(&vc), "{vc} {who:?}");
     }
 
     #[test]
     fn 驗算_尖峰改善後關鍵車道_vc_小於一() {
-        // 三時相週期 102 秒，每時相每車道仍可放行 15 輛
+        // 四時相週期 121 秒（原三時相 102 秒），每時相每車道仍可放行 15 輛。
+        // 原本的結果是 0.765；左轉專用時相多吃 19 秒週期後約 0.91，仍小於 1。
         let (vc, who) = critical_vc(Layout::After, Scenario::PeakAsymmetric);
         println!("尖峰 After 關鍵車道 v/c = {vc:.4}（{who:?}）");
         assert!(vc < 1.0, "{vc} {who:?}");

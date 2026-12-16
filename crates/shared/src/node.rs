@@ -249,7 +249,7 @@ pub fn all_red_signals(layout: crate::geo::Layout) -> [JunctionSignal; 2] {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::geo::{Arm, ArmSet, Layout};
+    use crate::geo::{Arm, Layout, MoveSet};
     use crate::traffic::TrafficSettings;
     use crate::types::{Direction, SignalState};
     use crate::wire::DownCommand;
@@ -394,9 +394,9 @@ mod tests {
                 SignalState::AllRed { remaining: 1 },
                 0,
             ),
-            JunctionSignal::new(Junction::E, Layout::After, SignalState::green(2, 30), 0),
+            JunctionSignal::new(Junction::E, Layout::After, SignalState::green(3, 30), 0),
         ];
-        assert_eq!(rev[1].release, ArmSet::of(Arm::OffRamp));
+        assert_eq!(rev[1].release, MoveSet::from_arm(Junction::E, Arm::OffRamp));
         let mut n3 = node();
         for _ in 0..20 {
             n3.tick(0);
@@ -419,7 +419,7 @@ mod tests {
 
     #[test]
     fn 行人觸動停止右轉動線() {
-        // After：W 時相 1＝平面側車道、時相 2＝下匝道。ped_hold 時 (Frontage/OffRamp, West) 不放行。
+        // After：W 時相 2＝平面側車道、時相 3＝下匝道。ped_hold 時 (Frontage/OffRamp, West) 不放行。
         let run = |ped: u8| {
             let mut n = node();
             for _ in 0..30 {
@@ -432,7 +432,7 @@ mod tests {
                     JunctionSignal::new(
                         Junction::W,
                         Layout::After,
-                        SignalState::green(if (i / 10) % 2 == 0 { 1 } else { 2 }, 30),
+                        SignalState::green(if (i / 10) % 2 == 0 { 2 } else { 3 }, 30),
                         ped,
                     ),
                     red()[1],
@@ -551,7 +551,7 @@ mod tests {
 
         // controller 還沒看到確認前會重送同一批指令，不能重複套用
         let off_ramp_green =
-            JunctionSignal::new(Junction::W, Layout::After, SignalState::green(2, 10), 0);
+            JunctionSignal::new(Junction::W, Layout::After, SignalState::green(3, 10), 0);
         n.apply_ack(&ack(2, [off_ramp_green, red()[1]], cmds));
         let t = n.tick(0);
         assert!(
