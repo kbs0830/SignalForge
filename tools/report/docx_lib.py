@@ -119,7 +119,7 @@ def cell_borders(cell, **kw):
     tcPr.append(b)
 
 
-def table(doc, header, rows, widths_cm, size=10.5, align=None):
+def table(doc, header, rows, widths_cm, size=10.5, align=None, keep=None):
     """align: 每欄 'l'/'c'/'r'。表頭灰底、跨頁重複、列不斷開。"""
     t = doc.add_table(rows=1, cols=len(header))
     t.style = "Table Grid"
@@ -151,6 +151,18 @@ def table(doc, header, rows, widths_cm, size=10.5, align=None):
     lay = OxmlElement("w:tblLayout"); lay.set(qn("w:type"), "fixed"); tblPr.append(lay)
     for i, col in enumerate(t.columns):
         col.width = Cm(widths_cm[i])
+    if keep is None:
+        keep = len(rows) <= 9  # 短表不要被分頁切開：除最後一列外，每格段落都接著下一列
+    if not keep:  # 長表可以跨頁，但表頭與第一列要在一起，不能表頭單獨留在頁底
+        for r in t.rows[:2]:
+            for c in r.cells:
+                for p in c.paragraphs:
+                    p.paragraph_format.keep_with_next = True
+    if keep:
+        for r in t.rows[:-1]:
+            for c in r.cells:
+                for p in c.paragraphs:
+                    p.paragraph_format.keep_with_next = True
     for r in t.rows:
         trPr = r._tr.get_or_add_trPr()
         cs = OxmlElement("w:cantSplit"); cs.set(qn("w:val"), "true"); trPr.append(cs)

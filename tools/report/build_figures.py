@@ -236,7 +236,47 @@ def fig_lab_b():
     save(fig, "fig_lab_b.png")
 
 
+def fig_h3():
+    """瀏覽器實際用的協定表。資料來自 capture_shots.js --only devtools_h3 寫的 h3-meta.json
+    （Performance API 的 nextHopProtocol 與 CDP 的回應協定）。不是開發者工具截圖。沒有該檔就不畫。"""
+    import json
+    f = FIG / "h3-meta.json"
+    if not f.exists():
+        return
+    j = json.loads(f.read_text(encoding="utf-8"))
+    rounds = j["rounds"]
+    labels = [("/", "首頁文件"), ("/input-*.css", "樣式表 css"), ("/signalforge-dashboard-*.js", "前端 js"),
+              ("/signalforge-dashboard-*_bg.wasm", "前端 wasm"), ("/api/geometry", "GET /api/geometry"),
+              ("/api/state", "GET /api/state"), ("/api/experiments", "GET /api/experiments"), ("/api/health", "GET /api/health（每次載入 3 筆）")]
+
+    def protos(path, rs):
+        out = []
+        for r in rs:
+            out += [r["nav"]] if path == "/" else [x["proto"] for x in r["res"] if x["path"] == path]
+        return "、".join(sorted(set(out))) if out else "沒有紀錄"
+
+    rows = [[lab, protos(path, rounds[:1]), protos(path, rounds[1:])] for path, lab in labels]
+    sse = j["cdp_by_path"].get("SSE /api/stream", {})
+    # SSE 連線不結束，Performance API 不列，協定改取 CDP 的回應事件（5 次載入各一條，全部同一種）
+    rows.append(["GET /api/stream（SSE）", "、".join(sorted(sse)), "、".join(sorted(sse))])
+    fig, ax = plt.subplots(figsize=(9.6, 0.37 * (len(rows) + 0.6)))
+    ax.axis("off")
+    tb = ax.table(cellText=rows, colLabels=["請求", "第 1 次載入", "重新整理（第 2 至 5 次）"], loc="upper center",
+                  cellLoc="center", colWidths=[0.46, 0.24, 0.30])
+    tb.auto_set_font_size(False); tb.set_fontsize(10.5); tb.scale(1, 1.55)
+    for (r, c), cell in tb.get_celld().items():
+        cell.set_edgecolor(C_GREY); cell.set_linewidth(0.8)
+        if r == 0:
+            cell.set_facecolor(C_BG); cell.set_text_props(fontweight="bold")
+        elif c == 0:
+            cell._loc = "left"; cell.PAD = 0.03
+        elif cell.get_text().get_text().startswith("h3"):
+            cell.set_text_props(color=C_GREEN, fontweight="bold")
+    ax.set_title("%s，%s，Performance API 的 nextHopProtocol" % (j["base_host"], j["browser"].split("（")[0]), fontsize=10, color=C_GREY, pad=4)
+    save(fig, "shot_devtools_h3.png")
+
+
 if __name__ == "__main__":
-    for f in (fig_phases, fig_arch, fig_bench, fig_payload, fig_export, fig_wait, fig_conflict_amb, fig_overload, fig_lab_a, fig_lab_b):
+    for f in (fig_phases, fig_arch, fig_bench, fig_payload, fig_export, fig_wait, fig_conflict_amb, fig_overload, fig_lab_a, fig_lab_b, fig_h3):
         f()
     print("figures ->", FIG)
