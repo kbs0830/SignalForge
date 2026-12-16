@@ -92,7 +92,8 @@ select,input[type=number]{width:100%;min-height:44px;padding:.3rem .6rem;border-
 .btn.caution{border-bottom:4px solid var(--yellow);font-weight:700}
 .btn.danger{border:2px solid var(--red);color:var(--red);font-weight:700}
 .btn.danger:hover:not(:disabled){background:#fff;border-color:var(--red)}
-.btn.danger.armed{background:var(--red);color:#fff;border-color:var(--red)}
+/* 待確認時滑鼠一定還停在按鈕上，所以 hover 也要維持紅底，否則白字會落在白底上看不見 */
+.btn.danger.armed,.btn.danger.armed:hover:not(:disabled){background:var(--red);color:#fff;border-color:var(--red)}
 .actions{display:flex;flex-wrap:wrap;gap:10px 12px;align-items:center;margin-top:14px}
 .msg{font-size:15px;min-height:1.5em;margin:8px 0 0;font-family:var(--num);overflow-wrap:anywhere}
 .actions .msg{margin:0}
