@@ -211,7 +211,7 @@ def placeholder(doc, text_lines, height_cm=6.0, width_cm=14.5):
 def fig_or_shot(doc, key, shots, kind_n, caption_text, width_cm=14.5, height_cm=6.0):
     """有 figures/shot_<key>.png 就放圖，否則放版位。回傳 True 表示是版位。"""
     f = FIG / f"shot_{key}.png"
-    name, url, view, _ = shots[key]
+    name, url, view = shots[key][:3]
     if f.exists():
         picture(doc, f, width_cm)
         ph = False

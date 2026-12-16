@@ -9,7 +9,7 @@ from docx.oxml.ns import qn
 from docx.shared import Cm, Pt
 
 import docx_lib as L
-from common import FIG, ROOT, d, exp, exp_meta, raw, read_members
+from common import FIG, ROOT, d, exp, exp_meta, exp_prev, exp_range, exp_route, exp_routes, raw, read_members
 from issues_table import ISSUES
 from shots import SHOTS
 
@@ -89,9 +89,20 @@ def build(out, pages=None):
     H1("1　摘要")
     tl = exp_meta()["tally"]
     pk = lambda lay, m, f="avg_wait": exp("peak_asymmetric", lay, m, f)
+    rec = raw()["recover"]["rows"]
+    LP = raw()["leftphase"]["tables"]
+    lp_longer = sum(1 for dur in ("600", "3600") for sc in LP[dur] for lay in LP[dur][sc]
+                    if LP[dur][sc][lay]["smart"]["left_wait"] > LP[dur][sc][lay]["fixed"]["left_wait"])
     P(f"我們做的是一套以高雄中正路交流道為場景的智慧號誌系統。從感知層到網頁畫面，全部用 Rust 寫。Raspberry Pi 3B 模擬整座交流道的車流，用 CoAP over DTLS 1.3 加 CBOR 每秒上報各車道排隊，桌機上的邊緣控制器依排隊長度決定綠燈秒數，再用 SSE 把結果推到公開網址 {d('meta.url')} 的儀表板。")
     P(f"網路層是這次的主軸，量到的數字如下。同一筆排隊上報，CBOR 是 {d('payload.cbor_b')} 位元組，JSON 要 {d('payload.json_b')} 位元組。在 Pi 網卡上擷取 {d('net.capture_s')} 秒、{d('net.datagrams')} 個 datagram，明文的應用資料是 {d('net.plain_app')} 筆。Pi 上的服務停掉後 {d('net.offline_s')} 秒被判定離線，重啟後 {d('net.recover_s')} 秒恢復在線。")
-    P(f"對照實驗用 2 個情境、2 種路口配置、5 個事先固定的亂數種子，每次模擬 600 秒。智慧配時的平均等待在 {tl['smart_total']} 次比較裡有 {tl['smart_shorter']} 次比固定配時短，救護車平均通過約 2 至 3 秒，固定配時是 12 或 41 秒。改善方案讓交織衝突在 {tl['weave_total']} 次模擬裡全部歸零，可是整體平均等待在 {tl['after_pairs']} 次比較裡有 {tl['after_longer']} 次變長，例如尖峰、固定配時從 {pk('before','fixed'):.1f} 秒變成 {pk('after','fixed'):.1f} 秒。這個代價我們照實寫進報告。")
+    red = lambda sc, lay: 1 - exp(sc, lay, "smart", "avg_wait") / exp(sc, lay, "fixed", "avg_wait")
+    pr = [red("peak_asymmetric", "before"), red("peak_asymmetric", "after"), red("off_peak_balanced", "before"), red("off_peak_balanced", "after")]
+    amb = [exp(sc, lay, "smart", "amb_avg") for sc in ("peak_asymmetric", "off_peak_balanced") for lay in ("before", "after")]
+    amb_lo, amb_hi = min(amb), max(amb)
+    P(f"對照實驗用 2 個情境、2 種路口配置、5 個事先固定的亂數種子（共 20 組），每次模擬 600 秒。號誌是以車流動線為單位放行的：現況 3 個時相、改善後 4 個時相，兩者都有左轉專用時相，改善後的左轉時相另外讓兩條右轉動線用箭頭燈一起走。結果有兩半。")
+    P(f"第一，標誌標線（改善後的車道配置）：交織衝突在 {tl['weave_total']} 組改善後的模擬全部歸零，現況尖峰是 {pk('before','fixed','weaving'):.1f} 次、離峰 {exp('off_peak_balanced','before','fixed','weaving'):.1f} 次。西側下匝道右轉中正一路的等待，尖峰固定配時從 {exp_route('peak_asymmetric','before','fixed','w_off_ramp_right'):.1f} 秒降到 {exp_route('peak_asymmetric','after','fixed','w_off_ramp_right'):.1f} 秒。這是標線與分流做到的，智慧配時做不到：現況配置下智慧配時的交織衝突是 {pk('before','smart','weaving'):.1f} 次，和固定配時的 {pk('before','fixed','weaving'):.1f} 次差不多。")
+    P(f"第二，燈號控制：智慧配時的平均等待在 {tl['smart_total']} 次比較裡有 {tl['smart_shorter']} 次比固定配時短，五種子平均少 {min(pr)*100:.0f}% 到 {max(pr)*100:.0f}%；救護車平均通過 {amb_lo:.1f} 到 {amb_hi:.1f} 秒，固定配時是 {exp('peak_asymmetric','before','fixed','amb_avg'):.0f}（現況）或 {exp('peak_asymmetric','after','fixed','amb_avg'):.0f}（改善後）秒。車流暴增 200% 十分鐘再回到 100%，智慧配時 {sum(1 for lay in rec for r in rec[lay] if r['smart']['calm_s'] is not None)} 次全部回到平常水位，固定配時 {sum(1 for lay in rec for r in rec[lay])} 次只有 {sum(1 for lay in rec for r in rec[lay] if r['fixed']['calm_s'] is not None)} 次。")
+    P(f"代價我們照實寫。改善後的整體平均等待在 {tl['after_pairs']} 組比較裡有 {tl['after_longer']} 組比現況長，例如尖峰固定配時從 {pk('before','fixed'):.1f} 秒變成 {pk('after','fixed'):.1f} 秒。智慧配時沒有減少現況的交織衝突。左轉車自己的等待在智慧配時下，8 格裡有 {lp_longer} 格比固定配時長。")
     lane = d("lab.lane")
     P(f"路口實驗室是另一個通用的微觀模型，用來比較標誌標線與燈號控制。左轉專用道讓平均延滯從 {lane[0][2]} 秒降到 {lane[1][2]} 秒，保護式左轉的延滯約是許可式的兩倍。這個模型的參數大多是模型假設，有些差異只反映假設，不能當成設計有效的證據，文中分開標示。")
 
@@ -100,7 +111,8 @@ def build(out, pages=None):
     P("高雄的中正路交流道，中山高速公路在上面以高架通過，中正一路從底下穿過。高雄市政府交通局公開了一張改善構想圖，我們的場景就是照這張圖和它的文字說明做的。")
     P("問題出在西側路口。北來向有兩股車流，一股是平面側車道，一股是下匝道。交通局的調查說明，下匝道下來的車約有 60% 要右轉進中正一路，平面側車道的車往南約有 75% 要左偏，直行上國道。兩股車流在路口前很短的距離內互相交織。構想圖提出的改善有彩色標線、實體分隔島、加長右轉匯入段、斜坡道的行人觸動號誌，還有把號誌拆成分流時相。")
     P("我們沒有到現場量車，所以 60% 與 75% 是照公開資料寫進模擬的假設值。路口的車道數與每條車道的用途，是我們從構想圖上判讀的，圖的解析度只夠看出大概，這部分在文中標為判斷值。")
-    P("我們想回答三個問題。第一，分隔島加分流時相能不能把交織消掉，代價是什麼。第二，依排隊長度動態調整的智慧配時，比固定配時好多少，在什麼情況下沒有優勢。第三，整套東西能不能當成一個真正的 IoT 系統來做，有實體的感知設備、有加密的裝置通訊、有公開的即時網頁，不只是在電腦裡跑模擬。第三點和課程要求的網路層主軸直接相關，所以報告的重心放在通訊那一段。")
+    P("另外，現場的中正路有左轉專用時相，而我們一開始的號誌只分來向，左轉車與對向直行車在同一個綠燈放行，畫面上左轉車直接穿過對向車流，這個缺陷記在問題紀錄 #35。現在的模型把放行單位改成動線（來向加去向），加入左轉專用時相。要先講清楚：我們沒有取得交通局的時制計畫，時相的順序與左轉綠燈 15 秒都是模型假設；改善後的左轉時相讓下匝道右轉與平面側車道右轉用箭頭燈一起放行，這是我們自己的設計，不是交通局方案的內容，也不是現場現況。")
+    P("我們想回答三個問題。第一，標誌標線的改善（分隔島、分流時相、右轉箭頭）能不能把交織消掉，代價是什麼。第二，燈號控制的影響：依排隊長度動態調整的智慧配時，比固定配時好多少，在什麼情況下沒有優勢。第三，整套東西能不能當成一個真正的 IoT 系統來做，有實體的感知設備、有加密的裝置通訊、有公開的即時網頁，不只是在電腦裡跑模擬。第三點和課程要求的網路層主軸直接相關，所以報告的重心放在通訊那一段。前兩點合起來，就是這份報告要讓讀者帶走的結論：標誌標線與燈號控制，各自決定了路口的哪一件事。")
 
     # ---------- 3 架構 ----------
     H1("3　系統架構")
@@ -112,6 +124,8 @@ def build(out, pages=None):
         ["應用層", "號誌狀態機、兩路口協調配時、實驗引擎、儀表板", "桌機與瀏覽器", "Axum、SQLite、DuckDB、Leptos WASM"],
     ], [2.0, 6.4, 3.6, 3.7])
     FIGURE("fig_arch.png", "系統架構與三段通訊")
+    SHOT("dash_desktop", 14.5, 7.0)
+    SHOT("dash_mobile", 4.6, 10.0)
     P("資料流是這樣走的。Pi 每秒用 CoAP 把各車道的排隊數送到桌機，傳輸層是 DTLS 1.3，內容用 CBOR 編碼。桌機上的控制器收到後做配時決策，並在同一筆回應裡把目前燈號、要切換的情境和重置指令帶回給 Pi，Pi 依燈號放行車輛。控制器同時把狀態推給瀏覽器，用的是 SSE。瀏覽器經由 Cloudflare Tunnel 連到公開網址，桌機沒有對外開任何埠。")
     P("下行指令放在 CoAP 回應裡，沒有另外開一條通道。好處是連線永遠由 Pi 主動發起，Pi 在 NAT 後面也能通。代價是燈號最多晚一秒到 Pi，我們的模擬是一秒一個 tick，這個延遲可以接受。")
     H2("3.2　為什麼不用 WebSocket 與 MQTT")
@@ -144,6 +158,7 @@ def build(out, pages=None):
     H2("4.2　裝置段：CoAP、DTLS 1.3 與 CBOR")
     P("Pi 對桌機有三個 CoAP 資源。/sensors/queue 每秒一次，上報各車道排隊。/sensors/event 在事件發生時送，像救護車和行人按鈕。/sensors/health 每 10 秒一次，回報健康狀態。每秒的排隊上報帶遞增的序號，晚到的封包會被丟掉，避免排隊數字倒退。事件與健康回報用 RFC 7252 的退避重傳，排隊上報不重傳，因為過時的數字重傳沒有意義。")
     P("加密的部分，規格要求 DTLS 1.3 而且不能降級。我們用純 Rust 的 dimpl 0.9.0，只呼叫它的 DTLS 1.3 建構子，關掉全部 1.2 的加密套件，握手完成後再檢查一次協商的版本。選之前我們先確認它真的支援 1.3，不是只支援 1.2。dimpl 的 PSK 只支援 1.2，所以 1.3 不能用預先共享金鑰，我們改用 ECDSA P-256 自簽憑證，雙方互相驗證，並各自把對方憑證的 SHA-256 指紋釘死，指紋錯了握手就失敗。測試裡 DTLS 1.2 的 client 連不上，每個 datagram 重送兩次也只會交付一次。")
+    P("應用層訊息有版本欄位 PROTO_VER。2026-12-16 把下行的放行資訊從「來向遮罩」改成「動線集合」，這是不相容的改版，PROTO_VER 從 2 變成 3。版本不合的封包一律丟棄、回 4.00、計數，不嘗試解碼，也沒有保留舊格式的路徑，和 DTLS 不降級是同一個原則。換版時先換 controller，舊版 Pi 的上報被回 4.00，再換 Pi，新版握手成功後恢復上線。")
     P(f"CBOR 對 JSON 的大小用專案真實的 QueueReport 量。一般情況（尖峰、改善後、第 300 秒）CBOR {d('payload.cbor_b')} B，JSON {d('payload.json_b')} B，JSON 是 CBOR 的 {d('payload.ratio')} 倍。最壞情況（26 條車道全部排 300 台以上）CBOR {d('payload.sat_cbor_b')} B，JSON {d('payload.sat_json_b')} B，超過我們定的單一訊息上限 {d('payload.limit_b'):,} B。早期單隊伍模型在 Pi 實機上量過，CBOR {d('payload.old_cbor')} B 對 JSON {d('payload.old_json')} B，約省八成。")
     FIGURE("fig_payload.png", "同一筆上報的 CBOR 與 JSON 大小", 11.5)
     P(f"光說有加密不夠，要有證據。Pi 上沒有 tcpdump，我們用 Python 的 raw socket 自己寫了擷取程式。在 Pi 的網卡上擷取 {d('net.capture_s')} 秒，共 {d('net.datagrams')} 個 datagram，裡面包含一次完整的重新握手。明文的只有握手的 ClientHello（兩個，第二個帶 cookie）、HelloRetryRequest 和 ServerHello，supported_versions 提供與選定的都只有 0xFEFC，也就是 DTLS 1.3。握手後全部是密文，明文的應用資料是 {d('net.plain_app')} 筆，把 sensors、queue、event、health 這些字串拿去搜，出現 0 次。")
@@ -171,15 +186,28 @@ def build(out, pages=None):
     # ---------- 5 智慧號誌 ----------
     H1("5　智慧號誌控制")
     P("號誌這一塊是整座交流道，有西側路口 W 與東側路口 E，兩者之間是中正一路在高速公路底下的連接段，約 60 到 70 公尺，行駛時間 8 秒。每個路口各有一台狀態機。")
-    H2("5.1　固定配時與智慧配時")
-    P("固定配時是對照組。每個時相綠燈 30 秒，加黃燈 3 秒、全紅 1 秒，輪流走。改善前只有 2 個時相（中正一路東西向，以及北、南來向全部），一個週期 68 秒。改善後是 3 個時相（東西向、平面側車道、下匝道），週期 102 秒。東側路口比西側晚 10 秒，約等於連接段的行駛時間。固定模式不提供救護車優先，這是為了讓救護車通過時間成為兩個模式的差異指標。")
-    P("智慧配時依排隊決定綠燈秒數。時相的需求取該時相各來向的關鍵車道排隊台數，關鍵車道就是排最長的那一條，因為綠燈要放光的是最長的那條。綠燈秒數是 10 加上需求乘 2，限制在最短 10 秒與上限之間。綠燈秒數在時相開始時算一次，時相中不因排隊變化而延長，避免綠燈被無限拉長。需求是 0 的時相直接跳過。")
-    P("還有三條規則和兩個路口有關。第一是回堵感知：連接段占用達到容量時，要開進連接段的車道不計需求，免得把車放進塞滿的路段。第二是連接段優先：被連接段供車的來向排隊達到連接段容量的 60%，下一個綠燈優先給它所在的時相。第三是公平保護：被跳過的時相下一輪一定補上，不會被餓死。另外，別的時相需求超過 15 輛時可以提前切換，但必須先滿足最短綠燈 10 秒。")
-    H2("5.2　救護車、行人與離線")
+    H2("5.1　時相表：以動線為單位放行")
+    P("2026-12-16 之前，時相的放行單位是來向，左轉與對向直行的衝突沒有被模擬。現在放行單位是動線，也就是來向加去向。每個時相是一組互相不衝突的動線，衝突的判斷是我們自己用簡化幾何訂的（交叉或匯入同一個出口算衝突），沒有現場量測。測試保證任何時刻放行的動線兩兩不衝突，另有 1 萬秒的隨機操作也檢查同一件事。唯一刻意保留衝突的是現況的平面側車道與下匝道時相，因為那就是我們要呈現的交織問題。")
+    ph = raw()["phases"]
+    rows = []
+    for lay, ln in [("before", "現況"), ("after", "改善後")]:
+        for key, label, mv, g in ph[lay]:
+            rows.append([ln, f"{label}（{key}）", mv, f"{g}"])
+    TABLE("兩種配置的時相表（每個路口各一份，W、E 鏡像）", ["配置", "時相", "放行的動線", "固定配時綠燈（秒）"], rows, [1.8, 4.0, 7.2, 2.7], ["l", "l", "l", "c"], 10)
+    ar = raw()["arrival"]["cycle"]
+    P(f"固定配時是對照組。每個時相黃燈 3 秒、全紅 1 秒，輪流走。一般時相綠燈 {ar['fixed_green']} 秒，左轉專用時相綠燈 {ar['left_green']} 秒（這個秒數是模型假設）。現況 3 個時相，週期 {ar['before_new']} 秒；改善後 4 個時相，週期 {ar['after_new']} 秒；加入左轉專用時相之前分別是 {ar['before_old']} 與 {ar['after_old']} 秒。東側路口比西側晚 10 秒，約等於連接段的行駛時間。固定模式不提供救護車優先，這是為了讓救護車通過時間成為兩個模式的差異指標。")
+    FIGURE("fig_phases.png", "固定配時的時相與週期（現況 3 個時相、改善後 4 個時相）", 12.5)
+    P("這一節有三個要講清楚的假設。第一，時相的順序與左轉綠燈 15 秒是模型假設，我們沒有取得交通局的時制計畫。第二，右轉箭頭與左轉時相重疊是本專題的設計：下匝道右轉與平面側車道右轉只待在路口的一個角落，跟左轉、跟外部主線既不交叉、也不匯入同一個出口，所以能搭左轉時相的便車；它不是交通局方案的內容，也不是現場現況。第三，下匝道右轉與平面側車道右轉各有自己的右轉車道，改善後匯入段加長，我們把它們視為匯入而不是衝突，由右轉匯入間隔處理。")
+    SHOT("map_west_left", 14.0, 7.5)
+    SHOT("map_west_through", 14.0, 7.5)
+    H2("5.2　智慧配時的規則")
+    P("智慧配時依排隊決定綠燈秒數。時相的需求只看該時相主要動線所在的車道，取其中排最長的那一條，因為綠燈要放光的是最長的那條；混合車道整條算。左轉專用時相的需求就是左轉車道的排隊，搭便車的右轉不算需求。綠燈秒數是 10 加上需求乘 2，限制在最短 10 秒與上限 60 秒之間。綠燈秒數在時相開始時算一次，時相中不因排隊變化而延長，避免綠燈被無限拉長。需求是 0 的時相直接跳過，所以沒有左轉車排隊時，整個左轉專用時相會被省掉，這一點後面會看到它的代價。")
+    P("還有三條規則和兩個路口有關。第一是回堵感知：連接段占用達到容量時，要開進連接段的車道不計需求，免得把車放進塞滿的路段。第二是連接段優先：被連接段供車的來向排隊達到連接段容量的 60%，下一個綠燈優先給它。這個來向的直行在中正一路直行時相、左轉在左轉專用時相，所以規則是給該來向關鍵車道較長的那個時相，平手給直行，理由是左轉車道排滿會占用連接段的儲車位，不能被餓死。第三是公平保護：被跳過的時相下一輪一定補上，不會被餓死。另外，別的時相需求超過 15 輛、本時相需求已經在 15 輛以下時可以提前切換，但必須先滿足最短綠燈 10 秒。")
+    H2("5.3　救護車、行人與離線")
     P("救護車優先時，目前綠燈先轉黃燈 3 秒，全紅 1 秒，再給救護車的方向綠燈，最長 15 秒，收到通過訊號就提早結束，結束後補償被中斷的方向。往東的救護車要經過兩個路口，所以智慧模式逐路口請求優先，西側通過後，延遲一段時間再對東側請求，讓它到達時剛好是綠燈。")
     P("行人時相在改善前是一個全紅的專用時相，15 秒。改善後在西側路口，按下按鈕會讓兩條右轉動線停 12 秒，其他動線照常。感知層離線時，智慧模式退回固定秒數輪轉，這是失效安全，不是技術降級。")
-    H2("5.3　案例：智慧配時過載後退不回來")
-    P("這是報告前一天才修掉的缺陷，我們把它當成一個完整的案例寫下來。")
+    H2("5.4　案例：智慧配時過載後退不回來")
+    P("這是 2026-12-16 稍早修掉的缺陷，我們把它當成一個完整的案例寫下來。它發生在加入左轉專用時相之前（當時現況 2 個時相、改善後 3 個時相，週期 68 與 102 秒），本節的數字都是那一版的紀錄，不能和後面第 6 章的數字混用。加入左轉專用時相之後，過載恢復又重新量過，結果在 6.5 節。")
     H3("現象")
     P(f"正式站連續跑了約 {d('ctl.stuck_hours')} 小時，在改善後、尖峰、智慧配時、流量 100% 的設定下，西側到達 {d('ctl.stuck_arrival'):.2f} 輛每秒，通過只有 1.235 輛每秒，佇列只增不減，下匝道排到 1,261 輛，平均等待 {d('ctl.stuck_wait_s')} 秒。東西向綠燈倒數從 60 開始，但東西向的佇列只有十幾輛。")
     H3("查法與原因")
@@ -188,57 +216,116 @@ def build(out, pages=None):
     H3("處理與結果")
     P("修法有兩點。提前切換多加一個條件，本時相的需求已經不擠（15 輛以下）才切，兩邊都擠就各自把照需求算好的綠燈走完。連接段優先只決定順序與免被提前切換，綠燈秒數照公式算，清空了照樣提早結束。")
     P(f"過載 200% 跑 10 分鐘之後，改善後配置的智慧配時，修正前 2 小時內沒退回，結束時還排 {d('ctl.overload_old_queue_end')} 輛，修正後約 {d('ctl.overload_new_smart_after_min')} 分鐘退回平常水準。現況配置從 {d('ctl.overload_old_smart_before_min')} 分鐘縮到 {d('ctl.overload_new_smart_before_min')} 分鐘。100% 穩態的結果幾乎不變，平均等待差不到 1 秒。")
-    FIGURE("fig_overload.png", "過載 200% 跑 10 分鐘後，智慧配時退回平常水準所需的時間", 11.5)
     H3("為什麼 600 秒的實驗看不到")
     P("實驗從空路口開始，流量固定 100%，根本不會進到壞狀態。我們補了 3600 秒與過載後恢復的測試。規格寫的「對向排隊超過 15 提前切換」，原意是讓不擠的綠燈讓給很擠的，兩邊都擠的時候不適用，這是規格沒寫死、我們事後補上的規則。")
-    P(f"還有一個限制要講。流量倍率到約 {d('ctl.sat_ratio_pct')}% 以上，需求本身就超過最佳控制的容量。關鍵流量比總和在改善前是 {d('ctl.Y_before')}，改善後是 {d('ctl.Y_after')}，最長綠週期可用的上限是 {d('ctl.Y_limit')}，乘上倍率超過這條線就是結構性過飽和，不論怎麼配時佇列都會一直長。這是情境與車道設計的結果，不是控制缺陷。")
-    P("這個案例有一個小插曲。一開始我們以為是參數設計讓 v/c 大於 1，算出來不是，100% 時改善後最大 v/c 是 0.98。如果沒有先在 100% 穩態重跑一次，很容易把控制缺陷誤當成情境問題，去調流量。")
+    P(f"還有一個限制要講。那一版的解析估計是，流量倍率到約 {d('ctl.sat_ratio_pct')}% 以上，需求本身就超過最佳控制的容量（關鍵流量比總和改善前 {d('ctl.Y_before')}、改善後 {d('ctl.Y_after')}，最長綠週期可用的上限 {d('ctl.Y_limit')}）。這套解析式沒有用新模型重算，新模型的流量倍率實測在 6.5 節。")
+    P("這個案例有一個小插曲。一開始我們以為是參數設計讓 v/c 大於 1，算出來不是，那一版 100% 時改善後最大 v/c 是 0.98。如果沒有先在 100% 穩態重跑一次，很容易把控制缺陷誤當成情境問題，去調流量。")
 
     # ---------- 6 實驗 ----------
     H1("6　實驗設計與結果")
     H2("6.1　設計")
     P("對照實驗把整座交流道一起跑。同一顆亂數種子，同樣的車流與同樣的救護車時刻表，只換配時邏輯或路口配置，所以差異只會來自控制端。到達用 Poisson，亂數用 ChaCha8，到達與隨機事件用不同的亂數串流，號誌怎麼切都不會改變車怎麼來，這一點有測試。")
-    P("每個進入點、每條車道的到達率是我們依目標 v/c 先定好的，沒有為了讓智慧模式好看去調。")
-    TABLE("到達率（輛每秒每車道）", ["進入點", "尖峰不對稱", "離峰均衡"], [
-        ["西側下匝道", "0.12", "0.05"], ["西側平面側車道", "0.10", "0.045"], ["西側中正一路東行", "0.10", "0.05"],
-        ["東側中正一路西行", "0.10", "0.05"], ["東側下匝道", "0.06", "0.04"], ["東側平面側車道", "0.05", "0.035"],
-    ], [6.0, 4.0, 4.0], ["l", "c", "c"])
+    P("每個進入點、每條車道的到達率是我們依目標 v/c 先定好的假設值，不是現場調查，也沒有為了讓智慧模式好看去調。加入左轉專用時相之後，固定週期變長，到達率要依同一個定法重新推導，所以下表同時列出舊值與新值。")
+    arr = raw()["arrival"]
+    TABLE("到達率（輛每秒每車道），舊值與新值", ["進入點", "尖峰 舊→新", "離峰 舊→新"],
+          [[r[0], f"{r[1]:g} → {r[2]:g}", f"{r[3]:g} → {r[4]:g}"] for r in arr["rows"]] +
+          [["突發壅塞（西側下匝道）", f"{arr['surge'][0]:g} → {arr['surge'][1]:g}", "—"]], [6.0, 4.5, 4.5], ["l", "c", "c"])
+    vc = arr["vc"]
+    P(f"為什麼要重新推導：到達率本來就是依 v/c 目標反推的，定法是固定配時每個時相綠燈 30 秒、一條車道一個週期放行 floor(30÷間隔) 輛，再讓關鍵車道的 v/c 落在目標（尖峰現況 1.0 到 1.15、離峰現況約 0.5）。加了左轉專用時相後固定週期從 {arr['cycle']['before_old']} 秒變 {arr['cycle']['before_new']} 秒，如果維持舊到達率，尖峰現況的 v/c 會從 1.09 變成 {vc['after_left_phase_old_rates']['peak_before']:.2f}，等於把情境從略為過飽和改成長期塞死，那不是原本要比較的情境。所以每車道到達率統一乘 {arr['k']}（由週期比決定，不是試出來的），再寫成明確數字，執行時不乘係數。新到達率下，尖峰現況關鍵車道的 v/c 是 {vc['new_rates']['peak_before']:.4f}、離峰現況 {vc['new_rates']['off_before']:.4f}、尖峰改善後 {vc['new_rates']['peak_after']:.4f}；改善後的 v/c 比加入之前的 {vc['before_left_phase']['peak_after']:.3f} 低，因為週期只多 19 秒、到達率卻縮了 22%。這個決定留在問題紀錄 #34：第一輪我們曾經維持舊到達率、只放寬回歸測試的門檻，後來認定那是換了情境，才改成重新推導。")
     m = exp_meta()
-    P("情境有尖峰不對稱與離峰均衡兩種，路口配置有改善前與改善後兩種，每組 5 個事先固定的連續種子（20261222 至 20261226），每次模擬 600 秒，救護車每 120 秒一台，兩條路線輪流。行人按鈕不放進實驗，因為行人處理本身就是改善前後的差異來源。指標有平均等待、p90、最大等待、未駛離車數、交織衝突次數、連接段滿載秒數與救護車通過時間。平均等待是每台車在各停止線排隊秒數的總和，只算已駛離的一般車輛。實驗結束時還在排隊的車不算進平均，另外列成未駛離。這會讓排隊持續成長的一方平均等待被低估，對智慧配時與改善方案都是不利的方向，不是替它們修飾。")
-    P(f"以下結果是 {m['fetched']} 從 controller 讀出的最新一輪（同一組設定只取最新一次，再對 5 個種子平均）。")
+    P(f"情境有尖峰不對稱與離峰均衡兩種，路口配置有現況與改善後兩種，每組 5 個事先固定的連續種子（{m['seeds'][0]} 至 {m['seeds'][-1]}），每次模擬 600 秒，救護車每 120 秒一台，兩條路線輪流。行人按鈕不放進實驗，因為行人處理本身就是現況與改善後的差異來源。指標有平均等待、p90、最大等待、未駛離車數、交織衝突次數、連接段滿載秒數與救護車通過時間。平均等待是每台車在各停止線排隊秒數的總和，只算已駛離的一般車輛。實驗結束時還在排隊的車不算進平均，另外列成未駛離。這會讓排隊持續成長的一方平均等待被低估，對智慧配時與改善方案都是不利的方向，不是替它們修飾。")
+    P(f"以下結果是 {m['fetched']} 從正式站讀出的實驗編號 {m['ids'][0]} 至 {m['ids'][-1]}（共 {len(m['ids'])} 組，與 repo 內 docs/experiments 的原始備份逐格核對過，相同），彙整用 tools/experiments/summarize.py，與專案進度紀錄 §9.12 同一個算法。每格是 5 個種子的平均。")
     H2("6.2　結果")
 
     def rows_for(sc):
         r = []
-        for lay, ln in [("before", "改善前"), ("after", "改善後")]:
+        for lay, ln in [("before", "現況"), ("after", "改善後")]:
             for mode, mn in [("fixed", "固定"), ("smart", "智慧")]:
                 def g(f):
                     return exp(sc, lay, mode, f)
-                r.append([f"{ln}　{mn}", f"{g('avg_wait'):.1f}", f"{g('p90'):.1f}", f"{g('unfinished'):.1f}", f"{g('weaving'):.1f}", f"{g('amb_avg'):.1f}", f"{g('w_max_queue'):.1f}"])
+                lo, hi = exp_range(sc, lay, mode, "avg_wait")
+                r.append([f"{ln}　{mn}", f"{g('avg_wait'):.1f}（{lo:.1f}–{hi:.1f}）", f"{g('p90'):.1f}", f"{g('unfinished'):.1f}", f"{g('weaving'):.1f}", f"{g('amb_avg'):.1f}", f"{g('queue_w'):.1f}"])
         return r
 
-    hdr = ["配置與模式", "平均等待（秒）", "p90（秒）", "未駛離（台）", "交織衝突（次）", "救護車平均（秒）", "西側最大排隊（台）"]
-    wd = [3.0, 2.2, 1.9, 2.1, 2.2, 2.3, 2.3]
-    TABLE("尖峰不對稱的結果（5 種子平均）", hdr, rows_for("peak_asymmetric"), wd, ["l"] + ["c"] * 6, 10)
-    TABLE("離峰均衡的結果（5 種子平均）", hdr, rows_for("off_peak_balanced"), wd, ["l"] + ["c"] * 6, 10)
+    hdr = ["配置與模式", "平均等待（秒，最小–最大）", "p90（秒）", "未駛離（台）", "交織衝突（次）", "救護車平均（秒）", "西側最大排隊（台）"]
+    wd = [2.6, 3.6, 1.7, 1.8, 1.9, 2.0, 2.1]
+    TABLE("尖峰不對稱的結果（5 種子平均）", hdr, rows_for("peak_asymmetric"), wd, ["l"] + ["c"] * 6, 9.5)
+    TABLE("離峰均衡的結果（5 種子平均）", hdr, rows_for("off_peak_balanced"), wd, ["l"] + ["c"] * 6, 9.5)
     FIGURE("fig_wait.png", "平均等待，長條上的線是 5 個種子的最小到最大", 12.5)
     FIGURE("fig_conflict_amb.png", "交織衝突次數與救護車平均通過秒數", 12.5)
-    H2("6.3　怎麼解讀")
-    P(f"第一，智慧配時對固定配時。{tl['smart_total']} 次比較（2 情境、2 配置、5 種子）裡有 {tl['smart_shorter']} 次智慧的平均等待較短。尖峰改善前從 {pk('before','fixed'):.1f} 秒降到 {pk('before','smart'):.1f} 秒，離峰改善後從 {exp('off_peak_balanced','after','fixed','avg_wait'):.1f} 秒降到 {exp('off_peak_balanced','after','smart','avg_wait'):.1f} 秒。救護車平均通過 2 到 3 秒，固定配時依規格不給優先，改善前是 12 秒，改善後是 41 秒。")
-    om_f, om_s = exp("off_peak_balanced", "before", "fixed", "max_wait"), exp("off_peak_balanced", "before", "smart", "max_wait")
-    P(f"智慧配時也不是每個指標都贏。離峰、改善前的最大等待，智慧是 {om_s:.1f} 秒，固定是 {om_f:.1f} 秒（5 種子平均），沒有明顯優勢。先前紀錄中，改善前的中正一路東行（西側進入）這條路線，智慧配時也比固定慢，修正缺陷後的逐路線數字這份報告沒有重新核對。")
-    P(f"第二，改善後對改善前。{tl['weave_total']} 次改善後的模擬，交織衝突全部是 0，改善前尖峰固定配時平均是 {pk('before','fixed','weaving'):.1f} 次。交織的那條路線，西側平面側車道直行上國道，在固定配時下平均等待從 {pk('before','fixed','route_frontage_on_ramp'):.1f} 秒降到 {pk('after','fixed','route_frontage_on_ramp'):.1f} 秒。可是整體平均等待在 {tl['after_pairs']} 次比較裡有 {tl['after_longer']} 次是改善後比較長，尖峰固定從 {pk('before','fixed'):.1f} 秒變 {pk('after','fixed'):.1f} 秒，尖峰智慧從 {pk('before','smart'):.1f} 秒變 {pk('after','smart'):.1f} 秒。")
-    P("我們推測原因是分流後多了一個時相，週期從 68 秒變成 102 秒，其他方向要等比較久。這只是推論，沒有另外做實驗去驗證。所以報告不寫改善後整體等待更短，只寫分隔島加分流時相消除了交織衝突並縮短交織路線的等待，代價是其他方向等得更久。")
-    pf = d("experiments_prefix")
-    P(f"修正過載缺陷之前的多種子紀錄，尖峰改善後智慧是 {pf['peak_asymmetric']['after']['smart']} 秒，修正後是 {pk('after','smart'):.1f} 秒，其餘格子的差也都在 1 秒以內，和 PLAN 記載的穩態結果幾乎不變一致。")
-    H2("6.4　長時間與過載")
-    l3 = raw().get("long3600")
-    if isinstance(l3, dict) and l3.get("rows"):
-        TABLE("3600 秒對照實驗", l3["header"], l3["rows"], l3.get("widths", [3.5, 2.5, 2.5, 2.5, 2.5, 2.5]))
-    else:
-        P("3600 秒的長時間對照實驗，專案文件裡目前沒有正式的結果紀錄，所以這份報告不放這一組數字。長時間的行為我們只有閉迴路模擬的紀錄：100% 流量穩態連跑 6.5 小時不發散，平均等待約 24 到 33 秒（見 5.3）。")
-    H2("6.5　限制")
-    P("車流是模擬的，到達率和轉向比例是我們依公開資料與目標 v/c 設的假設值，不是現場量測。種子只有 5 個，沒有做顯著性檢定。固定配時的綠燈秒數只取 30 秒一組，沒有掃描不同秒數，所以智慧配時對固定配時的優勢大小，取決於這組固定秒數選得好不好。流量到約 125% 以上就是結構性過飽和，這種情況下的比較沒有意義。")
+    prow = []
+    for sc, sn in [("peak_asymmetric", "尖峰"), ("off_peak_balanced", "離峰")]:
+        for lay, ln in [("before", "現況"), ("after", "改善後")]:
+            prow.append([f"{sn}・{ln}"] + [f"{exp_prev(sc, lay, md):.1f} → {exp(sc, lay, md, 'avg_wait'):.1f}" for md in ("fixed", "smart")])
+    TABLE("平均等待：加入左轉專用時相之前 → 之後（秒）", ["情境・配置", "固定配時", "智慧配時"], prow, [4.5, 5.0, 5.0], ["l", "c", "c"])
+    P("上表的舊值是加入左轉專用時相與新到達率之前的 12-16 版（docs/experiments/interchange-multiseed-2026-12-16.json）。兩版的模型與到達率都不同，所以新舊數字不能混在一張圖或同一個結論裡，只能拿來看變化。")
+    H2("6.3　各路線的等待")
+    P("同一批實驗，把平均等待拆到 12 條路線（5 種子平均，固定／智慧）。「東側平面側車道右轉中正一路」在離峰有一個種子沒有車，該格只平均其餘 4 個種子。")
+    cls = exp_routes()
+    rrows = []
+    for k, lab in cls:
+        row = [lab]
+        for sc in ("peak_asymmetric", "off_peak_balanced"):
+            for lay in ("before", "after"):
+                a, b = exp_route(sc, lay, "fixed", k), exp_route(sc, lay, "smart", k)
+                row.append("—" if a is None else f"{a:.1f}／{b:.1f}")
+        rrows.append(row)
+    TABLE("各路線平均等待（秒，固定／智慧）", ["路線", "尖峰 現況", "尖峰 改善後", "離峰 現況", "離峰 改善後"], rrows, [5.3, 2.5, 2.6, 2.5, 2.7], ["l", "c", "c", "c", "c"], 9.5)
+    H2("6.4　左轉車自己的等待")
+    P("左轉專用時相讓左轉車不必和對向直行搶空檔，但智慧配時在左轉車道沒有排隊時會把整個左轉時相跳過，左轉車一出現就要等下一輪。下表是被連接段供車來向的左轉車在停止線的平均等待，以及智慧配時下左轉專用時相被跳過的比例（同一批 5 個種子，來源是專案文件 docs/experiments/left-phase-tables-2026-12-16.txt，固定／智慧）。")
+    lrows = []
+    for sc, sn in [("peak_asymmetric", "尖峰"), ("off_peak_balanced", "離峰")]:
+        for lay, ln in [("before", "現況"), ("after", "改善後")]:
+            r = [f"{sn}・{ln}"]
+            for dur in ("600", "3600"):
+                c = LP[dur][sc][lay]
+                r += [f"{c['fixed']['left_wait']:.1f}／{c['smart']['left_wait']:.1f}", f"{c['smart']['left_skipped_pct']:.1f}%"]
+            lrows.append(r)
+    TABLE("左轉車的平均等待與左轉專用時相被跳過的比例", ["情境・配置", "600 秒 左轉等待（秒）", "600 秒 被跳過", "3600 秒 左轉等待（秒）", "3600 秒 被跳過"], lrows, [3.4, 3.4, 2.6, 3.6, 2.6], ["l", "c", "c", "c", "c"], 9.5)
+    P(f"8 格裡智慧配時的左轉等待有 {lp_longer} 格比固定配時長，最明顯的是尖峰改善後 600 秒（{LP['600']['peak_asymmetric']['after']['smart']['left_wait']:.1f} 對 {LP['600']['peak_asymmetric']['after']['fixed']['left_wait']:.1f} 秒）；只有離峰現況的兩格較短。我們推測是左轉時相在沒需求時整個被跳過（跳過比例約 {min(LP[x][s][l]['smart']['left_skipped_pct'] for x in LP for s in LP[x] for l in LP[x][s]):.0f}% 到 {max(LP[x][s][l]['smart']['left_skipped_pct'] for x in LP for s in LP[x] for l in LP[x][s]):.0f}%），這是推測，沒有另做實驗隔離。這是智慧配時的代價，我們沒有為了縮小它去調參數。")
+    H2("6.5　長時間與過載")
+    P("600 秒的實驗從空路口開始，看不到累積。我們另外跑了一小時，同一批種子與設定（固定／智慧，結束佇列是結束時兩路口總排隊）。")
+    lg = raw()["longrun"]["cells"]
+    grows = []
+    for sc, sn in [("peak_asymmetric", "尖峰"), ("off_peak_balanced", "離峰")]:
+        for lay, ln in [("before", "現況"), ("after", "改善後")]:
+            for dur in ("600", "3600"):
+                c = lg[sc][lay][dur]
+                grows.append([f"{sn}・{ln}", dur, f"{c['avg_wait'][0]:.1f}／{c['avg_wait'][1]:.1f}", f"{c['p90'][0]:.1f}／{c['p90'][1]:.1f}", f"{c['end_queue'][0]:.1f}／{c['end_queue'][1]:.1f}", f"{c['unfinished'][0]:.1f}／{c['unfinished'][1]:.1f}"])
+    TABLE("一小時對照實驗", ["情境・配置", "時長（秒）", "平均等待（秒）", "p90（秒）", "結束佇列（台）", "未駛離（台）"], grows, [3.2, 2.0, 2.9, 2.6, 2.7, 2.6], ["l", "c", "c", "c", "c", "c"], 9.5)
+    P("「未駛離」與「結束佇列」是兩個不同的指標，不能互換：結束佇列是結束時兩路口總排隊，未駛離包含還在連接段與路口裡的車。")
+    P("過載恢復的做法是把車流調到 200% 跑 10 分鐘，再回到 100%，再跑 7200 秒，看兩路口合計排隊多久回到 100 台以下（連續 60 秒不超過 100 台才算回到平常）。5 個種子，尖峰、不放救護車。")
+    rrow = []
+    for lay, ln in [("before", "現況"), ("after", "改善後")]:
+        for mode, mn in [("smart", "智慧"), ("fixed", "固定")]:
+            rs = rec[lay]
+            calm = [r[mode]["calm_s"] for r in rs if r[mode]["calm_s"] is not None]
+            half = [r[mode]["half_s"] for r in rs if r[mode]["half_s"] is not None]
+            rrow.append([f"{ln}・{mn}", f"{len(calm)}／{len(rs)}", f"{min(calm)}–{max(calm)}" if calm else "沒有", f"{min(half)}–{max(half)}（{len(half)}／{len(rs)}）", f"{min(r[mode]['end'] for r in rs)}–{max(r[mode]['end'] for r in rs)}"])
+    TABLE("過載 200% 十分鐘後的恢復", ["配置・模式", "回到平常的種子數", "回到平常的秒數", "降到峰值一半的秒數", "2 小時後排隊（台）"], rrow, [3.2, 2.9, 3.2, 3.6, 3.0], ["l", "c", "c", "c", "c"], 9.5)
+    FIGURE("fig_overload.png", "過載 200% 十分鐘後，每個種子回到平常水位所需的時間", 11.5)
+    n_s = sum(1 for lay in rec for r in rec[lay] if r["smart"]["calm_s"] is not None)
+    n_f = sum(1 for lay in rec for r in rec[lay] if r["fixed"]["calm_s"] is not None)
+    n_all = sum(len(rec[lay]) for lay in rec)
+    P(f"智慧配時 {n_s}／{n_all} 次都回到平常，固定配時只有 {n_f}／{n_all} 次，所以固定配時有 {n_all - n_f} 次回不來。現況固定配時 5 次都沒有回來；改善後固定配時有 4 次回來，要 1.4 到 2 小時。改善後固定配時的種子 20261223 在 2 小時結束時是 83 台，但之前沒有連續 60 秒維持在 100 台以下，所以記為沒有，這個定義我們照實用。")
+    ls = raw()["load_sweep"]
+    idx = [ls["pcts"].index(x) for x in (100, 110, 125, 150)]
+    lrow = []
+    for mode, mn in [("smart", "智慧"), ("fixed", "固定")]:
+        for lay, ln in [("before", "現況"), ("after", "改善後")]:
+            lrow.append([f"{ln}・{mn}"] + [f"{ls[mode][lay][i][0]}" for i in idx])
+    TABLE("車流倍率與一小時後的兩路口總排隊（台，5 種子平均）", ["配置・模式", "100%", "110%", "125%", "150%"], lrow, [4.2, 2.6, 2.6, 2.6, 2.6], ["l", "c", "c", "c", "c"])
+    P("流量倍率的實測是閉迴路、尖峰、不放救護車與行人、跑 3600 秒。智慧配時撐得住到 125%，150% 起排隊持續成長；固定配時從 110% 起就持續成長。臨界點在 125% 與 150% 之間，我們沒有再細掃。")
+    H2("6.6　怎麼解讀")
+    amb_all = lambda md: [exp(sc, lay, md, "amb_avg") for sc in ("peak_asymmetric", "off_peak_balanced") for lay in ("before", "after")]
+    P(f"第一，智慧配時對固定配時。{tl['smart_total']} 次比較（2 情境、2 配置、5 種子）裡有 {tl['smart_shorter']} 次智慧的平均等待較短，五種子平均少 {min(pr)*100:.0f}% 到 {max(pr)*100:.0f}%（尖峰現況 {pk('before','fixed'):.1f} 降到 {pk('before','smart'):.1f} 秒、尖峰改善後 {pk('after','fixed'):.1f} 降到 {pk('after','smart'):.1f} 秒、離峰現況 {exp('off_peak_balanced','before','fixed','avg_wait'):.1f} 降到 {exp('off_peak_balanced','before','smart','avg_wait'):.1f} 秒、離峰改善後 {exp('off_peak_balanced','after','fixed','avg_wait'):.1f} 降到 {exp('off_peak_balanced','after','smart','avg_wait'):.1f} 秒）。救護車平均通過 {min(amb_all('smart')):.1f} 到 {max(amb_all('smart')):.1f} 秒，固定配時依規格不給優先，現況是 {exp('peak_asymmetric','before','fixed','amb_avg'):.0f} 秒、改善後 {exp('peak_asymmetric','after','fixed','amb_avg'):.0f} 秒。")
+    P(f"智慧配時沒有優勢的地方：它沒有減少現況的交織衝突（尖峰 {pk('before','smart','weaving'):.1f} 對固定的 {pk('before','fixed','weaving'):.1f} 次、離峰 {exp('off_peak_balanced','before','smart','weaving'):.1f} 對 {exp('off_peak_balanced','before','fixed','weaving'):.1f} 次），因為交織是車道與路口配置造成的，不是秒數；尖峰改善後的西側下匝道直行平面道路，智慧與固定一樣（{exp_route('peak_asymmetric','after','smart','w_off_ramp_straight'):.1f} 對 {exp_route('peak_asymmetric','after','fixed','w_off_ramp_straight'):.1f} 秒）；尖峰改善後的西側下匝道右轉，智慧（{exp_route('peak_asymmetric','after','smart','w_off_ramp_right'):.1f}）比固定（{exp_route('peak_asymmetric','after','fixed','w_off_ramp_right'):.1f}）略長；尖峰現況的中正一路東行（西側進入），智慧（{exp_route('peak_asymmetric','before','smart','w_eb'):.1f}）比固定（{exp_route('peak_asymmetric','before','fixed','w_eb'):.1f}）慢。")
+    P(f"第二，標誌標線（改善後對現況）。{tl['weave_total']} 次改善後的模擬，交織衝突全部是 0，現況尖峰固定配時平均是 {pk('before','fixed','weaving'):.1f} 次。右轉箭頭與分流讓下匝道右轉的等待明顯下降：西側下匝道右轉中正一路，尖峰固定／智慧是 {exp_route('peak_asymmetric','before','fixed','w_off_ramp_right'):.1f}／{exp_route('peak_asymmetric','before','smart','w_off_ramp_right'):.1f} 秒降到 {exp_route('peak_asymmetric','after','fixed','w_off_ramp_right'):.1f}／{exp_route('peak_asymmetric','after','smart','w_off_ramp_right'):.1f} 秒；東側下匝道右轉是 {exp_route('peak_asymmetric','before','fixed','e_off_ramp_right'):.1f}／{exp_route('peak_asymmetric','before','smart','e_off_ramp_right'):.1f} 秒降到 {exp_route('peak_asymmetric','after','fixed','e_off_ramp_right'):.1f}／{exp_route('peak_asymmetric','after','smart','e_off_ramp_right'):.1f} 秒。西側平面側車道直行上國道在尖峰也縮短（{exp_route('peak_asymmetric','before','fixed','w_frontage_on_ramp'):.1f}／{exp_route('peak_asymmetric','before','smart','w_frontage_on_ramp'):.1f} 降到 {exp_route('peak_asymmetric','after','fixed','w_frontage_on_ramp'):.1f}／{exp_route('peak_asymmetric','after','smart','w_frontage_on_ramp'):.1f} 秒）。要注意，下匝道右轉的改善同時包含右轉箭頭、分流時相、右轉匯入間隔從 3 秒改回 2 秒三個改動，我們沒有逐項隔離，所以不能說哪一項貢獻多少。")
+    P(f"第三，代價。改善後的整體平均等待在 {tl['after_pairs']} 組比較裡有 {tl['after_longer']} 組比現況長（尖峰固定 {pk('before','fixed'):.1f} → {pk('after','fixed'):.1f} 秒、智慧 {pk('before','smart'):.1f} → {pk('after','smart'):.1f} 秒，離峰固定 {exp('off_peak_balanced','before','fixed','avg_wait'):.1f} → {exp('off_peak_balanced','after','fixed','avg_wait'):.1f} 秒、智慧 {exp('off_peak_balanced','before','smart','avg_wait'):.1f} → {exp('off_peak_balanced','after','smart','avg_wait'):.1f} 秒），p90、最大等待與未駛離也都較大。受影響最大的是中正一路主線與直行、平面道路的路線，例如中正一路西行（東側進入）尖峰固定 {exp_route('peak_asymmetric','before','fixed','e_wb'):.1f} → {exp_route('peak_asymmetric','after','fixed','e_wb'):.1f} 秒、離峰固定 {exp_route('off_peak_balanced','before','fixed','e_wb'):.1f} → {exp_route('off_peak_balanced','after','fixed','e_wb'):.1f} 秒。我們推測原因是多了一個時相、固定週期從 {arr['cycle']['before_new']} 變 {arr['cycle']['after_new']} 秒，車輛多在等自己的時相輪到；這只是推論，沒有另外做實驗去驗證。改善後尖峰的連接段滿載秒數也增加（固定 {exp('peak_asymmetric','before','fixed','link_full'):.1f} → {exp('peak_asymmetric','after','fixed','link_full'):.1f}、智慧 {exp('peak_asymmetric','before','smart','link_full'):.1f} → {exp('peak_asymmetric','after','smart','link_full'):.1f} 秒，兩向合計），表示改善後主線的回堵更常出現。所以報告不寫「改善後整體等待更短」，只寫標線與分流消除了交織衝突、縮短了下匝道右轉的等待，代價是其他方向等得更久。")
+    P(f"同時採用標線與智慧配時，和現況固定配時比，平均等待比較短（尖峰 {pk('after','smart'):.1f} 對 {pk('before','fixed'):.1f} 秒、離峰 {exp('off_peak_balanced','after','smart','avg_wait'):.1f} 對 {exp('off_peak_balanced','before','fixed','avg_wait'):.1f} 秒）而且交織歸零；但比只換智慧配時的現況（{pk('before','smart'):.1f}、{exp('off_peak_balanced','before','smart','avg_wait'):.1f} 秒）長。也就是說，等待時間主要由燈號控制決定，交織衝突主要由標線與分流決定，兩件事不能互相取代。")
+    P(f"第四，一小時之後。固定配時排隊持續累積只出現在尖峰現況（平均等待 {lg['peak_asymmetric']['before']['600']['avg_wait'][0]:.1f} → {lg['peak_asymmetric']['before']['3600']['avg_wait'][0]:.1f} 秒、結束佇列 {lg['peak_asymmetric']['before']['600']['end_queue'][0]:.1f} → {lg['peak_asymmetric']['before']['3600']['end_queue'][0]:.1f} 台）；尖峰改善後的固定配時結束佇列反而從 {lg['peak_asymmetric']['after']['600']['end_queue'][0]:.1f} 降到 {lg['peak_asymmetric']['after']['3600']['end_queue'][0]:.1f} 台，沒有發散，但仍比智慧配時（{lg['peak_asymmetric']['after']['3600']['end_queue'][1]:.1f} 台、{lg['peak_asymmetric']['after']['3600']['avg_wait'][1]:.1f} 秒）差。智慧配時在四個情境都穩定。離峰兩種模式都穩定。")
+    H2("6.7　限制")
+    P("車流是模擬的，到達率和轉向比例是我們依公開資料與目標 v/c 設的假設值，不是現場量測；到達率因為週期變長，已依同一個定法乘 68/87 重新推導，仍然是假設值。時相順序與左轉專用綠燈 15 秒是模型假設，我們沒有取得交通局的時制計畫；右轉箭頭與左轉時相重疊是本專題的設計。種子只有 5 個，沒有做顯著性檢定，各格只列最小到最大。固定配時的綠燈秒數只取 30 秒一組（左轉 15 秒），沒有掃描不同秒數，所以智慧配時對固定配時的優勢大小，取決於這組固定秒數選得好不好。流量到約 125% 以上，智慧配時也撐不住，固定配時從 110% 就撐不住，這種情況下的比較沒有意義。實驗是決定性的，同種子同設定重跑結果相同；正式站重跑的 20 組與換版前在測試控制器預跑的逐筆相同。")
     SHOT("dash_exp", 14.5, 3.6)
 
     # ---------- 7 路口實驗室 ----------
@@ -306,7 +393,7 @@ def build(out, pages=None):
 
     # ---------- 8 困難 ----------
     H1("8　困難與解決")
-    P(f"開發過程中遇到的問題，我們一直記在 docs/ISSUES-LOG.md，共 {d('issues.total')} 筆，這一節挑 10 個最有代表性的，其餘列在附錄。每個用現象、原因、處理、學到什麼來寫。5.3 節的過載案例也是其中之一，這裡不重複。")
+    P(f"開發過程中遇到的問題，我們一直記在 docs/ISSUES-LOG.md，共 {d('issues.total')} 筆，這一節挑 13 個最有代表性的，其餘列在附錄。每個用現象、原因、處理、學到什麼來寫。5.4 節的過載案例也是其中之一，這裡不重複。")
     cases = [
         ("8.1　開發環境與正式站", [
             ("開發建置覆蓋了正式站首頁",
@@ -364,6 +451,23 @@ def build(out, pages=None):
              "改成幾何不動、只讓汽車提早停，並把全紅清空距離加上後退的距離。接著又修了合法越線被算成闖紅燈的問題。",
              "結果好得不合理時，先懷疑模型，不要先高興。"),
         ]),
+        ("8.4　動線級時相這一輪", [
+            ("加了左轉專用時相後，同樣的到達率變成過飽和",
+             "固定週期從 68 秒變 87 秒，尖峰現況關鍵車道的 v/c 從 1.09 變成 1.40，過載後的恢復要 5 到 6.5 小時，舊模型只要 25 到 47 分鐘。",
+             "到達率本來就是依 v/c 目標反推的假設值，週期變了就該用同一個定法重新推導。第一輪我們卻把它當成新模型的結果，只放寬了回歸測試的門檻。",
+             "第二輪每車道到達率統一乘 68/87，寫成明確數字，v/c 回到 1.0934 與 0.4922，過載恢復回到 14 到 28 分鐘，測試門檻改回有鑑別力的值。舊到達率下的結果保留，標明是舊的，不與新結果混用。",
+             "模型結構一變，假設值的定法要重新檢查，不能靠放寬測試過關。"),
+            ("桌機編譯吃滿 CPU，正式站的 Pi 反覆重連",
+             "放編譯輸出的固態硬碟從系統消失後，我們在系統碟從零重編正式版，約 10 分鐘全核心滿載。同一時段 Pi 上的模擬器記了 1,583 筆上報逾時、重新握手 47 次，展示用的畫面一頓一頓。",
+             "控制器在 900 毫秒內回不了應答。這個現象上午就看過一次，當時只是懷疑，這次時間完全對上，編譯一結束警告幾乎消失；是我們自己在同一台機器上編譯造成的，不是模擬邏輯的問題。",
+             "之後所有編譯一律用低優先權執行，讓正式站的控制器先拿到 CPU，報告當天桌機不編譯。硬碟消失的原因還沒查明，需要實際檢查線材與供電。",
+             "開發與正式服務放在同一台機器時，編譯要有資源隔離。"),
+            ("來向遮罩不能拿來畫燈",
+             "後端改成動線級時相後，狀態裡的放行資訊仍是「來向遮罩」，只要該來向有任一動線放行就算。改善後的左轉時相同時放行三個來向的動線，地圖若照舊用它畫燈，三個來向會全綠，直行車也會往前蹭。",
+             "相容用的舊欄位語意變了，名字卻沒變，最容易被照舊用法接上去。",
+             "地圖改由每個燈頭的燈色決定畫面，起步看隊首車的動線是否在放行集合裡。換版順序排成 controller、Pi、前端，並先在測試埠確認舊前端接新後端不會出錯，避免中間有一段畫面全綠。",
+             "舊欄位語意一變，就要在介面說明寫清楚不能再拿它做什麼。"),
+        ]),
     ]
     for h2t, cs in cases:
         H2(h2t)
@@ -391,8 +495,16 @@ def build(out, pages=None):
 
     # ---------- 10 結論 ----------
     H1("10　結論與後續")
-    P("我們把高雄中正路交流道做成一個從感知層到瀏覽器全部用 Rust 的 IoT 系統。網路層上，Pi 到桌機走 CoAP over DTLS 1.3 加 CBOR，沒有降級路徑，封包擷取證實沒有明文。網頁段用 SSE，對外用 Cloudflare Tunnel，桌機沒開埠。實驗上，智慧配時在我們設定的情境裡穩定優於固定配時，分隔島加分流時相消除交織衝突，代價是整體等待變長。路口實驗室的兩個主結論是，標誌標線用延滯換掉衝突，燈號控制裡保護式左轉的延滯大約是許可式的兩倍。")
-    P("限制我們也列在這裡。車流是模擬的，到達率與轉向比例是假設值。實驗只有 5 個種子，沒有檢定。實驗室模型的許多參數是模型假設，部分結果只反映假設。Pi 實際拔網路線的測試還沒有做，手機行動網路的實測也還沒做。新畫面的幀率與推播延遲要重新量，報告中的幀率數字是舊畫面的紀錄。")
+    P("這份報告想讓讀者帶走的結論是：標誌標線很重要，燈號控制也很重要，而且兩者各管一件事，不能互相取代。我們同時把代價寫出來。")
+    H2("10.1　標誌標線：決定交織衝突")
+    P(f"改善後的車道配置（分隔島、分流時相、右轉箭頭、加長的匯入段）讓交織衝突在 {tl['weave_total']} 次模擬裡全部歸零，現況是尖峰 {pk('before','fixed','weaving'):.1f} 次、離峰 {exp('off_peak_balanced','before','fixed','weaving'):.1f} 次（固定配時）。西側下匝道右轉中正一路的等待，尖峰固定配時從 {exp_route('peak_asymmetric','before','fixed','w_off_ramp_right'):.1f} 秒降到 {exp_route('peak_asymmetric','after','fixed','w_off_ramp_right'):.1f} 秒。這是標線與分流做到的，換成智慧配時做不到：現況配置下智慧配時的交織衝突是 {pk('before','smart','weaving'):.1f} 次，和固定配時的 {pk('before','fixed','weaving'):.1f} 次沒有差別。路口實驗室的結果同一個方向：左轉專用道讓延滯從 {lane[0][2]} 秒降到 {lane[1][2]} 秒，標誌是用延滯換掉交會衝突。")
+    H2("10.2　燈號控制：決定等待與過載後的恢復")
+    P(f"智慧配時的平均等待在 {tl['smart_total']} 次比較裡有 {tl['smart_shorter']} 次比固定配時短，五種子平均少 {min(pr)*100:.0f}% 到 {max(pr)*100:.0f}%，救護車平均通過 {min(amb_all('smart')):.1f} 到 {max(amb_all('smart')):.1f} 秒。過載 200% 十分鐘後，智慧配時 {n_s}／{n_all} 次回到平常，固定配時只有 {n_f}／{n_all} 次。路口實驗室則顯示，保護式左轉的延滯大約是許可式的 {d('lab.left')[1][2]/d('lab.left')[0][2]:.1f} 倍，換來衝突歸零，週期越長延滯越大。")
+    H2("10.3　代價")
+    P(f"改善後的整體平均等待在 {tl['after_pairs']} 組比較裡有 {tl['after_longer']} 組比現況長（尖峰固定 {pk('before','fixed'):.1f} → {pk('after','fixed'):.1f} 秒），我們推測是多了一個時相、週期變長，沒有驗證。智慧配時沒有減少現況的交織衝突。左轉車自己的等待在智慧配時下，8 格裡有 {lp_longer} 格比固定配時長，推測是沒有左轉需求時整個左轉時相被跳過。同時採用標線與智慧配時，比現況固定配時短（尖峰 {pk('after','smart'):.1f} 對 {pk('before','fixed'):.1f} 秒），但比只換智慧配時的現況（{pk('before','smart'):.1f} 秒）長。")
+    H2("10.4　系統與限制")
+    P("在系統面，我們把高雄中正路交流道做成一個從感知層到瀏覽器全部用 Rust 的 IoT 系統。網路層上，Pi 到桌機走 CoAP over DTLS 1.3 加 CBOR，沒有降級路徑，封包擷取證實沒有明文。網頁段用 SSE，對外用 Cloudflare Tunnel，桌機沒開埠。")
+    P("限制我們也列在這裡。車流是模擬的，到達率與轉向比例是假設值（到達率是由 v/c 目標反推的，因週期變長依同一定法乘 68/87）。時相順序與左轉專用綠燈 15 秒是模型假設，我們沒有取得交通局的時制計畫；右轉箭頭與左轉時相重疊是本專題的設計，不是現場現況。實驗只有 5 個種子，沒有檢定。實驗室模型的許多參數是模型假設，部分結果只反映假設。Pi 實際拔網路線的測試還沒有做，手機行動網路的實測也還沒做。換版後的畫面幀率與推播延遲只在簡報第 10 頁的截圖當下記錄過一次，還沒有重做完整的量測；報告 4.3 節的推播延遲數字是階段 6 的舊量測。")
     P("後續的延伸方向有五個。Pi 接真的攝影機，用 YOLO 做車輛偵測，上報的介面不用改。多路口綠波。用 AI 預測配時。夜間閃黃燈節能。V2X，讓救護車提前請求路權。")
 
     # ---------- 11 分工與參考 ----------

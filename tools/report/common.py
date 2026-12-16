@@ -7,7 +7,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
 PRIV = ROOT / "docs" / "presentation" / "private"
-FIG = PRIV / "figures"
+FIG = PRIV / "figures"  # 截圖與產生的圖；build_all.py --fig-dir 可改
 DATA = HERE / "data.json"
 
 # 新風格色票
@@ -46,8 +46,32 @@ def raw():
 
 
 def exp(scenario, layout, mode, field):
-    """對照實驗 5 種子平均。mode: fixed / smart"""
-    return raw()["experiments"]["cells"][scenario][layout][mode][field]
+    """對照實驗 5 種子平均。mode: fixed / smart。
+    field：avg_wait、p90、max_wait、unfinished、weaving、amb_avg、amb_max、queue_w、queue_e、link_full。"""
+    return raw()["experiments"]["cells"][f"{scenario}/{layout}/{mode}"][field]["mean"]
+
+
+def exp_range(scenario, layout, mode, field):
+    """回傳 (最小, 最大)，5 個種子之間。"""
+    c = raw()["experiments"]["cells"][f"{scenario}/{layout}/{mode}"][field]
+    return c["min"], c["max"]
+
+
+def exp_route(scenario, layout, mode, cls):
+    """各路線平均等待（5 種子平均）。after 沒有的路線回傳 None。"""
+    r = raw()["experiments"]["cells"][f"{scenario}/{layout}/{mode}"]["routes"].get(cls)
+    return None if r is None else r["mean"]
+
+
+def exp_routes(scenario="peak_asymmetric"):
+    """路線代碼與中文名稱，順序同彙整表。"""
+    r = raw()["experiments"]["cells"][f"{scenario}/before/fixed"]["routes"]
+    return [(k, v["label"]) for k, v in r.items()]
+
+
+def exp_prev(scenario, layout, mode):
+    """加入左轉專用時相之前的 12-16 版平均等待。"""
+    return raw()["experiments"]["prev"][f"{scenario}/{layout}/{mode}"]["avg_wait"]
 
 
 def exp_meta():
