@@ -784,7 +784,7 @@ dmesg | grep -i undervolt      # 核心有沒有記到供電不足</code></pre>
 <tr><td>改善後・智慧</td><td class="mono">5／5</td><td class="mono">1025–1680</td><td class="mono">480–704（5／5）</td><td class="mono">42–58</td></tr>
 <tr><td>改善後・固定</td><td class="mono">4／5</td><td class="mono">5060–7038</td><td class="mono">1123–3167（5／5）</td><td class="mono">72–94</td></tr>
 </tbody></table></div>
-<p class="src" style="font-size:13px;color:var(--asphalt2)">來源：docs/experiments/overload-recover-2026-12-16-left-phase.txt。改善後固定配時有一個種子（20261223）2 小時後排隊 83 台、低於 100，但「回到平常」寫沒有，這個定義上的落差沒有查。</p>
+<p class="src" style="font-size:13px;color:var(--asphalt2)">來源：docs/experiments/overload-recover-2026-12-16-left-phase.txt。「回到平常」的定義是兩路口總排隊連續 60 秒不超過 100 台。改善後固定配時有一個種子（20261223）2 小時結束時是 83 台，但在那之前沒有連續 60 秒維持在 100 台以下，所以記為沒有。</p>
 <h3>實驗流程</h3>
 <ol class="l">
 <li><strong>同種子、兩個模式</strong>：同一顆亂數種子分別跑「固定配時」與「智慧配時」；兩邊吃到完全相同的車流與事件，差異只來自配時邏輯。</li>
