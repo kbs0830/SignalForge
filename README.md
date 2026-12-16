@@ -7,7 +7,7 @@
 | 線上展示 | https://traffic.kbs0830.com （2026-12-15 上線，桌機開機自動啟動） |
 | 課程 | 115 學年第一學期「智聯網系統設計與應用實務」期末專題（高科大智慧商務系） |
 | 報告日 | 2026-12-22（demo 影片與投影片都要在 12-21 前寄給老師） |
-| 目前狀態 | **階段 1–3 完成並驗證**（2026-12-15）：狀態機、HTTP API、SSE、WASM 儀表板；Raspberry Pi 上的 simulator 以 CoAP over DTLS 1.3 ＋ CBOR 連上桌機的 controller，實機測過離線判定與自動重連，封包擷取確認線上只有 DTLS 1.3，雷達不受影響；對照實驗（批次引擎、SQLite＋DuckDB、Parquet／CSV 匯出、儀表板對照圖），單一種子下兩個情境智慧模式都優於固定模式。**尚未**：OpenTelemetry（階段 4）以後。進度看 [docs/PLAN.md](docs/PLAN.md) |
+| 目前狀態 | **階段 1–3 完成並驗證**，階段 4（OpenTelemetry）、階段 5（GitHub Actions CI）、階段 6（Tunnel 上線）程式與設定已完成，細節與沒驗證到的部分見 [docs/PLAN.md](docs/PLAN.md) 第 1、11 節。狀態機、HTTP API、SSE、WASM 儀表板；Raspberry Pi 上的 simulator 以 CoAP over DTLS 1.3 ＋ CBOR 連上桌機的 controller，實機測過離線判定與自動重連，封包擷取確認線上只有 DTLS 1.3，雷達不受影響。系統現在是**高雄中正路交流道**（兩個路口＋連接段，改善前後兩種配置），不是單一路口；對照實驗（批次引擎、SQLite＋DuckDB、Parquet／CSV 匯出、儀表板對照圖）用 5 個事先固定的種子重跑：智慧配時的平均等待在 20 次實驗全部比固定配時短；改善後交織衝突全部歸零，但整體平均等待變長（修正智慧配時缺陷後的重跑結果在 `docs/experiments/interchange-multiseed-2026-12-16.json`）。另有**路口實驗室**（`#/lab`，模板路口、機車與自行車、各國設計比較）與用 Eclipse SUMO 的對照驗證（`docs/lab/`、`tools/sumo/`；模型與 SUMO 在號誌路口接近，`simple_cross` 仍差很多、未解決）。**尚未**：demo 影片、寄出影片與投影片、手機行動網路實測、實際拔網路線的斷線測試。進度看 [docs/PLAN.md](docs/PLAN.md) |
 
 ## 這是什麼
 
@@ -97,13 +97,22 @@ signalforge/
 ├─ data/                   執行期資料（SQLite、實驗匯出檔；已 gitignore）
 ├─ deploy/
 │  ├─ pi/                  Pi 用 systemd unit 與部署步驟（README.md）
-│  ├─ controller-windows-task.xml     桌機用工作排程器（階段 6，尚未）
-│  └─ cloudflared-config.yml          （階段 6，尚未）
-└─ docs/
-   ├─ SPEC.md              最終規格 v6（唯一依據）
-   ├─ PLAN.md              施工計畫、進度、施工定案
-   ├─ TECH-VERSIONS.md     技術版本＋特色對照表
-   └─ reference/           課程期末專題說明 PDF
+│  ├─ windows/             桌機常駐腳本與工作排程安裝（階段 6）
+│  ├─ tunnel/              Cloudflare Tunnel 設定與說明
+│  └─ jaeger/              看 trace 的本機後端（階段 4）
+├─ docs/
+│  ├─ SPEC.md              最終規格 v6（唯一依據）
+│  ├─ PLAN.md              施工計畫、進度、施工定案
+│  ├─ TECH-VERSIONS.md     技術版本＋特色對照表
+│  ├─ ISSUES-LOG.md        開發問題紀錄（報告「困難與解決」的素材）
+│  ├─ LAB-MODEL.md         路口實驗室模型說明與比較結果
+│  ├─ lab/                 SUMO 對照驗證、文獻補查
+│  ├─ experiments/         對照實驗原始結果（JSON／文字）
+│  └─ reference/           課程期末專題說明 PDF
+tools/
+├─ experiments/            對照實驗結果彙整腳本（summarize.py）
+├─ sumo/                   SUMO 對照驗證工具與結果
+└─ report/                 期末報告與簡報的產生腳本
 ```
 
 ## 開發環境
@@ -173,3 +182,5 @@ Invoke-RestMethod -Method Post http://127.0.0.1:8787/api/experiments/run -Header
 - [docs/SPEC.md](docs/SPEC.md) — 最終規格 v6，所有施工的唯一依據
 - [docs/PLAN.md](docs/PLAN.md) — 施工計畫、時程、每階段驗證方式、待確認事項
 - [docs/TECH-VERSIONS.md](docs/TECH-VERSIONS.md) — 技術版本＋特色對照表、DTLS 1.3 查證紀錄
+- [docs/ISSUES-LOG.md](docs/ISSUES-LOG.md) — 開發問題紀錄（現象、原因、處理）
+- [docs/LAB-MODEL.md](docs/LAB-MODEL.md)、[docs/lab/sumo-validation.md](docs/lab/sumo-validation.md) — 路口實驗室模型與 SUMO 對照驗證

@@ -1,0 +1,19 @@
+# 2026-12-16 實際執行輸出（修正智慧配時之後；commit 78589f8 的程式碼，debug 測試版）
+# 指令：cargo test -p signalforge-controller 長時間對照 -- --ignored --nocapture
+# 欄位：情境 配置 時長 | 平均等待 | p90 | 結束時兩路口總排隊 | 未駛離；每格是『固定/智慧』，5 個種子（20261222–20261226）平均，救護車每 120 秒
+PeakAsymmetric Before  600s | 平均等待  24.9/ 20.5 | p90  52.5/ 42.4 | 結束佇列  56.2/ 38.2 | 未駛離  56.2/ 48.4   （固定/智慧）
+PeakAsymmetric Before 3600s | 平均等待  48.1/ 22.8 | p90 152.0/ 45.8 | 結束佇列 137.8/ 41.0 | 未駛離 137.8/ 46.8   （固定/智慧）
+PeakAsymmetric After  600s | 平均等待  41.5/ 32.0 | p90  75.6/ 62.2 | 結束佇列  87.8/ 61.4 | 未駛離  87.8/ 66.2   （固定/智慧）
+PeakAsymmetric After 3600s | 平均等待  56.0/ 34.2 | p90 118.4/ 64.4 | 結束佇列 106.8/ 56.6 | 未駛離 126.4/ 68.2   （固定/智慧）
+OffPeakBalanced Before  600s | 平均等待  14.7/ 11.5 | p90  34.4/ 23.3 | 結束佇列  10.2/  8.4 | 未駛離  10.2/ 11.0   （固定/智慧）
+OffPeakBalanced Before 3600s | 平均等待  15.1/ 11.4 | p90  35.4/ 23.2 | 結束佇列  12.8/ 10.2 | 未駛離  12.8/ 13.0   （固定/智慧）
+OffPeakBalanced After  600s | 平均等待  31.4/ 20.1 | p90  66.2/ 38.0 | 結束佇列  30.8/ 18.2 | 未駛離  30.8/ 20.4   （固定/智慧）
+OffPeakBalanced After 3600s | 平均等待  33.1/ 21.0 | p90  67.0/ 41.5 | 結束佇列  21.8/ 14.0 | 未駛離  24.8/ 15.0   （固定/智慧）
+test experiment::overload::長時間對照 ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 181 filtered out; finished in 4.13s
+
+# 指令：cargo test -p signalforge-controller 過載後智慧配時退得回來 -- --nocapture
+# 說明：這個測試只在失敗時印出恢復秒數（assert 訊息），通過時不輸出數字；以下只代表通過
+test experiment::overload::過載後智慧配時退得回來_現況與改善後都是 ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 181 filtered out; finished in 0.41s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 181 filtered out; finished in 0.41s
