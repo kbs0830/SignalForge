@@ -67,6 +67,8 @@ const MAX_STEP: f64 = 1.0 / 30.0;
 const MAX_PENDING: usize = 12;
 /// 兩條併進同一條出口車道的軌跡，距離小於這個值才互相算前車。
 const MERGE_RANGE: f64 = 70.0;
+/// 離併入起點這麼近（沿軌跡，px）才開始互相排先後，約是從 36 km/h 煞到停的距離再留一點。為了畫面調整。
+const MERGE_ZONE: f64 = 90.0;
 /// 預先起步：綠燈亮、該車道有車在排隊，隊首立刻慢慢往前爬，
 /// 最遠爬到「車頭剛好到斑馬線遠端」（中心離停止線 `XWALK - CAR_L/2` 之外）就停住等放行回報。
 /// 後端的放行是「車通過停止線」的時刻（綠燈後 2–3 秒），畫面收到回報才開始加速會晚好幾秒。
@@ -79,6 +81,8 @@ const LEFT_YIELD_S: f64 = 2.0;
 /// 放行後最多等這麼多模擬秒（含放行前讓的那段），之後照常開。為了畫面調整。
 const LEFT_HOLD_DIST: f64 = 14.0;
 const LEFT_HOLD_S: f64 = 3.0;
+/// 連接段來向從遠端生車時，生出點前後這麼遠內不能有別的車（px）。
+const SPAWN_CLEAR: f64 = 90.0;
 /// 找前車的最遠距離（px）。
 const LEAD_RANGE: f64 = 120.0;
 /// 差分太大（分頁在背景很久）就不演動畫，直接重建。
@@ -681,7 +685,11 @@ impl Scene {
             // 連接段供車的來向：接手連接段上快到了的車，畫面上才連續；
             // 還沒有車可接就先記著，等連接段上的車開到（不從遠端憑空生車，那裡正是上游路口的出口）
             let adopted = if link_fed {
-                self.adopt_transit(j, f.pt((0.0, lane_lat(arm, lane))).1, false)
+                let min_s = self.lanes[ix]
+                    .cars
+                    .back()
+                    .map_or(f64::NEG_INFINITY, |c| c.s);
+                self.adopt_transit(j, f.pt((0.0, lane_lat(arm, lane))).1, false, min_s)
             } else {
                 None
             };
@@ -789,6 +797,17 @@ impl Scene {
         {
             return None;
         }
+        // 連接段來向從遠端生車（沒有車可接）：生出點附近有連接段上的車在跑，就先不生，等它們過去。
+        // 不然新車一出現就成了牠們的前車，間距瞬間不夠，後面的車只能在一幀內急停。
+        if !settle && adopted.is_none() && arm == Arm::Wb {
+            let busy = self.movers.iter().any(|m| {
+                let (ms, ml) = to_queue_coords(Arm::Wb, f.pt((m.x, m.y)));
+                (ml - car.lat).abs() < world::LW * 0.8 && (ms - car.s).abs() < SPAWN_CLEAR
+            });
+            if busy {
+                return None;
+            }
+        }
         let lead_s = tail.map_or(SLOT0 - PITCH, |(t, _)| t).max(back_s);
         car.v = if settle {
             0.0
@@ -878,7 +897,12 @@ impl Scene {
             self.lanes[ix].owed_age += dt;
             let (j, arm, lane) = (self.lanes[ix].j, self.lanes[ix].arm, self.lanes[ix].lane);
             let target_y = Frame::of(j).pt((0.0, lane_lat(arm, lane))).1;
-            let adopted = self.adopt_transit(j, target_y, self.lanes[ix].owed_age > FORCE_ADOPT_S);
+            let min_s = self.lanes[ix]
+                .cars
+                .back()
+                .map_or(f64::NEG_INFINITY, |c| c.s);
+            let adopted =
+                self.adopt_transit(j, target_y, self.lanes[ix].owed_age > FORCE_ADOPT_S, min_s);
             if adopted.is_none() && self.lanes[ix].owed_age < OWED_MAX_S {
                 continue;
             }
@@ -896,7 +920,17 @@ impl Scene {
     }
 
     /// 取走一台正開往路口 `j` 的連接段上的車（最接近它的那台）。
-    fn adopt_transit(&mut self, j: Junction, target_y: f64, force: bool) -> Option<Car> {
+    ///
+    /// `min_s`：目標車道隊尾車離停止線的距離。只接「在隊尾後面」的車：已經開到隊尾前面（別條車道上、
+    /// 與這條車道的排隊車並排）的車被接手，會被往後搬到隊尾後面，畫面上就是瞬間倒退、
+    /// 憑空出現在別的車前面，後面的車來不及煞。
+    fn adopt_transit(
+        &mut self,
+        j: Junction,
+        target_y: f64,
+        force: bool,
+        min_s: f64,
+    ) -> Option<Car> {
         let toward = if j == Junction::E { 1.0 } else { -1.0 };
         let cands: Vec<(usize, f64, f64)> = self
             .movers
@@ -913,6 +947,25 @@ impl Scene {
         let f = Frame::of(j);
         let mut best: Option<(usize, f64)> = None;
         for &(i, progress, y) in &cands {
+            let me = &self.movers[i];
+            let s_me = to_queue_coords(Arm::Wb, f.pt((me.x, me.y))).0;
+            let s_land = s_me.max(min_s + HARD_PITCH);
+            // 要被往後搬到隊尾後面（它已經開到隊尾前面了）：搬過去的位置前後有別的連接段車就先不接，
+            // 不然它會一下子冒到那台車的前面，那台車來不及煞
+            if s_land - s_me > 1.0
+                && self.movers.iter().enumerate().any(|(k, o)| {
+                    k != i
+                        && matches!(o.mode, Mode::Transit { .. })
+                        && ((o.y - me.y).abs() < world::LW * 0.9
+                            || (o.y - target_y).abs() < world::LW * 0.9)
+                        && {
+                            let os = to_queue_coords(Arm::Wb, f.pt((o.x, o.y))).0;
+                            (os - s_land).abs() < 2.0 * CAR_L + 2.0 * HARD_GAP
+                        }
+                })
+            {
+                continue;
+            }
             let led = cands
                 .iter()
                 .any(|&(k, p, yy)| k != i && (yy - y).abs() < world::LW * 0.5 && p > progress);
@@ -937,7 +990,9 @@ impl Scene {
                 let near_mover = self.movers.iter().enumerate().any(|(k, o)| {
                     k != i && {
                         let (os, _) = to_queue_coords(Arm::Wb, f.pt((o.x, o.y)));
-                        (os - s_me).abs() < CAR_L + 6.0 && o.y > lo && o.y < hi
+                        // 在我後面的（離停止線更遠）要多留一點：它跑得比我快，我換過去就成了它的前車
+                        let clear = if os > s_me { 2.0 * CAR_L } else { CAR_L + 6.0 };
+                        (os - s_me).abs() < clear && o.y > lo && o.y < hi
                     }
                 });
                 let blocked = near_queue || near_mover;
@@ -1379,7 +1434,10 @@ impl Scene {
                         Body::of(&self.movers[l.idx])
                     };
                     let a = (o.x - me.x) * me.h.cos() + (o.y - me.y) * me.h.sin();
-                    if a <= 0.0 {
+                    let lat = ((o.y - me.y) * me.h.cos() - (o.x - me.x) * me.h.sin()).abs();
+                    // 橫向已經錯開一個車寬以上的（併入前並排的兩股車流）車身不會重疊，不夾位置，
+                    // 讓 IDM 用有限的減速度處理；只有真的會疊在一起才硬夾
+                    if a <= 0.0 || lat >= CAR_W + 0.5 {
                         continue;
                     }
                     a - CAR_L
@@ -1580,6 +1638,39 @@ struct Lead {
     exact: bool,
 }
 
+thread_local! {
+    static MERGE_CACHE: std::cell::RefCell<HashMap<(u32, u32), (f64, f64)>> =
+        std::cell::RefCell::new(HashMap::new());
+}
+
+/// 兩條終點相同的軌跡「真正併在一起」的起點：沿 `a` 找第一個點，它離 `b` 上最近點的橫向距離小於
+/// 0.7 個車道寬、而且兩邊朝向差不多（夾角餘弦 > 0.9），回傳 (在 `a` 上的距離, 在 `b` 上對應的距離)。
+/// 結果依軌跡編號快取（軌跡編號在 `Scene::path_for` 指定，同編號同形狀）。
+fn merge_start(a: &Path, b: &Path) -> (f64, f64) {
+    let key = (a.key, b.key);
+    if let Some(v) = MERGE_CACHE.with(|c| c.borrow().get(&key).copied()) {
+        return v;
+    }
+    const STEP: f64 = 3.0;
+    let mut found = (a.len, b.len);
+    let mut d = 0.0;
+    'outer: while d <= a.len {
+        let (ax, ay, ah) = a.at(d);
+        let mut e = 0.0;
+        while e <= b.len {
+            let (bx, by, bh) = b.at(e);
+            if (ax - bx).hypot(ay - by) < world::LW * 0.7 && (ah - bh).cos() > 0.9 {
+                found = (d, e);
+                break 'outer;
+            }
+            e += STEP;
+        }
+        d += STEP;
+    }
+    MERGE_CACHE.with(|c| c.borrow_mut().insert(key, found));
+    found
+}
+
 /// 找前車。**只有單向依賴**：
 /// - 同一路口、同一條軌跡上、軌跡距離比我大的車（前車一定會先走到出口，不會繞成圈）；
 /// - 同朝向、同一條車道線上、在我正前方的車（沿著行進方向的全序，同樣不會成圈）；
@@ -1652,7 +1743,13 @@ fn find_lead(i: usize, movers: &[Car], bodies: &[Body], obs: &[Body]) -> Option<
             if (e1.0 - e2.0).hypot(e1.1 - e2.1) < 1.5 {
                 let (rem1, rem2) = (p1.len - d1, p2.len - d2);
                 let euclid = (o.x - me.x).hypot(o.y - me.y);
-                if euclid < MERGE_RANGE && (rem2 < rem1 || (rem2 == rem1 && movers[j].seq < c.seq))
+                // 只有兩台車都接近「兩條軌跡真正併在一起」的起點時才排先後；離併入點還遠的
+                // （例如直行車在方框中間、右轉車還在停止線前）互不相干，不然直行車會被擋在路口裡
+                let (m1, m2) = merge_start(p1, p2);
+                let near = *d1 > m1 - MERGE_ZONE && *d2 > m2 - MERGE_ZONE;
+                if near
+                    && euclid < MERGE_RANGE
+                    && (rem2 < rem1 || (rem2 == rem1 && movers[j].seq < c.seq))
                 {
                     consider(
                         (rem1 - rem2 - CAR_L).min(euclid - CAR_L),

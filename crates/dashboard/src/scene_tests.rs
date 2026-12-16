@@ -152,6 +152,8 @@ struct Seen {
     along: Option<(bool, f64)>,
     mode_depart: bool,
     v: f64,
+    /// 實際位移換算的速度（px/s）：位置被夾住時速度欄位看不出來，看位移才是肉眼看到的。
+    eff: f64,
     inside_since: f64,
     /// 進入路口方框的時間（沒在裡面為 NaN）。
     entered: f64,
@@ -180,6 +182,34 @@ fn run_scaled(seed: u64, scenario: Scenario, secs: u32, k: f64) -> (Scene, Backe
             let dt = (k / 60.0).min(left);
             left -= dt;
             frame += 1;
+            let before: HashMap<u64, String> = if std::env::var("HS_LOG").is_ok() {
+                s.movers
+                    .iter()
+                    .map(|m| {
+                        (
+                            m.id,
+                            format!(
+                                "({:.0},{:.0}) v={:.1} {}",
+                                m.x,
+                                m.y,
+                                m.v,
+                                s.debug_lead(m.id)
+                            ),
+                        )
+                    })
+                    .collect()
+            } else {
+                HashMap::new()
+            };
+            let snap_before: Vec<(u64, f64, f64, f64, String)> = if std::env::var("HS_LOG").is_ok()
+            {
+                all_cars(&s)
+                    .iter()
+                    .map(|c| (c.id, c.x, c.y, c.v, mode_name(c)))
+                    .collect()
+            } else {
+                Vec::new()
+            };
             s.advance(dt / k, k);
             now += dt;
             // ---- 重疊：每 5 幀查一次；記下每一對車連續重疊了多久
@@ -290,6 +320,75 @@ fn run_scaled(seed: u64, scenario: Scenario, secs: u32, k: f64) -> (Scene, Backe
                 track(&mut cur, &prev, c, along, now, dt, &mut rs);
             }
             prev = cur;
+            if let Ok(v) = std::env::var("DW_ID")
+                && let Ok(id) = v.parse::<u64>()
+                && frame % 4 == 0
+                && let Some(c) = s.movers.iter().find(|c| c.id == id)
+            {
+                eprintln!(
+                    "DW t={now:.1} ({:.0},{:.0}) {} lead={}",
+                    c.x,
+                    c.y,
+                    mode_name(c),
+                    s.debug_lead(id)
+                );
+                for o in s
+                    .movers
+                    .iter()
+                    .filter(|o| o.id != id && (o.x - c.x).hypot(o.y - c.y) < 40.0)
+                {
+                    eprintln!(
+                        "     near #{} ({:.0},{:.0}) {}",
+                        o.id,
+                        o.x,
+                        o.y,
+                        mode_name(o)
+                    );
+                }
+            }
+            if std::env::var("HS_LOG").is_ok() {
+                for id in rs.big_ids.drain(..) {
+                    eprintln!("   前一幀: {:?}", before.get(&id));
+                    if let Some(me) = snap_before.iter().find(|c| c.0 == id) {
+                        for o in snap_before
+                            .iter()
+                            .filter(|o| o.0 != id && (o.1 - me.1).hypot(o.2 - me.2) < 45.0)
+                        {
+                            eprintln!(
+                                "   前一幀近旁 #{} ({:.0},{:.0}) v={:.1} {}",
+                                o.0, o.1, o.2, o.3, o.4
+                            );
+                        }
+                    }
+                    eprintln!("   lead: {}", s.debug_lead(id));
+                    if let Some(me) = s.movers.iter().find(|m| m.id == id) {
+                        for l in &s.lanes {
+                            for c in &l.cars {
+                                if (c.x - me.x).hypot(c.y - me.y) < 40.0 {
+                                    eprintln!(
+                                        "   近旁排隊車 #{} {:?}.{:?}L{} ({:.0},{:.0}) s={:.0} v={:.1} 生成序={}",
+                                        c.id, l.j, l.own_arm, l.lane, c.x, c.y, c.s, c.v, c.seq
+                                    );
+                                }
+                            }
+                        }
+                    }
+                    if let Some(l) = s.lanes.iter().find(|l| l.cars.iter().any(|c| c.id == id)) {
+                        let i = l.cars.iter().position(|c| c.id == id).unwrap();
+                        eprintln!(
+                            "   queue {:?}.{:?}L{} k={i} cars={:?}",
+                            l.j,
+                            l.own_arm,
+                            l.lane,
+                            l.cars
+                                .iter()
+                                .map(|c| (c.s as i32, c.v as i32))
+                                .collect::<Vec<_>>()
+                        );
+                    }
+                }
+            }
+            rs.big_ids.clear();
         }
         for l in &s.lanes {
             if l.pending.front().is_some_and(|p| p.age > 8.0) {
@@ -367,6 +466,10 @@ struct RunStats {
     worst_dec: String,
     /// 單幀減速度超過緊急減速度 1.5 倍的次數。
     hard_stops: u64,
+    /// 單幀減速度超過緊急減速度 4 倍、而且速度掉超過 3 px/s 的次數（肉眼看得出來的「急停」）。
+    big_stops: u64,
+    /// 這一幀剛急停的車號（診斷用，每幀由測試迴圈清掉）。
+    big_ids: Vec<u64>,
     pair_samples: u64,
     overlap_samples: u64,
     /// 同一對車連續重疊的最長秒數。
@@ -421,6 +524,26 @@ fn track(
             if -a > crate::follow::B_MAX * 1.5 {
                 rs.hard_stops += 1;
             }
+            {
+                let eff = (c.x - p.x).hypot(c.y - p.y) / dt;
+                if -a > crate::follow::B_MAX * 4.0 && p.v - c.v > 3.0 {
+                    rs.big_stops += 1;
+                    rs.big_ids.push(c.id);
+                    if std::env::var("HS_LOG").is_ok() {
+                        eprintln!(
+                            "HS t={now:.2} #{} {} 前位移速度={:.1} 後={:.1} v={:.1} ({:.0},{:.0}) s={:.1}",
+                            c.id,
+                            mode_name(c),
+                            p.eff,
+                            eff,
+                            c.v,
+                            c.x,
+                            c.y,
+                            c.s
+                        );
+                    }
+                }
+            }
         }
         assert!(
             jump <= 160.0 * dt * 2.0 + 3.0,
@@ -470,6 +593,9 @@ fn track(
             along,
             mode_depart: depart,
             v: c.v,
+            eff: prev
+                .get(&c.id)
+                .map_or(c.v, |p| (c.x - p.x).hypot(c.y - p.y) / dt.max(1e-9)),
             inside_since,
             entered,
         },
@@ -481,13 +607,14 @@ fn track(
 /// 判準：任何一對車連續重疊不超過 8 秒（看門狗 6 秒收車），且重疊的取樣佔全部車對取樣不到 0.05%。
 fn assert_overlap_ok(rs: &RunStats) {
     eprintln!(
-        "單幀加速度最大 {:.1} px/s²（{:.1} m/s²）、減速度最大 {:.1} px/s²（{:.1} m/s²）{}，超過緊急減速度 1.5 倍的有 {} 次",
+        "單幀加速度最大 {:.1} px/s²（{:.1} m/s²）、減速度最大 {:.1} px/s²（{:.1} m/s²）{}，超過緊急減速度 1.5 倍的有 {} 次、肉眼可見的急停（速度單幀減速超過緊急減速度 4 倍、且掉 3 px/s 以上）{} 次",
         rs.max_acc,
         rs.max_acc / crate::follow::PX_PER_M,
         rs.max_dec,
         rs.max_dec / crate::follow::PX_PER_M,
         rs.worst_dec,
-        rs.hard_stops
+        rs.hard_stops,
+        rs.big_stops
     );
     eprintln!(
         "左轉與對向直行同時在路口：{}/{} 幀 {}，路口停留最長 {:.1} 模擬秒 {}",
@@ -781,6 +908,17 @@ fn 長跑檢查(seed: u64, scenario: Scenario, secs: u32, k: f64) {
         "放行後的車在路口裡待了 {:.1} 模擬秒才離開",
         rs.max_dwell
     );
+    // 1 倍速時路口方框裡不再有「直行車被還沒匯過來的右轉車擋住」的長停留
+    if k <= 1.0 {
+        assert!(
+            rs.max_dwell <= 6.0,
+            "路口停留 {:.1} 模擬秒 {}",
+            rs.max_dwell,
+            rs.worst_dwell
+        );
+    }
+    // 一幀內從行進變成停住（硬性夾位置造成的急停）：改前 12 分鐘 14／15／4 次，現在只剩個位數
+    assert!(rs.big_stops <= 6, "急停 {} 次", rs.big_stops);
     assert_eq!(s.stats.ttl_killed, 0, "{:?}", s.stats);
     // 收掉的車只能是少數（連接段上後端不再欠到達的車）
     assert!(
@@ -1173,4 +1311,25 @@ fn 車型以小客車為主_四種都有_車色不越界() {
     }
     assert!(count.iter().all(|&n| n > 300), "{count:?}");
     assert!(count[0] > 5_500 && count[0] < 6_900, "小客車比例 {count:?}");
+}
+
+/// 併入起點：直行車（西向來的，走中正一路第 3 車道）與北向來的右轉車，併在一起的地方在路口方框之外，
+/// 兩條軌跡在方框裡只是交叉，不是前後併入；兩條北向右轉的軌跡則一出停止線就併在一起。
+#[test]
+fn 併入起點離路口方框夠遠_方框中間的直行車不受右轉車影響() {
+    let mut through = world::build_path(Arm::Wb, 2, Dest::West, true);
+    through.key = 32001;
+    let mut turn = world::build_path(Arm::OffRamp, 2, Dest::West, true);
+    turn.key = 12001;
+    let (m1, m2) = merge_start(&through, &turn);
+    // 直行車的軌跡從停止線外 12 px 起，方框在 26–142 之間；併入點要在方框之後，且離方框夠遠
+    assert!(m1 > 142.0 + MERGE_ZONE, "直行車的併入起點 {m1:.0}");
+    assert!(m2 > 150.0, "右轉車的併入起點 {m2:.0}");
+    // 兩條北向右轉：併入起點在轉彎段裡，一出停止線就在併入區內
+    let mut a = world::build_path(Arm::OffRamp, 2, Dest::West, true);
+    a.key = 12001;
+    let mut b = world::build_path(Arm::OffRamp, 1, Dest::West, true);
+    b.key = 11001;
+    let (ma, mb) = merge_start(&a, &b);
+    assert!(ma < 200.0 && mb < 200.0, "{ma:.0} {mb:.0}");
 }
