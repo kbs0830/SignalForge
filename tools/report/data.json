@@ -61,12 +61,12 @@
   "docs/bench/results.md §2"
  ],
  "bench.pi_rss_mb": [
-  2.2,
-  "PLAN 階段 2 實機（連線中實體記憶體約 2.2 MB，docs.html 寫 2.2–2.4）"
+  3.0,
+  "2026-12-16 換版後在 Pi 上實測（VmRSS 3,088 kB；階段 2 的舊版約 2.2 MB）"
  ],
  "bench.pi_cpu_pct": [
-  "0.1 至 0.4",
-  "PLAN 階段 2 與 outline 第 4 張"
+  "0.13",
+  "2026-12-16 換版後在 Pi 上實測（1 倍速、30 秒平均、單核百分比；階段 2 的舊版 0.1 至 0.4）"
  ],
  "bench.pi_mem_avail_mb": [
   738,

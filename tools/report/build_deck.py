@@ -206,11 +206,11 @@ def build(out):
 
     # 4 Pi
     s = D.slide("感知層是一台 Pi 3B，要輕到不影響家裡的飛機雷達", "感知層",
-                "Pi 本來就在跑 FR24 雷達，所以程式要輕。交叉編譯成 aarch64 靜態執行檔，連線中約 2.2 MB 記憶體，CPU 0.1 到 0.4%。systemd 限制 Nice 與 CPU，部署前後雷達都是 connected。")
+                "Pi 本來就在跑 FR24 雷達，所以程式要輕。交叉編譯成 aarch64 靜態執行檔，12-16 換版後實測：連線中約 3.0 MB 記憶體，CPU 是單核的 0.13%（1 倍速、30 秒平均）。systemd 限制 Nice 與 CPU，部署前後雷達都是 connected。")
     D.picture(s, ROOT / "docs" / "presentation" / "img" / "pi-case.jpg", 0.7, 1.7, h=4.9)
     D.big(s, 6.0, 1.7, 3.2, f"{d('bench.pi_rss_mb')} MB", "連線中的實體記憶體", GREEN)
-    D.big(s, 9.4, 1.7, 3.4, f"{dd('bench.pi_cpu_pct')}%", "CPU 使用率", GREEN)
-    D.text(s, 6.0, 4.1, 6.8, 2.4, "", 20, lines=[f"執行檔約 {d('pi.arch_mb')} MB，aarch64 musl 靜態連結", "systemd 限制 Nice、CPU、位址空間", "部署前後 fr24feed 都是 connected"])
+    D.big(s, 9.4, 1.7, 3.4, f"{dd('bench.pi_cpu_pct')}%", "CPU 使用率（1×，30 秒平均）", GREEN)
+    D.text(s, 6.0, 4.1, 6.8, 2.4, "", 20, lines=[f"執行檔 {d('pi.arch_otel_mb')} MB，aarch64 musl 靜態連結", "systemd 限制 Nice、CPU、位址空間", "部署前後 fr24feed 都是 connected"])
 
     # 5 CoAP DTLS CBOR
     s = D.slide("裝置段用 CoAP over DTLS 1.3 加 CBOR，沒有降級路徑", "網路層",

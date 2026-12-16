@@ -44,7 +44,7 @@ def find_pages(pdf, headings):
 def main():
     if "--fetch" in sys.argv:
         import fetch_experiments
-        fetch_experiments.main()
+        fetch_experiments.main([])  # 不把 build_all 自己的參數傳下去
     build_figures_all()
     docx = PRIV / "SignalForge_期末報告.docx"
     pdf = PRIV / "SignalForge_期末報告.pdf"

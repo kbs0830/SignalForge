@@ -132,7 +132,7 @@ def build(out, pages=None):
     P("專題規格直接禁用這兩個。不過就設計來看，這個限制也說得通。網頁端只需要伺服器單向推播給瀏覽器，SSE 就夠了，它是普通的 HTTP，瀏覽器內建斷線重連，也能走 HTTP/3。按按鈕這類控制動作用一般的 POST。裝置端要的是輕量、走 UDP、一問一答的模型，CoAP 正是為這種裝置設計的標準，定義在 RFC 7252。MQTT 還要多架一個 broker，在 Pi 這樣記憶體緊的裝置上不划算。")
     P("這裡要講清楚，我們沒有量 WebSocket 或 MQTT 的延遲，所以報告不寫它們和 SSE、CoAP 差多少。")
     H2("3.3　Pi 與雷達共存")
-    P(f"那台 Pi 本來就在家裡跑 FR24 的飛機雷達，所以我們的程式一定要輕，也不能影響雷達。simulator 是從 Windows 桌機直接交叉編譯成 aarch64 的 musl 靜態執行檔，大小約 {d('pi.arch_mb')} MB（加上 OpenTelemetry 與 Pi 數值回報後是 {d('pi.arch_otel_mb')} MB）。連線中實體記憶體約 {d('bench.pi_rss_mb')} MB，CPU 約 {d('bench.pi_cpu_pct')}%。systemd 設定了 Nice=10、CPUQuota=30%、LimitAS=128M。Pi 的核心沒有開 memory cgroup，MemoryMax 寫了不會生效，要開得改開機參數並重開機，會動到雷達，所以改用 LimitAS。部署前後 fr24feed 都是 connected。")
+    P(f"那台 Pi 本來就在家裡跑 FR24 的飛機雷達，所以我們的程式一定要輕，也不能影響雷達。simulator 是從 Windows 桌機直接交叉編譯成 aarch64 的 musl 靜態執行檔，大小 {d('pi.arch_otel_mb')} MB（最早的版本是 {d('pi.arch_mb')} MB，後來加了 OpenTelemetry 與 Pi 數值回報）。2026-12-16 換版後實測，連線中實體記憶體約 {d('bench.pi_rss_mb')} MB，CPU 約單核的 {d('bench.pi_cpu_pct')}%（1 倍速、30 秒平均）。systemd 設定了 Nice=10、CPUQuota=30%、LimitAS=128M。Pi 的核心沒有開 memory cgroup，MemoryMax 寫了不會生效，要開得改開機參數並重開機，會動到雷達，所以改用 LimitAS。部署前後 fr24feed 都是 connected。")
     pi = ROOT / "docs" / "presentation" / "img" / "pi-case.jpg"
     if pi.exists():
         fig_n[0] += 1

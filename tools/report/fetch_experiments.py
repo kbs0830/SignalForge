@@ -95,12 +95,12 @@ def parse_recover():
     return out
 
 
-def main():
+def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("base", nargs="?", default="https://traffic.kbs0830.com")
     ap.add_argument("--ids", default="45-64")
     ap.add_argument("--file", help="改讀原始結果檔（不連線）")
-    a = ap.parse_args()
+    a = ap.parse_args(argv)
     lo, hi = (int(x) for x in a.ids.split("-"))
     if a.file:
         runs = json.load(open(a.file, encoding="utf-8"))["runs"]
