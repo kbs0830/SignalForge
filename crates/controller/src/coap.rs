@@ -612,7 +612,7 @@ mod tests {
         let received = rig.engine.watch_health().borrow().sensor.reports_received;
 
         // 新格式但版本號不對：丟棄，回 4.00，計數加一
-        for ver in [1u8, 3] {
+        for ver in [2u8, 4] {
             let bytes = report_with_version(&mut sensor, ver);
             let err = sensor
                 .client

@@ -3,10 +3,12 @@
 //! 即時模式（感知層的 `QueueReport`）與批次實驗（行程內的 `Interchange`）都走同一個 [`observe`]，
 //! 差別只在怎麼取資料，所以用一個小 trait [`Sensing`] 隔開：
 //!
-//! - **有效需求**：每個時相 ＝ 該時相各來向的關鍵車道（排最長的那條車道）台數的最大值；
+//! - **有效需求**：每個時相 ＝ 該時相**主要動線**（`PhaseDef::primary`）所在車道中，排最長的那條車道的台數
+//!   （混合車道整條算；搭便車的重疊動線不算，例如左轉時相的右轉箭頭）；
 //!   但**通往連接段、而連接段已滿（占用 ≥ 容量）**的車道不算（隊首被擋，給了綠燈也走不了；回堵感知）。
-//! - **連接段優先**：被連接段供車的來向（W.Wb、E.Eb）的排隊 ≥ 容量 × `link_priority_ratio`
-//!   時，優先時相就是該來向所在的時相。
+//! - **連接段優先**：被連接段供車的來向（W.Wb、E.Eb）的排隊 ≥ 容量 × `link_priority_ratio` 時才啟動。
+//!   這個來向跨兩個時相（直行在 `main`、左轉在 `left`），優先給**該來向裡關鍵車道較長**的那個時相
+//!   （左轉車道排得比直行車道長就給 `left`，不讓左轉車排滿連接段儲車位；一樣長給 `main`）。
 
 use signalforge_shared::geo::{self, Arm, Dest, Junction, Layout, Link};
 use signalforge_shared::sim::Interchange;
@@ -73,19 +75,19 @@ pub struct CoordParams {
 /// 救護車進連接段後，提前這麼多秒對下游路口發優先請求（連接段行駛時間再扣掉它就是延遲）。
 pub const AMBULANCE_LEAD_S: u32 = 4;
 
-/// 救護車路線的起點時相（W 路口）：南向下匝道 ＝ 下匝道所在的時相；中正一路東行 ＝ 時相 0。
-/// 即時引擎與批次實驗共用。
+/// 救護車路線的起點時相（W 路口），依救護車實際要走的動線找：南向 ＝ 下匝道直行往平面道路（下匝道所在的時相）；
+/// 東行 ＝ 中正一路東行直行往連接段（`main`）。即時引擎與批次實驗共用。
 pub fn ambulance_phase_w(layout: Layout, direction: Direction) -> usize {
-    let arm = match direction {
-        Direction::NorthSouth => Arm::OffRamp,
-        Direction::EastWest => Arm::Eb,
+    let (arm, dest) = match direction {
+        Direction::NorthSouth => (Arm::OffRamp, Dest::Surface),
+        Direction::EastWest => (Arm::Eb, Dest::East),
     };
-    geo::phase_of_arm(Junction::W, layout, arm)
+    geo::phase_of_move(Junction::W, layout, arm, dest)
 }
 
-/// 東行救護車通過 W 之後，E 路口的優先時相（中正一路東行所在的時相）。
+/// 東行救護車通過 W 之後，E 路口的優先時相：救護車在 E.Eb 直行往東（`main`；不是左轉專用時相）。
 pub fn ambulance_phase_e(layout: Layout) -> usize {
-    geo::phase_of_arm(Junction::E, layout, Arm::Eb)
+    geo::phase_of_move(Junction::E, layout, Arm::Eb, Dest::East)
 }
 
 /// 救護車駛進連接段後，過幾秒要對 E 發優先請求：行駛時間扣掉提前量，不會小於 0。
@@ -100,39 +102,49 @@ pub fn observe(src: &impl Sensing, p: &CoordParams) -> [Obs; 2] {
 
 fn observe_junction(src: &impl Sensing, p: &CoordParams, j: Junction) -> Obs {
     let blocked = p.link_capacity > 0 && src.link_occupancy(j.out_link()) >= p.link_capacity;
-    let demand = geo::phases(j, p.layout)
+    let phases = geo::phases(j, p.layout);
+    let queues: [Vec<u32>; 4] = Arm::ALL.map(|arm| src.lane_queues(j, arm));
+    let queue_at = |arm: Arm, lane: usize| queues[arm.index()].get(lane).copied().unwrap_or(0);
+    let demand = phases
         .iter()
         .map(|phase| {
-            phase
-                .arms
-                .arms()
+            geo::primary_lanes(j, phase)
                 .into_iter()
-                .flat_map(|arm| {
-                    src.lane_queues(j, arm)
-                        .into_iter()
-                        .enumerate()
-                        .filter(move |&(lane, queue)| {
-                            let head_blocked = blocked
-                                && queue > 0
-                                && src
-                                    .lane_head(j, arm, lane)
-                                    .is_some_and(|d| geo::leads_to_link(j, arm, d));
-                            !head_blocked
-                        })
-                        .map(|(_, queue)| queue)
-                        .collect::<Vec<_>>()
+                .filter(|&(arm, lane)| {
+                    let head_blocked = blocked
+                        && queue_at(arm, lane) > 0
+                        && src
+                            .lane_head(j, arm, lane)
+                            .is_some_and(|d| geo::leads_to_link(j, arm, d));
+                    !head_blocked
                 })
+                .map(|(arm, lane)| queue_at(arm, lane))
                 .max()
                 .unwrap_or(0)
         })
         .collect();
 
     let fed_arm = j.link_fed_arm();
-    let fed_queue: u32 = src.lane_queues(j, fed_arm).iter().sum();
+    let fed_queue: u32 = queues[fed_arm.index()].iter().sum();
     let threshold = f64::from(p.link_capacity) * p.priority_ratio;
     let priority_phase =
-        (p.link_capacity > 0 && f64::from(fed_queue) >= threshold && fed_queue > 0)
-            .then(|| geo::phase_of_arm(j, p.layout, fed_arm));
+        (p.link_capacity > 0 && f64::from(fed_queue) >= threshold && fed_queue > 0).then(|| {
+            // 被供車來向跨好幾個時相：選這個來向關鍵車道最長的那個時相，平手取前面的（直行）
+            let mut best: Option<(usize, u32)> = None;
+            for (i, phase) in phases.iter().enumerate() {
+                let key = geo::primary_lanes(j, phase)
+                    .into_iter()
+                    .filter(|&(arm, _)| arm == fed_arm)
+                    .map(|(arm, lane)| queue_at(arm, lane))
+                    .max();
+                if let Some(k) = key
+                    && best.is_none_or(|(_, bk)| k > bk)
+                {
+                    best = Some((i, k));
+                }
+            }
+            best.map_or(0, |(i, _)| i)
+        });
     Obs {
         demand,
         priority_phase,
@@ -144,11 +156,11 @@ mod tests {
     use super::*;
     use signalforge_shared::node::SensorNode;
     use signalforge_shared::sim::{ReleaseSignal, SimConfig};
+    use signalforge_shared::traffic::TrafficSettings;
     use signalforge_shared::types::Scenario;
     use signalforge_shared::wire::{
         JunctionReport, LinkReport, PROTO_VER, lane_offset, lane_slots,
     };
-    use signalforge_shared::{ArmSet, traffic::TrafficSettings};
 
     const CAP: u32 = 27;
 
@@ -206,11 +218,15 @@ mod tests {
     fn 沒有車_需求全是零_沒有優先() {
         let obs = observe(&report(&[], [0, 0]), &params(Layout::After));
         for o in &obs {
-            assert_eq!(o.demand, vec![0, 0, 0]);
+            assert_eq!(o.demand, vec![0, 0, 0, 0]);
             assert_eq!(o.priority_phase, None);
         }
         let obs = observe(&report(&[], [0, 0]), &params(Layout::Before));
-        assert_eq!(obs[0].demand, vec![0, 0], "現況只有兩個時相");
+        assert_eq!(
+            obs[0].demand,
+            vec![0, 0, 0],
+            "現況有三個時相：main｜left｜side"
+        );
     }
 
     #[test]
@@ -226,11 +242,40 @@ mod tests {
             [0, 0],
         );
         let after = observe(&r, &params(Layout::After));
-        assert_eq!(after[0].demand, vec![7, 9, 6]);
-        // 現況：時相 1 ＝ 平面側車道＋下匝道，取最大
+        // main：Eb 最長車道 7、Wb 直行車道 4 → 7；left：沒有左轉車；frontage 9；off_ramp 6
+        assert_eq!(after[0].demand, vec![7, 0, 9, 6]);
+        // 現況：side ＝ 平面側車道＋下匝道，取最大
         let before = observe(&r, &params(Layout::Before));
-        assert_eq!(before[0].demand, vec![7, 9]);
-        assert_eq!(after[1].demand, vec![0, 0, 0], "E 沒有車");
+        assert_eq!(before[0].demand, vec![7, 0, 9]);
+        assert_eq!(after[1].demand, vec![0, 0, 0, 0], "E 沒有車");
+    }
+
+    #[test]
+    fn 左轉時相的需求只看左轉車道_直行車道不算() {
+        let r = report(
+            &[
+                (Junction::W, Arm::Wb, 0, 6, Dest::Surface),
+                (Junction::W, Arm::Wb, 1, 11, Dest::West),
+                (Junction::W, Arm::Wb, 2, 3, Dest::West),
+                // 下匝道右轉車道排很長：只算在 off_ramp，不算在 left（搭便車）
+                (Junction::W, Arm::OffRamp, 2, 20, Dest::West),
+            ],
+            [0, 0],
+        );
+        let d = observe(&r, &params(Layout::After))[0].demand.clone();
+        assert_eq!(d, vec![11, 6, 0, 20]);
+        // E 鏡像：左轉車道是 Eb 的 0 號車道
+        let r = report(
+            &[
+                (Junction::E, Arm::Eb, 0, 4, Dest::Surface),
+                (Junction::E, Arm::Eb, 2, 9, Dest::East),
+            ],
+            [0, 0],
+        );
+        assert_eq!(
+            observe(&r, &params(Layout::After))[1].demand,
+            vec![9, 4, 0, 0]
+        );
     }
 
     #[test]
@@ -274,6 +319,42 @@ mod tests {
         assert_eq!(
             observe(&q(17), &params(Layout::After))[0].priority_phase,
             Some(0)
+        );
+        // 左轉車道（L0）比直行車道長：優先給左轉專用時相，免得左轉車排滿連接段儲車位
+        let left_heavy = report(
+            &[
+                (Junction::W, Arm::Wb, 0, 12, Dest::Surface),
+                (Junction::W, Arm::Wb, 1, 3, Dest::West),
+                (Junction::W, Arm::Wb, 2, 2, Dest::West),
+            ],
+            [0, 0],
+        );
+        assert_eq!(
+            observe(&left_heavy, &params(Layout::After))[0].priority_phase,
+            Some(1)
+        );
+        assert_eq!(
+            observe(&left_heavy, &params(Layout::Before))[0].priority_phase,
+            Some(1)
+        );
+        // 一樣長：給直行（main）
+        let tie = report(
+            &[
+                (Junction::W, Arm::Wb, 0, 6, Dest::Surface),
+                (Junction::W, Arm::Wb, 1, 6, Dest::West),
+                (Junction::W, Arm::Wb, 2, 5, Dest::West),
+            ],
+            [0, 0],
+        );
+        assert_eq!(
+            observe(&tie, &params(Layout::After))[0].priority_phase,
+            Some(0)
+        );
+        // E 鏡像：左轉車道是 Eb 的 0 號車道
+        let e_left = report(&[(Junction::E, Arm::Eb, 0, 17, Dest::Surface)], [0, 0]);
+        assert_eq!(
+            observe(&e_left, &params(Layout::After))[1].priority_phase,
+            Some(1)
         );
         // E 沒有車：沒有優先
         assert_eq!(
@@ -324,11 +405,16 @@ mod tests {
         let mut saw_blocked = false;
         for t in 0..600 {
             // W 只放行時相 0（含通往連接段），E 全紅：連接段會被填滿
-            let w = ReleaseSignal {
-                release: ArmSet::from_arms(&[Arm::Eb, Arm::Wb]),
+            let release = |j| ReleaseSignal {
+                release: geo::phases(j, Layout::After)[0].moves,
                 ped_hold: false,
             };
-            let e = if t % 3 == 0 { w } else { ReleaseSignal::NONE };
+            let w = release(Junction::W);
+            let e = if t % 3 == 0 {
+                release(Junction::E)
+            } else {
+                ReleaseSignal::NONE
+            };
             sim.tick(&[w, e]);
             let obs = observe(&sim, &p);
             for j in Junction::ALL {

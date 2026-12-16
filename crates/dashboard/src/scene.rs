@@ -1469,6 +1469,8 @@ pub mod tests {
                     key: p.key.to_owned(),
                     label: p.label.to_owned(),
                     arms: p.arms.arms(),
+                    moves: signalforge_shared::geo::MoveView::list(p.moves),
+                    primary: signalforge_shared::geo::MoveView::list(p.primary),
                 })
                 .collect(),
             phase_index: Some(0),

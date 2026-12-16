@@ -333,75 +333,428 @@ impl ArmSet {
     }
 }
 
+/// 動線（來向 × 去向）的集合。bit ＝ `arm.index() * 4 + dest.code()`，共 16 位元；
+/// 線上格式（JSON、CBOR）都是這個 u16 整數。
+///
+/// 時相放行的單位是「動線」而不是整個來向：同一個來向的左轉與直行可以在不同時相放行。
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, Encode, Decode,
+)]
+#[serde(transparent)]
+#[cbor(transparent)]
+pub struct MoveSet(#[n(0)] pub u16);
+
+impl MoveSet {
+    pub const EMPTY: MoveSet = MoveSet(0);
+    /// 全部 16 個位元（測試與「全放行」用；不代表每個位元都是真實存在的動線）。
+    pub const FULL: MoveSet = MoveSet(u16::MAX);
+
+    const fn bit(arm: Arm, dest: Dest) -> u16 {
+        1 << (arm.index() * 4 + dest.code() as usize)
+    }
+
+    pub const fn of(arm: Arm, dest: Dest) -> Self {
+        MoveSet(Self::bit(arm, dest))
+    }
+
+    pub const fn contains(self, arm: Arm, dest: Dest) -> bool {
+        self.0 & Self::bit(arm, dest) != 0
+    }
+
+    pub const fn union(self, other: MoveSet) -> Self {
+        MoveSet(self.0 | other.0)
+    }
+
+    pub const fn intersect(self, other: MoveSet) -> Self {
+        MoveSet(self.0 & other.0)
+    }
+
+    /// 去掉 `other` 裡的動線。
+    pub const fn minus(self, other: MoveSet) -> Self {
+        MoveSet(self.0 & !other.0)
+    }
+
+    pub const fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+
+    /// 兩個集合有沒有共同的動線。
+    pub const fn overlaps(self, other: MoveSet) -> bool {
+        self.0 & other.0 != 0
+    }
+
+    /// 有任何動線的來向。
+    pub const fn arms(self) -> ArmSet {
+        let mut bits = 0u8;
+        let mut i = 0;
+        while i < Arm::ALL.len() {
+            if (self.0 >> (i * 4)) & 0b1111 != 0 {
+                bits |= 1 << i;
+            }
+            i += 1;
+        }
+        ArmSet(bits)
+    }
+
+    /// 某路口某來向車道表裡出現過的全部動線。
+    pub const fn from_arm(junction: Junction, arm: Arm) -> Self {
+        let lanes = lane_dests(junction, arm);
+        let mut bits = 0u16;
+        let mut l = 0;
+        while l < lanes.len() {
+            let mut d = 0;
+            while d < lanes[l].len() {
+                bits |= Self::bit(arm, lanes[l][d]);
+                d += 1;
+            }
+            l += 1;
+        }
+        MoveSet(bits)
+    }
+
+    /// 集合裡的動線，依來向、去向編號排序。
+    pub fn moves(self) -> Vec<(Arm, Dest)> {
+        Arm::ALL
+            .into_iter()
+            .flat_map(|a| Dest::ALL.into_iter().map(move |d| (a, d)))
+            .filter(|&(a, d)| self.contains(a, d))
+            .collect()
+    }
+}
+
 /// 一個時相的定義。
+///
+/// 時相放行的是**動線**（[`MoveSet`]）。`primary` 是決定這個時相綠燈長度與要不要跳過的動線；
+/// `moves − primary` 是搭便車的重疊動線（例如左轉時相裡的右轉箭頭），它們自己的時相仍然會放行它們。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PhaseDef {
     /// 英文代號（穩定，給 API 與紀錄用）。
     pub key: &'static str,
     /// 中文標籤（給儀表板）。
     pub label: &'static str,
-    /// 這個時相放行的來向。
+    /// 這個時相放行的來向（＝ `moves.arms()`，保留給舊呼叫端；同一個來向可能出現在好幾個時相）。
     pub arms: ArmSet,
+    /// 這個時相放行的動線。
+    pub moves: MoveSet,
+    /// 主要動線：需求（智慧配時）與綠燈長度只看它。
+    pub primary: MoveSet,
 }
 
-const PHASES_BEFORE: [PhaseDef; 2] = [
-    PhaseDef {
-        key: "main",
-        label: "中正一路東西向",
-        arms: ArmSet::from_arms(&[Arm::Eb, Arm::Wb]),
-    },
-    PhaseDef {
-        key: "side",
-        label: "平面側車道＋下匝道",
-        arms: ArmSet::from_arms(&[Arm::Frontage, Arm::OffRamp]),
-    },
-];
+impl PhaseDef {
+    const fn new(key: &'static str, label: &'static str, moves: MoveSet, primary: MoveSet) -> Self {
+        Self {
+            key,
+            label,
+            arms: moves.arms(),
+            moves,
+            primary,
+        }
+    }
 
-const PHASES_AFTER: [PhaseDef; 3] = [
-    PhaseDef {
-        key: "main",
-        label: "中正一路東西向",
-        arms: ArmSet::from_arms(&[Arm::Eb, Arm::Wb]),
-    },
-    PhaseDef {
-        key: "frontage",
-        label: "平面側車道",
-        arms: ArmSet::from_arms(&[Arm::Frontage]),
-    },
-    PhaseDef {
-        key: "off_ramp",
-        label: "下匝道",
-        arms: ArmSet::from_arms(&[Arm::OffRamp]),
-    },
-];
-
-/// 某路口在某種配置下的時相清單（兩個路口目前相同，保留 `junction` 參數以便日後分開）。
-pub const fn phases(_junction: Junction, layout: Layout) -> &'static [PhaseDef] {
-    match layout {
-        Layout::Before => &PHASES_BEFORE,
-        Layout::After => &PHASES_AFTER,
+    /// 沒有重疊動線的時相：主要動線就是全部動線。
+    const fn plain(key: &'static str, label: &'static str, moves: MoveSet) -> Self {
+        Self::new(key, label, moves, moves)
     }
 }
 
-/// 來向屬於哪個時相（索引）。
+/// 左轉專用時相的代號：固定配時用它自己的綠燈秒數（`fixed_left_green_s`），其餘時相共用 `fixed_green_s`。
+pub const LEFT_PHASE_KEY: &str = "left";
+
+/// 外部主線（通往連接段的來向）的全部動線：直行往連接段、右轉往平面道路。
+const fn main_feeding(j: Junction) -> MoveSet {
+    MoveSet::from_arm(j, j.link_feeding_arm())
+}
+
+/// 被連接段供車的來向的左轉動線（往平面道路）。
+const fn fed_left(j: Junction) -> MoveSet {
+    MoveSet::of(j.link_fed_arm(), Dest::Surface)
+}
+
+/// 被連接段供車的來向的直行動線（左轉以外的全部）。
+const fn fed_straight(j: Junction) -> MoveSet {
+    MoveSet::from_arm(j, j.link_fed_arm()).minus(fed_left(j))
+}
+
+/// 下匝道、平面側車道往 [`Junction::right_out`] 的右轉動線。
+const fn side_rights(j: Junction) -> MoveSet {
+    MoveSet::of(Arm::Frontage, j.right_out()).union(MoveSet::of(Arm::OffRamp, j.right_out()))
+}
+
+const fn main_moves(j: Junction) -> MoveSet {
+    main_feeding(j).union(fed_straight(j))
+}
+
+const fn phases_before(j: Junction) -> [PhaseDef; 3] {
+    [
+        PhaseDef::plain("main", "中正一路直行", main_moves(j)),
+        PhaseDef::plain("left", "左轉專用", fed_left(j)),
+        PhaseDef::plain(
+            "side",
+            "平面側車道＋下匝道",
+            MoveSet::from_arm(j, Arm::Frontage).union(MoveSet::from_arm(j, Arm::OffRamp)),
+        ),
+    ]
+}
+
+const fn phases_after(j: Junction) -> [PhaseDef; 4] {
+    [
+        PhaseDef::plain("main", "中正一路直行", main_moves(j)),
+        PhaseDef::new(
+            "left",
+            "左轉專用＋右轉箭頭",
+            fed_left(j).union(side_rights(j)),
+            fed_left(j),
+        ),
+        PhaseDef::plain(
+            "frontage",
+            "平面側車道",
+            MoveSet::from_arm(j, Arm::Frontage),
+        ),
+        PhaseDef::plain("off_ramp", "下匝道", MoveSet::from_arm(j, Arm::OffRamp)),
+    ]
+}
+
+static PHASES_W_BEFORE: [PhaseDef; 3] = phases_before(Junction::W);
+static PHASES_E_BEFORE: [PhaseDef; 3] = phases_before(Junction::E);
+static PHASES_W_AFTER: [PhaseDef; 4] = phases_after(Junction::W);
+static PHASES_E_AFTER: [PhaseDef; 4] = phases_after(Junction::E);
+
+/// 某路口在某種配置下的時相清單（W、E 互為鏡像，由同一組輔助函式產生）。
+///
+/// - 現況 3 個時相：`main`（外部主線全部＋被供車主線直行）｜`left`（被供車主線左轉）｜`side`（平面側車道＋下匝道）
+/// - 改善後 4 個時相：`main`｜`left`（左轉＋兩條右轉箭頭）｜`frontage`｜`off_ramp`
+pub const fn phases(junction: Junction, layout: Layout) -> &'static [PhaseDef] {
+    match (junction, layout) {
+        (Junction::W, Layout::Before) => &PHASES_W_BEFORE,
+        (Junction::E, Layout::Before) => &PHASES_E_BEFORE,
+        (Junction::W, Layout::After) => &PHASES_W_AFTER,
+        (Junction::E, Layout::After) => &PHASES_E_AFTER,
+    }
+}
+
+/// 來向的主要時相：第一個以這個來向的動線為主要動線的時相。
+/// 一個來向可能跨好幾個時相（被供車的來向跨 `main` 與 `left`），要看實際走的動線請用 [`phase_of_move`]。
 pub fn phase_of_arm(junction: Junction, layout: Layout, arm: Arm) -> usize {
     phases(junction, layout)
         .iter()
-        .position(|p| p.arms.contains(arm))
+        .position(|p| p.primary.arms().contains(arm))
         .unwrap_or(0)
 }
 
-/// 目前號誌狀態下，這個路口放行哪些來向（Green／Ambulance → 該時相的來向；其他 → 空）。
-pub fn release_mask(junction: Junction, layout: Layout, state: &SignalState) -> ArmSet {
+/// 動線屬於哪個時相：優先找以它為主要動線的時相，沒有才找放行它的時相；都沒有回 0。
+pub fn phase_of_move(junction: Junction, layout: Layout, arm: Arm, dest: Dest) -> usize {
+    let ps = phases(junction, layout);
+    ps.iter()
+        .position(|p| p.primary.contains(arm, dest))
+        .or_else(|| ps.iter().position(|p| p.moves.contains(arm, dest)))
+        .unwrap_or(0)
+}
+
+/// 目前號誌狀態下，這個路口放行哪些動線（Green／Ambulance → 該時相的動線；其他 → 空）。
+pub fn release_moves(junction: Junction, layout: Layout, state: &SignalState) -> MoveSet {
     match *state {
         SignalState::Green { phase, .. } | SignalState::Ambulance { phase, .. } => {
             phases(junction, layout)
                 .get(usize::from(phase))
-                .map_or(ArmSet::EMPTY, |p| p.arms)
+                .map_or(MoveSet::EMPTY, |p| p.moves)
         }
         SignalState::Yellow { .. }
         | SignalState::AllRed { .. }
-        | SignalState::Pedestrian { .. } => ArmSet::EMPTY,
+        | SignalState::Pedestrian { .. } => MoveSet::EMPTY,
+    }
+}
+
+/// 目前放行的來向（有任何動線放行的來向）。舊介面，儀表板還在用；新程式請用 [`release_moves`]。
+pub fn release_mask(junction: Junction, layout: Layout, state: &SignalState) -> ArmSet {
+    release_moves(junction, layout, state).arms()
+}
+
+/// 時相的主要動線對應的車道：(來向, 車道編號)。只要車道能走任何一條主要動線就算
+/// （混合車道整條算，因為隊首車不放行時整條車道都被擋）。
+/// 智慧配時的時相需求就看這些車道，即時引擎與批次實驗共用。
+pub fn primary_lanes(junction: Junction, phase: &PhaseDef) -> Vec<(Arm, usize)> {
+    Arm::ALL
+        .into_iter()
+        .flat_map(|arm| {
+            lane_dests(junction, arm)
+                .iter()
+                .enumerate()
+                .filter(move |(_, dests)| dests.iter().any(|&d| phase.primary.contains(arm, d)))
+                .map(move |(lane, _)| (arm, lane))
+        })
+        .collect()
+}
+
+// ---- 動線衝突 ----
+
+/// 左轉動線：被連接段供車的來向往平面道路。
+pub fn is_left_turn(junction: Junction, arm: Arm, dest: Dest) -> bool {
+    arm == junction.link_fed_arm() && dest == Dest::Surface
+}
+
+/// 右轉動線：外部主線往平面道路，以及下匝道、平面側車道往中正一路。
+pub fn is_right_turn(junction: Junction, arm: Arm, dest: Dest) -> bool {
+    (arm == junction.link_feeding_arm() && dest == Dest::Surface)
+        || is_right_merge(junction, arm, dest)
+}
+
+/// 側向來向（平面側車道、下匝道）往對向走完路口的動線（直行上國道、直行平面道路）。
+fn is_side_through(junction: Junction, arm: Arm, dest: Dest) -> bool {
+    matches!(arm, Arm::Frontage | Arm::OffRamp) && dest != junction.right_out()
+}
+
+/// 兩條動線同時放行會不會衝突：交叉，或匯入同一個出口。同一個來向的動線彼此分流，不算衝突。
+///
+/// 這是自己判斷的簡化幾何（沒有現場量測）：
+/// - **匯入同一個出口**：去向相同、來向不同。例外：下匝道右轉與平面側車道右轉各有自己的右轉車道，
+///   改善後匯入段加長（見 PLAN §9.2），視為匯入而不是衝突（模型用右轉匯入間隔處理）。
+/// - **交叉**：被供車主線左轉 × 外部主線直行；側向直行 × 主線全部動線（直行、左轉、右轉）；
+///   既有的交織（下匝道右轉 × 平面側車道直行上國道）。
+pub fn moves_conflict(junction: Junction, a: (Arm, Dest), b: (Arm, Dest)) -> bool {
+    if a.0 == b.0 {
+        return false;
+    }
+    if a.1 == b.1 {
+        let side_rights = is_right_merge(junction, a.0, a.1) && is_right_merge(junction, b.0, b.1);
+        return !side_rights;
+    }
+    crossing_one_way(junction, a, b) || crossing_one_way(junction, b, a)
+}
+
+fn crossing_one_way(junction: Junction, a: (Arm, Dest), b: (Arm, Dest)) -> bool {
+    let feeding_main = |m: (Arm, Dest)| m.0 == junction.link_feeding_arm();
+    let any_main = |m: (Arm, Dest)| feeding_main(m) || m.0 == junction.link_fed_arm();
+    (is_left_turn(junction, a.0, a.1) && feeding_main(b) && b.1 == junction.link_dest())
+        || (is_side_through(junction, a.0, a.1) && any_main(b))
+        || (is_crossing(junction, a.0, a.1) && is_crossing(junction, b.0, b.1))
+}
+
+/// 集合裡第一組互相衝突的動線；沒有衝突回 `None`。
+pub fn first_conflict(junction: Junction, set: MoveSet) -> Option<((Arm, Dest), (Arm, Dest))> {
+    let ms = set.moves();
+    for (i, &a) in ms.iter().enumerate() {
+        for &b in &ms[i + 1..] {
+            if moves_conflict(junction, a, b) {
+                return Some((a, b));
+            }
+        }
+    }
+    None
+}
+
+// ---- 燈頭 ----
+
+/// 燈頭種類。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HeadKind {
+    /// 圓形燈（直行，或直行＋右轉同時放行）。
+    Round,
+    /// 左轉箭頭燈。
+    LeftArrow,
+    /// 右轉箭頭燈。
+    RightArrow,
+}
+
+/// 燈頭目前的顏色。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HeadAspect {
+    Green,
+    Yellow,
+    Red,
+}
+
+/// 一個燈頭：同一個來向裡「在哪些時相放行」完全相同的動線共用一個燈頭。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HeadDef {
+    pub arm: Arm,
+    pub kind: HeadKind,
+    /// 這個燈頭管的動線。
+    pub moves: MoveSet,
+    /// 對應的車道（車道編號由小到大）：能走這個燈頭任一動線的車道。
+    /// 混合車道（例如平面側車道 L2 同時能直行與右轉）會同時出現在兩個燈頭裡。
+    pub lanes: Vec<usize>,
+}
+
+/// 某路口某種配置的全部燈頭，依來向、再依最左邊的車道排序。
+///
+/// 例：改善後 W 的下匝道有兩個燈頭：圓形（直行平面道路）與右轉箭頭（往西，`left` 時相也放行）；
+/// W.Wb 有圓形（直行）與左轉箭頭。
+pub fn heads(junction: Junction, layout: Layout) -> Vec<HeadDef> {
+    let ps = phases(junction, layout);
+    let mut out = Vec::new();
+    for arm in Arm::ALL {
+        // 動線 → 它出現在哪些時相（位元遮罩）
+        let sig = |dest: Dest| -> u32 {
+            ps.iter()
+                .enumerate()
+                .filter(|(_, p)| p.moves.contains(arm, dest))
+                .fold(0u32, |acc, (i, _)| acc | (1 << i))
+        };
+        let mut groups: Vec<(u32, MoveSet)> = Vec::new();
+        for dest in Dest::ALL {
+            if !MoveSet::from_arm(junction, arm).contains(arm, dest) {
+                continue;
+            }
+            let s = sig(dest);
+            match groups.iter_mut().find(|(gs, _)| *gs == s) {
+                Some((_, m)) => *m = m.union(MoveSet::of(arm, dest)),
+                None => groups.push((s, MoveSet::of(arm, dest))),
+            }
+        }
+        let mut arm_heads: Vec<HeadDef> = groups
+            .into_iter()
+            .map(|(_, moves)| {
+                let ms = moves.moves();
+                let kind = if ms.iter().all(|&(a, d)| is_left_turn(junction, a, d)) {
+                    HeadKind::LeftArrow
+                } else if ms.iter().all(|&(a, d)| is_right_turn(junction, a, d)) {
+                    HeadKind::RightArrow
+                } else {
+                    HeadKind::Round
+                };
+                let lanes = lane_dests(junction, arm)
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, ds)| ds.iter().any(|&d| moves.contains(arm, d)))
+                    .map(|(i, _)| i)
+                    .collect();
+                HeadDef {
+                    arm,
+                    kind,
+                    moves,
+                    lanes,
+                }
+            })
+            .collect();
+        arm_heads.sort_by_key(|h| h.lanes.first().copied().unwrap_or(usize::MAX));
+        out.extend(arm_heads);
+    }
+    out
+}
+
+/// 燈頭現在的顏色：綠燈（含救護車優先）時，該時相放行了它的動線＝綠；黃燈時，正要結束的時相放行了它的動線＝黃；
+/// 行人時相、全紅、別的時相＝紅。
+pub fn head_aspect(
+    junction: Junction,
+    layout: Layout,
+    head: &HeadDef,
+    state: &SignalState,
+) -> HeadAspect {
+    let serves = |phase: u8| {
+        phases(junction, layout)
+            .get(usize::from(phase))
+            .is_some_and(|p| p.moves.overlaps(head.moves))
+    };
+    match *state {
+        SignalState::Green { phase, .. } | SignalState::Ambulance { phase, .. }
+            if serves(phase) =>
+        {
+            HeadAspect::Green
+        }
+        SignalState::Yellow { phase, .. } if serves(phase) => HeadAspect::Yellow,
+        _ => HeadAspect::Red,
     }
 }
 
@@ -661,7 +1014,30 @@ pub struct JunctionView {
 pub struct PhaseView {
     pub key: String,
     pub label: String,
+    /// 有任何動線放行的來向（舊欄位，保留給舊呼叫端）。
     pub arms: Vec<Arm>,
+    /// 這個時相放行的動線。
+    #[serde(default)]
+    pub moves: Vec<MoveView>,
+    /// 主要動線：智慧配時的需求與綠燈長度只看它；`moves` 裡其餘的是搭便車的重疊動線。
+    #[serde(default)]
+    pub primary: Vec<MoveView>,
+}
+
+/// 一條動線（來向 × 去向），給 API 與儀表板讀。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MoveView {
+    pub arm: Arm,
+    pub dest: Dest,
+}
+
+impl MoveView {
+    pub fn list(set: MoveSet) -> Vec<MoveView> {
+        set.moves()
+            .into_iter()
+            .map(|(arm, dest)| MoveView { arm, dest })
+            .collect()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -740,6 +1116,8 @@ impl GeometryView {
                         key: p.key.to_owned(),
                         label: p.label.to_owned(),
                         arms: p.arms.arms(),
+                        moves: MoveView::list(p.moves),
+                        primary: MoveView::list(p.primary),
                     })
                     .collect(),
             })
@@ -851,50 +1229,196 @@ mod tests {
         }
     }
 
+    fn keys(j: Junction, layout: Layout) -> Vec<&'static str> {
+        phases(j, layout).iter().map(|p| p.key).collect()
+    }
+
     #[test]
-    fn 時相對應與來向遮罩() {
+    fn 時相表依配置與路口產生_鍵值穩定() {
+        for j in Junction::ALL {
+            assert_eq!(keys(j, Layout::Before), ["main", "left", "side"]);
+            assert_eq!(
+                keys(j, Layout::After),
+                ["main", "left", "frontage", "off_ramp"]
+            );
+        }
+        assert_eq!(phases(Junction::W, Layout::Before).len(), 3);
+        assert_eq!(phases(Junction::E, Layout::After).len(), 4);
+    }
+
+    #[test]
+    fn 時相的動線_w_與_e_互為鏡像() {
+        let w = Junction::W;
+        let ps = phases(w, Layout::After);
+        // main：Eb 全部（往東、右轉往南）＋Wb 直行往西
+        let main = ps[0].moves;
+        assert_eq!(
+            main.moves(),
+            vec![
+                (Arm::Eb, Dest::East),
+                (Arm::Eb, Dest::Surface),
+                (Arm::Wb, Dest::West)
+            ]
+        );
+        assert_eq!(ps[0].primary, main);
+        // left：Wb 左轉為主，搭便車的是下匝道與平面側車道往西的右轉
+        assert_eq!(ps[1].primary, MoveSet::of(Arm::Wb, Dest::Surface));
+        assert_eq!(
+            ps[1].moves,
+            MoveSet::of(Arm::Wb, Dest::Surface)
+                .union(MoveSet::of(Arm::Frontage, Dest::West))
+                .union(MoveSet::of(Arm::OffRamp, Dest::West))
+        );
+        assert_eq!(
+            ps[1].arms,
+            ArmSet::from_arms(&[Arm::Wb, Arm::Frontage, Arm::OffRamp])
+        );
+        assert_eq!(ps[2].moves, MoveSet::from_arm(w, Arm::Frontage));
+        assert_eq!(ps[3].moves, MoveSet::from_arm(w, Arm::OffRamp));
+        // 現況：left 只有左轉；side 是兩個側向來向的全部
+        let before = phases(w, Layout::Before);
+        assert_eq!(before[1].moves, MoveSet::of(Arm::Wb, Dest::Surface));
+        assert_eq!(
+            before[2].moves,
+            MoveSet::from_arm(w, Arm::Frontage).union(MoveSet::from_arm(w, Arm::OffRamp))
+        );
+        // E 是鏡像：被供車的是 Eb、外部主線是 Wb、右轉往東
+        let e = phases(Junction::E, Layout::After);
+        assert_eq!(
+            e[0].moves.moves(),
+            vec![
+                (Arm::Eb, Dest::East),
+                (Arm::Wb, Dest::West),
+                (Arm::Wb, Dest::Surface)
+            ]
+        );
+        assert_eq!(e[1].primary, MoveSet::of(Arm::Eb, Dest::Surface));
+        assert!(e[1].moves.contains(Arm::Frontage, Dest::East));
+        assert!(e[1].moves.contains(Arm::OffRamp, Dest::East));
+    }
+
+    #[test]
+    fn 每條動線至少在一個時相放行_且只在一個時相是主要動線() {
         for j in Junction::ALL {
             for layout in Layout::ALL {
                 let ps = phases(j, layout);
-                // 每個來向剛好屬於一個時相
-                for a in Arm::ALL {
-                    let n = ps.iter().filter(|p| p.arms.contains(a)).count();
-                    assert_eq!(n, 1, "{layout:?} {a:?}");
-                    assert!(phase_of_arm(j, layout, a) < ps.len());
+                for arm in Arm::ALL {
+                    for (a, d) in MoveSet::from_arm(j, arm).moves() {
+                        let primary = ps.iter().filter(|p| p.primary.contains(a, d)).count();
+                        assert_eq!(primary, 1, "{j:?} {layout:?} {a:?}->{d:?}");
+                        assert!(ps.iter().any(|p| p.moves.contains(a, d)));
+                    }
+                }
+                for p in ps {
+                    assert!(p.moves.intersect(p.primary) == p.primary, "{}", p.key);
+                    assert!(!p.primary.is_empty());
+                    assert_eq!(p.arms, p.moves.arms());
+                    // 時相裡的動線都真的存在於車道表
+                    for (a, d) in p.moves.moves() {
+                        assert!(!lanes_for(j, a, d).is_empty(), "{j:?} {a:?}->{d:?}");
+                    }
                 }
             }
         }
-        assert_eq!(phases(Junction::W, Layout::Before).len(), 2);
-        assert_eq!(phases(Junction::E, Layout::After).len(), 3);
-        // Before：下匝道與平面側車道同時相；After 分開
-        assert_eq!(
-            phase_of_arm(Junction::W, Layout::Before, Arm::Frontage),
-            phase_of_arm(Junction::W, Layout::Before, Arm::OffRamp)
-        );
-        assert_ne!(
-            phase_of_arm(Junction::W, Layout::After, Arm::Frontage),
-            phase_of_arm(Junction::W, Layout::After, Arm::OffRamp)
-        );
+    }
 
+    #[test]
+    fn 時相裡的動線兩兩不衝突_現況側向時相除外() {
+        for j in Junction::ALL {
+            for layout in Layout::ALL {
+                for p in phases(j, layout) {
+                    let conflict = first_conflict(j, p.moves);
+                    if layout == Layout::Before && p.key == "side" {
+                        // 現況：下匝道與平面側車道同時放行，交織與匯入衝突本來就存在（交織衝突次數會計）
+                        assert!(conflict.is_some(), "現況 side 應該有衝突");
+                    } else {
+                        assert_eq!(conflict, None, "{j:?} {layout:?} {}", p.key);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn 衝突表的幾個關鍵判斷() {
+        let w = Junction::W;
+        let left = (Arm::Wb, Dest::Surface);
+        let eb_through = (Arm::Eb, Dest::East);
+        let wb_through = (Arm::Wb, Dest::West);
+        // 左轉與對向直行交叉；與同向直行不衝突（同來向）
+        assert!(moves_conflict(w, left, eb_through));
+        assert!(!moves_conflict(w, left, wb_through));
+        // 左轉與外部主線右轉匯入同一個出口
+        assert!(moves_conflict(w, left, (Arm::Eb, Dest::Surface)));
+        // 側向右轉與被供車主線直行匯入同一個出口，所以不能放在 main
+        assert!(moves_conflict(w, (Arm::OffRamp, Dest::West), wb_through));
+        assert!(moves_conflict(w, (Arm::Frontage, Dest::West), wb_through));
+        // 側向右轉與左轉、與外部主線都不衝突
+        for r in [(Arm::OffRamp, Dest::West), (Arm::Frontage, Dest::West)] {
+            assert!(!moves_conflict(w, r, left));
+            assert!(!moves_conflict(w, r, eb_through));
+            assert!(!moves_conflict(w, r, (Arm::Eb, Dest::Surface)));
+        }
+        // 側向直行穿越主線
+        assert!(moves_conflict(w, (Arm::Frontage, Dest::OnRamp), eb_through));
+        assert!(moves_conflict(w, (Arm::OffRamp, Dest::Surface), wb_through));
+        // 交織：下匝道右轉 × 平面側車道直行上國道
+        assert!(moves_conflict(
+            w,
+            (Arm::OffRamp, Dest::West),
+            (Arm::Frontage, Dest::OnRamp)
+        ));
+        // 兩條側向右轉各有右轉車道，不算衝突
+        assert!(!moves_conflict(
+            w,
+            (Arm::OffRamp, Dest::West),
+            (Arm::Frontage, Dest::West)
+        ));
+        // 對稱
+        assert_eq!(
+            moves_conflict(w, eb_through, left),
+            moves_conflict(w, left, eb_through)
+        );
+        // E 鏡像
+        assert!(moves_conflict(
+            Junction::E,
+            (Arm::Eb, Dest::Surface),
+            (Arm::Wb, Dest::West)
+        ));
+        assert!(!moves_conflict(
+            Junction::E,
+            (Arm::OffRamp, Dest::East),
+            (Arm::Eb, Dest::Surface)
+        ));
+    }
+
+    #[test]
+    fn 放行動線與來向遮罩() {
         let g = SignalState::Green {
             phase: 1,
             remaining: 10,
         };
-        assert_eq!(
-            release_mask(Junction::W, Layout::Before, &g),
-            ArmSet::from_arms(&[Arm::Frontage, Arm::OffRamp])
-        );
+        let left_moves = phases(Junction::W, Layout::After)[1].moves;
+        assert_eq!(release_moves(Junction::W, Layout::After, &g), left_moves);
         assert_eq!(
             release_mask(Junction::W, Layout::After, &g),
-            ArmSet::of(Arm::Frontage)
+            ArmSet::from_arms(&[Arm::Wb, Arm::Frontage, Arm::OffRamp])
+        );
+        let before_side = SignalState::Green {
+            phase: 2,
+            remaining: 10,
+        };
+        assert_eq!(
+            release_mask(Junction::W, Layout::Before, &before_side),
+            ArmSet::from_arms(&[Arm::Frontage, Arm::OffRamp])
         );
         let a = SignalState::Ambulance {
             phase: 0,
             remaining: 10,
         };
         assert_eq!(
-            release_mask(Junction::E, Layout::After, &a),
-            ArmSet::from_arms(&[Arm::Eb, Arm::Wb])
+            release_moves(Junction::E, Layout::After, &a),
+            phases(Junction::E, Layout::After)[0].moves
         );
         for s in [
             SignalState::Yellow {
@@ -908,7 +1432,152 @@ mod tests {
                 remaining: 5,
             },
         ] {
+            assert!(release_moves(Junction::W, Layout::Before, &s).is_empty());
             assert!(release_mask(Junction::W, Layout::Before, &s).is_empty());
+        }
+    }
+
+    #[test]
+    fn 動線所在的時相() {
+        let w = Junction::W;
+        // 被供車來向跨兩個時相：左轉在 left、直行在 main
+        assert_eq!(phase_of_move(w, Layout::After, Arm::Wb, Dest::Surface), 1);
+        assert_eq!(phase_of_move(w, Layout::After, Arm::Wb, Dest::West), 0);
+        assert_eq!(phase_of_move(w, Layout::After, Arm::Eb, Dest::East), 0);
+        // 右轉在 left 搭便車，但以自己的時相為主
+        assert_eq!(phase_of_move(w, Layout::After, Arm::OffRamp, Dest::West), 3);
+        assert_eq!(
+            phase_of_move(w, Layout::After, Arm::Frontage, Dest::West),
+            2
+        );
+        assert_eq!(
+            phase_of_move(w, Layout::Before, Arm::OffRamp, Dest::Surface),
+            2
+        );
+        assert_eq!(
+            phase_of_move(Junction::E, Layout::After, Arm::Eb, Dest::Surface),
+            1
+        );
+        // 來向層級的舊介面：看主要時相
+        assert_eq!(phase_of_arm(w, Layout::After, Arm::Wb), 0);
+        assert_eq!(phase_of_arm(w, Layout::After, Arm::Frontage), 2);
+        assert_eq!(phase_of_arm(w, Layout::After, Arm::OffRamp), 3);
+        assert_eq!(phase_of_arm(w, Layout::Before, Arm::Frontage), 2);
+        assert_eq!(phase_of_arm(w, Layout::Before, Arm::OffRamp), 2);
+    }
+
+    fn head_of(hs: &[HeadDef], arm: Arm, kind: HeadKind) -> &HeadDef {
+        hs.iter()
+            .find(|h| h.arm == arm && h.kind == kind)
+            .unwrap_or_else(|| panic!("找不到 {arm:?} {kind:?} 燈頭"))
+    }
+
+    #[test]
+    fn 燈頭依放行時相分組() {
+        for j in Junction::ALL {
+            for layout in Layout::ALL {
+                let hs = heads(j, layout);
+                for arm in Arm::ALL {
+                    // 一個來向的燈頭動線不重疊，聯集就是該來向全部動線
+                    let mine: Vec<&HeadDef> = hs.iter().filter(|h| h.arm == arm).collect();
+                    let union = mine
+                        .iter()
+                        .fold(MoveSet::EMPTY, |acc, h| acc.union(h.moves));
+                    assert_eq!(union, MoveSet::from_arm(j, arm));
+                    for (i, a) in mine.iter().enumerate() {
+                        assert!(!a.lanes.is_empty());
+                        for b in &mine[i + 1..] {
+                            assert!(!a.moves.overlaps(b.moves));
+                        }
+                    }
+                }
+            }
+        }
+        let after = heads(Junction::W, Layout::After);
+        // 下匝道：圓形（直行平面道路）＋右轉箭頭（往西）
+        let off: Vec<_> = after.iter().filter(|h| h.arm == Arm::OffRamp).collect();
+        assert_eq!(off.len(), 2);
+        assert_eq!(
+            head_of(&after, Arm::OffRamp, HeadKind::Round).moves,
+            MoveSet::of(Arm::OffRamp, Dest::Surface)
+        );
+        assert_eq!(
+            head_of(&after, Arm::OffRamp, HeadKind::RightArrow).moves,
+            MoveSet::of(Arm::OffRamp, Dest::West)
+        );
+        assert_eq!(
+            head_of(&after, Arm::OffRamp, HeadKind::RightArrow).lanes,
+            vec![1, 2]
+        );
+        // 平面側車道同理；Wb 是圓形（直行）＋左轉箭頭；Eb 全部同時相＝單一圓形
+        assert_eq!(after.iter().filter(|h| h.arm == Arm::Frontage).count(), 2);
+        assert_eq!(head_of(&after, Arm::Wb, HeadKind::LeftArrow).lanes, vec![0]);
+        assert_eq!(head_of(&after, Arm::Wb, HeadKind::Round).lanes, vec![1, 2]);
+        assert_eq!(after.iter().filter(|h| h.arm == Arm::Eb).count(), 1);
+        // 現況：只有 Wb 有兩個燈頭
+        let before = heads(Junction::W, Layout::Before);
+        assert_eq!(before.len(), 5);
+        assert_eq!(before.iter().filter(|h| h.arm == Arm::Wb).count(), 2);
+        // E 鏡像：被供車的是 Eb
+        let e = heads(Junction::E, Layout::After);
+        assert_eq!(
+            head_of(&e, Arm::Eb, HeadKind::LeftArrow).moves,
+            MoveSet::of(Arm::Eb, Dest::Surface)
+        );
+        assert_eq!(
+            head_of(&e, Arm::Wb, HeadKind::Round).moves.arms(),
+            ArmSet::of(Arm::Wb)
+        );
+    }
+
+    #[test]
+    fn 燈頭顏色隨時相變化() {
+        let j = Junction::W;
+        let layout = Layout::After;
+        let hs = heads(j, layout);
+        let round = head_of(&hs, Arm::OffRamp, HeadKind::Round);
+        let arrow = head_of(&hs, Arm::OffRamp, HeadKind::RightArrow);
+        let left = head_of(&hs, Arm::Wb, HeadKind::LeftArrow);
+        let wb = head_of(&hs, Arm::Wb, HeadKind::Round);
+        let aspect = |h: &HeadDef, s: SignalState| head_aspect(j, layout, h, &s);
+        // left 時相：下匝道圓形紅、右轉箭頭綠、Wb 左轉綠、Wb 直行紅
+        let g = SignalState::green(1, 10);
+        assert_eq!(aspect(round, g), HeadAspect::Red);
+        assert_eq!(aspect(arrow, g), HeadAspect::Green);
+        assert_eq!(aspect(left, g), HeadAspect::Green);
+        assert_eq!(aspect(wb, g), HeadAspect::Red);
+        // left 時相的黃燈：只有放行的燈頭黃
+        let y = SignalState::yellow(1, 3);
+        assert_eq!(aspect(arrow, y), HeadAspect::Yellow);
+        assert_eq!(aspect(round, y), HeadAspect::Red);
+        // off_ramp 時相：兩個都綠
+        let g3 = SignalState::green(3, 10);
+        assert_eq!(aspect(round, g3), HeadAspect::Green);
+        assert_eq!(aspect(arrow, g3), HeadAspect::Green);
+        assert_eq!(aspect(wb, g3), HeadAspect::Red);
+        // 救護車優先＝綠；全紅、行人＝紅
+        let amb = SignalState::Ambulance {
+            phase: 0,
+            remaining: 5,
+        };
+        assert_eq!(aspect(wb, amb), HeadAspect::Green);
+        assert_eq!(aspect(arrow, amb), HeadAspect::Red);
+        for s in [
+            SignalState::AllRed { remaining: 1 },
+            SignalState::Pedestrian { remaining: 5 },
+        ] {
+            for h in &hs {
+                assert_eq!(head_aspect(j, layout, h, &s), HeadAspect::Red);
+            }
+        }
+        // 任何時刻，綠或黃的燈頭動線聯集就是放行（或正要結束）時相的動線
+        for phase in 0..4u8 {
+            let g = SignalState::green(phase, 5);
+            let lit = hs
+                .iter()
+                .filter(|h| head_aspect(j, layout, h, &g) == HeadAspect::Green)
+                .fold(MoveSet::EMPTY, |acc, h| acc.union(h.moves));
+            assert_eq!(lit, release_moves(j, layout, &g));
         }
     }
 
@@ -997,6 +1666,17 @@ mod tests {
         minicbor::encode(set, &mut buf).unwrap();
         assert_eq!(buf, [0x0c], "ArmSet 在 CBOR 裡就是一個小整數");
         assert_eq!(minicbor::decode::<ArmSet>(&buf).unwrap(), set);
+        // MoveSet：bit ＝ 來向編號 × 4 ＋ 去向編號，JSON 與 CBOR 都是一個整數
+        let moves =
+            MoveSet::of(Arm::Wb, Dest::Surface).union(MoveSet::of(Arm::OffRamp, Dest::West));
+        assert_eq!(moves.0, (1 << 6) | (1 << 12));
+        assert_eq!(serde_json::to_string(&moves).unwrap(), "4160");
+        let mut buf = Vec::new();
+        minicbor::encode(moves, &mut buf).unwrap();
+        assert_eq!(buf, [0x19, 0x10, 0x40], "MoveSet 在 CBOR 裡就是一個整數");
+        assert_eq!(minicbor::decode::<MoveSet>(&buf).unwrap(), moves);
+        assert_eq!(moves.arms(), ArmSet::from_arms(&[Arm::Wb, Arm::OffRamp]));
+        assert!(moves.contains(Arm::Wb, Dest::Surface) && !moves.contains(Arm::Wb, Dest::West));
         let mut buf = Vec::new();
         minicbor::encode(RouteClass::EFrontageRight, &mut buf).unwrap();
         assert_eq!(
@@ -1014,9 +1694,19 @@ mod tests {
         assert_eq!(w.arms[Arm::Eb.index()].lanes.len(), 4);
         assert!(w.arms[Arm::Eb.index()].entry);
         assert!(!w.arms[Arm::Wb.index()].entry);
-        assert_eq!(g.layouts[0].phases.len(), 2);
-        assert_eq!(g.layouts[1].phases.len(), 3);
-        assert_eq!(g.layouts[1].phases[1].key, "frontage");
+        assert_eq!(g.layouts[0].phases.len(), 3);
+        assert_eq!(g.layouts[1].phases.len(), 4);
+        assert_eq!(g.layouts[1].phases[2].key, "frontage");
+        let left = &g.layouts[1].phases[1];
+        assert_eq!(left.key, "left");
+        assert_eq!(left.moves.len(), 3);
+        assert_eq!(
+            left.primary,
+            vec![MoveView {
+                arm: Arm::Wb,
+                dest: Dest::Surface
+            }]
+        );
         assert_eq!(g.link.capacity, 27);
         assert_eq!(g.route_classes.len(), 12);
         let json = serde_json::to_string(&g).unwrap();

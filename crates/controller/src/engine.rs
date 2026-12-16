@@ -461,6 +461,8 @@ fn phase_views(junction: Junction, layout: Layout) -> Vec<PhaseView> {
             key: p.key.to_owned(),
             label: p.label.to_owned(),
             arms: p.arms.arms(),
+            moves: geo::MoveView::list(p.moves),
+            primary: geo::MoveView::list(p.primary),
         })
         .collect()
 }
@@ -1067,7 +1069,7 @@ impl Engine {
             .unwrap_or(0)
     }
 
-    /// 救護車路線的起點時相（W 路口）：南向下匝道 ＝ 下匝道所在的時相；中正一路東行 ＝ 時相 0。
+    /// 救護車路線的起點時相（W 路口）：依救護車實際要走的動線找（南向下匝道直行 ＝ 下匝道所在的時相；中正一路東行直行 ＝ `main`）。
     fn ambulance_phase_w(&self, direction: Direction) -> usize {
         coord::ambulance_phase_w(self.layout, direction)
     }
@@ -1105,7 +1107,7 @@ impl Engine {
         text
     }
 
-    /// 救護車進連接段後，對 E 路口的時相 0 發同樣的優先請求，讓它到時已是綠燈。
+    /// 救護車進連接段後，對 E 路口的直行時相（`main`）發同樣的優先請求，讓它到時已是綠燈。
     fn request_ambulance_at_e(&mut self) {
         let phase = coord::ambulance_phase_e(self.layout);
         let (decision, fx) = self.machines[Junction::E.index()].request_ambulance(phase);
@@ -1853,14 +1855,17 @@ mod tests {
             // 回應的兩個路口依 W、E 排列；放行集合與幾何表一致
             for j in Junction::ALL {
                 let sig = &ack.signals[j.index()];
-                assert_eq!(sig.release, geo::release_mask(j, Layout::After, &sig.state));
+                assert_eq!(
+                    sig.release,
+                    geo::release_moves(j, Layout::After, &sig.state)
+                );
             }
             assert_eq!(ack.proto_ver, PROTO_VER);
             let s = state(&h).await;
             for j in Junction::ALL {
                 let i = &s.intersections[j.index()];
                 assert_eq!(i.junction, j);
-                assert_eq!(i.phases.len(), 3, "改善後三個時相");
+                assert_eq!(i.phases.len(), 4, "改善後四個時相");
                 assert_eq!(
                     i.release,
                     geo::release_mask(j, Layout::After, &i.signal),
@@ -1891,7 +1896,7 @@ mod tests {
         let mut n = node();
         let mut entered: [Vec<u32>; 2] = [Vec::new(), Vec::new()];
         let mut prev = [false; 2];
-        for t in 0..230u32 {
+        for t in 0..270u32 {
             drive_one(&h, &mut n).await;
             let s = state(&h).await;
             for j in Junction::ALL {
@@ -1903,12 +1908,12 @@ mod tests {
             }
         }
         assert!(entered[0].len() >= 2, "{entered:?}");
-        // 週期 = 3 × (30 + 3 + 1) = 102 秒；東側每次都比西側晚 10 秒進主線綠燈
+        // 週期 = (30 + 3 + 1) + (15 + 3 + 1) + 2 × (30 + 3 + 1) = 121 秒（左轉專用時相綠燈 15 秒）；東側每次都比西側晚 10 秒進主線綠燈
         for (i, w) in entered[0].iter().enumerate().skip(1) {
             let e = entered[1].iter().find(|&&e| e >= *w).copied();
             assert_eq!(e, Some(w + 10), "第 {i} 次：W {w}，E {e:?}（{entered:?}）");
         }
-        assert_eq!(entered[0][2] - entered[0][1], 102);
+        assert_eq!(entered[0][2] - entered[0][1], 121);
     }
 
     #[tokio::test(start_paused = true)]
@@ -2143,7 +2148,7 @@ mod tests {
         let mut events = h.subscribe_events();
         let before = state(&h).await;
         assert_eq!(before.layout, Layout::After);
-        assert_eq!(before.intersections[0].phases.len(), 3);
+        assert_eq!(before.intersections[0].phases.len(), 4);
 
         let t = TrafficSettings {
             layout: Layout::Before,
@@ -2154,7 +2159,7 @@ mod tests {
         assert_eq!(s.layout, Layout::Before);
         assert_eq!(s.traffic_desired, t);
         for i in &s.intersections {
-            assert_eq!(i.phases.len(), 2, "現況只有兩個時相");
+            assert_eq!(i.phases.len(), 3, "現況三個時相");
             assert!(is_green(i.signal, 0) || matches!(i.signal, SignalState::Green { .. }));
         }
         assert!(
@@ -2202,7 +2207,7 @@ mod tests {
         secs(1).await;
         let s = state(&h).await;
         assert_eq!(s.layout, Layout::Before, "跟著感知層");
-        assert_eq!(s.intersections[0].phases.len(), 2);
+        assert_eq!(s.intersections[0].phases.len(), 3);
     }
 
     #[tokio::test(start_paused = true)]
@@ -2393,7 +2398,7 @@ mod tests {
         assert_eq!(s.traffic_desired, TrafficSettings::default());
         assert_eq!(s.timing, TimingSetting::default());
         assert_eq!(s.layout, Layout::After, "車道配置也恢復預設");
-        assert_eq!(s.intersections[0].phases.len(), 3);
+        assert_eq!(s.intersections[0].phases.len(), 4);
         assert!(s.ambulance.is_none());
         assert_eq!(s.cooldown.reset_s, 20);
         assert!(s.cooldown.ambulance_s > 0, "reset 不清救護車冷卻");

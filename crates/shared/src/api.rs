@@ -655,6 +655,8 @@ mod tests {
                     key: p.key.to_owned(),
                     label: p.label.to_owned(),
                     arms: p.arms.arms(),
+                    moves: crate::geo::MoveView::list(p.moves),
+                    primary: crate::geo::MoveView::list(p.primary),
                 })
                 .collect(),
             phase_index: Some(1),

@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use std::time::Duration;
 
-use crate::geo::{ArmSet, ENTRY_POINTS, Junction, Layout};
+use crate::geo::{ENTRY_POINTS, Junction, Layout, MoveSet};
 
 /// 即時系統允許的倍速。倍速 k 的意思：每一步仍然代表模擬的 1 秒，只是現實時間每 1000/k 毫秒就走一步。
 pub const SPEEDS: [u8; 4] = [1, 2, 4, 8];
@@ -154,16 +154,16 @@ impl Default for SignalState {
     }
 }
 
-/// 下行給感知節點的單一路口號誌：節點只看 `release` 與 `ped_hold_s`，不需要知道時相表。
+/// 下行給感知節點的單一路口號誌：節點只看 `release`（放行的動線）與 `ped_hold_s`，不需要知道時相表。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, Encode, Decode)]
 #[cbor(map)]
 pub struct JunctionSignal {
     /// 號誌狀態（給顯示用）。
     #[n(0)]
     pub state: SignalState,
-    /// 目前放行的來向遮罩，由 controller 依配置與狀態算好。
+    /// 目前放行的動線（來向 × 去向），由 controller 依配置與狀態算好。
     #[n(1)]
-    pub release: ArmSet,
+    pub release: MoveSet,
     /// 行人觸動剩餘秒數：大於 0 時 W 的 (下匝道, 往西)、(平面側車道, 往西) 兩條右轉動線不放行。
     #[n(2)]
     pub ped_hold_s: u8,
@@ -174,7 +174,7 @@ impl JunctionSignal {
     pub fn new(junction: Junction, layout: Layout, state: SignalState, ped_hold_s: u8) -> Self {
         Self {
             state,
-            release: crate::geo::release_mask(junction, layout, &state),
+            release: crate::geo::release_moves(junction, layout, &state),
             ped_hold_s,
         }
     }
@@ -312,8 +312,8 @@ mod tests {
             minicbor::encode(s, &mut buf).unwrap();
             assert_eq!(minicbor::decode::<SignalState>(&buf).unwrap(), s);
         }
-        let js = JunctionSignal::new(Junction::W, Layout::After, SignalState::green(2, 12), 7);
-        assert_eq!(js.release, ArmSet::of(Arm::OffRamp));
+        let js = JunctionSignal::new(Junction::W, Layout::After, SignalState::green(3, 12), 7);
+        assert_eq!(js.release, MoveSet::from_arm(Junction::W, Arm::OffRamp));
         let mut buf = Vec::new();
         minicbor::encode(js, &mut buf).unwrap();
         assert_eq!(minicbor::decode::<JunctionSignal>(&buf).unwrap(), js);
