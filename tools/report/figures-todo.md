@@ -24,7 +24,7 @@
 | dash_exp | 對照實驗區塊 | https://traffic.kbs0830.com，往下捲到對照實驗 | 由數據產生的結論句加對照長條圖，桌機一屏 | 報告 6.7 節（可選） | 自動：capture_shots.js |
 | dash_perf | 效能數字區 | https://traffic.kbs0830.com，效能卡片 | 推播延遲、幀率、運算耗時三格同時入鏡（新畫面要重量） | 簡報第 10 頁（可選） | 自動：capture_shots.js |
 | devtools_h3 | 瀏覽器實測的請求協定（表格圖） | https://traffic.kbs0830.com，真的 Chrome 重新整理 5 次 | 各請求的 nextHopProtocol 與 CDP 回應協定排成表格，不是開發者工具截圖 | 報告 4.3 節 | 自動：capture_shots.js --only devtools_h3，再跑 build_figures.py 畫表（沒有開發者工具的 Network 截圖，需要的話人工補） |
-| jaeger_trace | Jaeger 的 trace 時間軸 | 本機 Jaeger 網頁介面，找同時有 sensor.report 與 coap.on_queue 的 trace | 桌機上的感知層模擬器與控制器兩個行程串成的 trace（兩邊都要設 OTEL_EXPORTER_OTLP_ENDPOINT，在測試埠另開一組）。樹莓派實機的 trace 尚未有 | 報告 4.5 節 | 自動：capture_shots.js --only jaeger_trace |
+| jaeger_trace | Jaeger 的 trace 時間軸 | 本機 Jaeger 網頁介面，找同時有 sensor.report 與 coap.on_queue 的 trace | 桌機上的感知層模擬器與控制器兩個行程串成的 trace（兩邊都要設 OTEL_EXPORTER_OTLP_ENDPOINT）。樹莓派實機的 trace 尚未有，因為 Jaeger 只聽本機 | 報告 4.5 節 | 自動：capture_shots.js --only jaeger_trace；跨裝置 trace 要等 Pi 實機匯出 trace，尚未有 |
 | lab_overview | 路口實驗室畫面 | https://traffic.kbs0830.com，路口實驗室 | 選一個模板（例如偏心式左轉十字路口）正在跑的畫面，桌機一屏 | 報告 7.1 節 | 自動：capture_shots.js |
 | lab_compare | 路口實驗室的比較與結論 | https://traffic.kbs0830.com，路口實驗室的比較表 | 標誌標線與燈號控制兩組比較表與結論句（模型改完後重量） | 報告 7.6 節 | 自動：capture_shots.js |
 | admin | 後台頁面 | 桌機本機的 /admin（本機身分，不用登入） | 桌機一屏，看得到桌機與 Pi 數值、鎖定按鈕 | 報告第 9 節 | 自動：capture_shots.js --only admin --local <本機 controller 網址>，只送 GET |
@@ -34,5 +34,5 @@
 
 自動截圖的 8 張都能在主 checkout 重跑補上（dash_desktop、dash_mobile、map_west_left、map_west_through、dash_exp、dash_perf、lab_overview、lab_compare）。
 已補：admin（桌機本機 /admin）、devtools_h3（用 Performance API 與 CDP 實測的協定表，不是開發者工具截圖；第一次載入是 h2，重新整理後是 h3）。
-jaeger_trace 是桌機上兩個行程（感知層模擬器、控制器）串成的 trace：sensor.report 接 coap.on_queue 接 engine.report。樹莓派上的模擬器沒有開匯出（Jaeger 只聽桌機本機，樹莓派連不到），樹莓派到桌機的實機 trace 尚未有。
+jaeger_trace 只拿到控制器端的 trace（coap.on_queue 接 engine.report），沒有 Pi 的 sensor.report，跨裝置的 trace 要等 Pi 實機匯出 trace 才有。
 仍要人工的：dash_before_after（要切配置，正式站不送 POST，需在測試環境）、demo_video（影片未完成）、DevTools Network 分頁的真截圖（可選）。

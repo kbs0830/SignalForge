@@ -8,7 +8,7 @@
 
 只產報告（不產簡報）：`python3 tools/report/build_all.py --report-only`。用真的 Word 排版並匯出 PDF（`word_export.ps1`，同時讀回標題頁碼填目錄，迭代到一致）；Word 已被使用者開著時不碰它，退回 LibreOffice。這台沒有標楷體，字型維持微軟正黑體。
 
-流程：畫圖（matplotlib）、產生 docx（兩遍，第二遍填入目錄頁碼）、用 LibreOffice 轉 PDF、產生 pptx、更新 `figures-todo.md`。
+流程：畫圖（matplotlib）、產生 docx、用 Word 匯出 PDF 並讀回標題頁碼填目錄（迭代到一致；Word 開著就退回 LibreOffice）、產生 pptx、更新 `figures-todo.md`。
 
 - 數字都在 `data.json`，每筆附出處，標「待更新」的是還在變的數字。`experiments`、`leftphase`、`longrun`、`recover` 四個區塊由 `fetch_experiments.py` 產生，不要手改。
 - 封面與分工表的姓名學號，執行時從 `docs/presentation/private/members.md` 讀，腳本不含個資。

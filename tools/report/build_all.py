@@ -1,5 +1,5 @@
-"""一行重產三個檔案：python3 build_all.py [--fetch]
---fetch：先從 controller 重讀對照實驗（只讀 GET）。順序：圖 -> docx（兩遍，目錄頁碼）-> pdf -> pptx -> figures-todo.md"""
+"""一行重產三個檔案：python3 build_all.py [--fetch] [--report-only]
+--fetch：先從 controller 重讀對照實驗（只讀 GET）。順序：圖 -> docx 與 pdf（用 Word，目錄頁碼迭代到一致；Word 開著就退回 LibreOffice）-> pptx -> figures-todo.md"""
 import subprocess
 import sys
 import re
@@ -87,21 +87,8 @@ def main():
     if "--fetch" in sys.argv:
         import fetch_experiments
         fetch_experiments.main([])  # 不把 build_all 自己的參數傳下去
-    build_figures_all()
-    docx = PRIV / "SignalForge_期末報告.docx"
-    pdf = PRIV / "SignalForge_期末報告.pdf"
-    heads, ph = build_report.build(str(docx))
-    to_pdf(docx, PRIV)
-    pages, n = find_pages(pdf, heads)
-    heads, ph = build_report.build(str(docx), pages)
-    to_pdf(docx, PRIV)
-    pages2, n2 = find_pages(pdf, heads)
-    if pages2 != pages:
-        heads, ph = build_report.build(str(docx), pages2)
-        to_pdf(docx, PRIV)
-        pages3, n2 = find_pages(pdf, heads)
-        print("目錄頁碼第二遍有變，已重建；最後核對一致：", pages3 == pages2)
-    print("docx/pdf 頁數", n2, "版位", ph)
+    # 報告與 --report-only 走同一條路：優先用真的 Word 排版與匯出，目錄頁碼才會和 Word 開起來一致
+    report_only()
     import build_deck
     build_deck.build(str(PRIV / "SignalForge_簡報.pptx"))
     write_todo()
