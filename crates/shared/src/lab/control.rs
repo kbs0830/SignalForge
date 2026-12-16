@@ -355,6 +355,11 @@ impl SigCtl {
         }
     }
 
+    /// 目前時相的黃燈長度（秒）。
+    pub fn yellow_of_current(&self) -> f64 {
+        self.phases[self.cur].yellow
+    }
+
     pub fn aspect(&self, mv: usize) -> Aspect {
         if !self.phases[self.cur].green[mv] {
             return Aspect::Red;

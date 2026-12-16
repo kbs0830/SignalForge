@@ -17,6 +17,8 @@
 
 pub mod compare;
 pub mod control;
+pub(crate) mod geom;
+pub mod layout;
 pub mod map;
 pub mod metrics;
 pub mod micro;
@@ -31,3 +33,9 @@ pub use micro::{LabFrame, LabSim};
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod geom_tests;
+
+#[cfg(test)]
+mod scan;

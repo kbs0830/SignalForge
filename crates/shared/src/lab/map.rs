@@ -9,6 +9,9 @@ use std::fmt;
 
 use super::params::LANE_W;
 
+/// 中正路模板各外部來向的長度（公尺），同一模板長度一致。
+const CZ_LEN: f64 = 120.0;
+
 /// 輸入驗證或地圖不合法的錯誤，訊息直接給人看。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LabError(pub String);
@@ -237,6 +240,10 @@ pub struct Arm {
     pub left_mode: LeftMode,
     /// 次要道路（兩向停車／讓路用）。
     pub minor: bool,
+    /// 來向中心線（分向線）相對路口中心的橫向偏移（公尺）。0＝中心線通過路口中心；
+    /// 正值往「進口車道那一側」（駕駛進入時的右手邊）移。兩條同方向的平行來向（例如中正路的平面側車道與下匝道）用它錯開。
+    #[serde(default)]
+    pub lateral_m: f64,
 }
 
 /// 一個路口（或圓環）。
@@ -813,6 +820,7 @@ impl MapSpec {
                     speed_kmh: self.speed_kmh,
                     left_mode: mode,
                     minor,
+                    lateral_m: 0.0,
                 }
             })
             .collect();
@@ -1272,20 +1280,27 @@ impl LabMap {
 /// 路口 W（西）與 E（東，W 轉 180 度）各 6 個來向：
 /// 0 中正一路外部端、1 連接段、2 平面側車道（進）、3 下匝道（進）、4 往平面道路（出）、5 往國道匝道（出）。
 /// 車道用途照 `geo::lane_dests`（Dest::East／West＝往連接段或外部端，Surface＝來向 4，OnRamp＝來向 5）。
+///
+/// 平面配置（北在上，對齊即時儀表板 `scene.rs`／`world.rs` 的 W 路口）：中正一路東西向；
+/// 平面側車道與下匝道兩股都是從北邊往南進來的平行來向（`lateral_m` 錯開，中間隔一個分隔島），
+/// 平面道路與上國道的出口都在南邊，也是平行的兩股。路只在路口內相交。
 fn chongzheng(split: bool) -> Preset {
+    /// 平面側車道與下匝道之間的分隔島寬度（公尺）。模型假設，大小照即時儀表板的比例。
+    const ISLAND_W: f64 = 4.0;
     let lane = |to: &[usize]| Lane { to: to.to_vec() };
-    let make_node = |label: &str, rot: f64, x: f64, y: f64, sig: SignalCfg| {
-        let ang = |a: f64| a + rot;
-        let arm = |label: &str, a: f64, ins: Vec<Lane>, out: u8, len: f64, minor: bool| Arm {
-            label: label.into(),
-            angle_deg: ang(a),
-            in_lanes: ins,
-            out_lanes: out,
-            length_m: len,
-            speed_kmh: 50.0,
-            left_mode: LeftMode::Shared,
-            minor,
-        };
+    let make_node = |label: &str, x: f64, y: f64, sig: SignalCfg| {
+        let arm =
+            |label: &str, a: f64, lat: f64, ins: Vec<Lane>, out: u8, len: f64, minor: bool| Arm {
+                label: label.into(),
+                angle_deg: a,
+                in_lanes: ins,
+                out_lanes: out,
+                length_m: len,
+                speed_kmh: 50.0,
+                left_mode: LeftMode::Shared,
+                minor,
+                lateral_m: lat,
+            };
         Node {
             label: label.into(),
             x,
@@ -1297,42 +1312,62 @@ fn chongzheng(split: bool) -> Preset {
                 arm(
                     "中正一路外側",
                     180.0,
+                    0.0,
                     vec![lane(&[1]), lane(&[1]), lane(&[1]), lane(&[1, 4])],
                     3,
-                    200.0,
+                    CZ_LEN,
                     false,
                 ),
                 // 1 連接段：進口 3 車道（左轉往平面、直行×2 往外部端），出口 3 車道
                 arm(
                     "連接段",
                     0.0,
+                    0.0,
                     vec![lane(&[4]), lane(&[0]), lane(&[0])],
                     3,
                     66.0,
                     false,
                 ),
-                // 2 平面側車道（北來南行）
+                // 2 平面側車道（北來南行，在西側）：中心線在路口中心西邊 ISLAND_W/2，進口車道往西排
                 arm(
                     "平面側車道",
-                    110.0,
+                    90.0,
+                    ISLAND_W / 2.0,
                     vec![lane(&[5]), lane(&[5, 4]), lane(&[4, 0])],
                     0,
-                    120.0,
+                    CZ_LEN,
                     true,
                 ),
-                // 3 下匝道
+                // 3 下匝道（北來南行，在東側）：中心線在路口中心東邊，進口車道往西排到分隔島旁
                 arm(
                     "下匝道",
-                    70.0,
+                    90.0,
+                    -(ISLAND_W / 2.0 + 3.0 * LANE_W),
                     vec![lane(&[4]), lane(&[4, 0]), lane(&[0])],
                     0,
-                    120.0,
+                    CZ_LEN,
                     true,
                 ),
-                // 4 往平面道路（南）
-                arm("往平面道路", 270.0, vec![], 2, 120.0, true),
-                // 5 往國道匝道
-                arm("往國道", 300.0, vec![], 2, 120.0, true),
+                // 4 往平面道路（南，在西側，接在平面側車道正下方）
+                arm(
+                    "往平面道路",
+                    270.0,
+                    -ISLAND_W / 2.0,
+                    vec![],
+                    2,
+                    CZ_LEN,
+                    true,
+                ),
+                // 5 往國道（南，在東側，接在下匝道正下方）
+                arm(
+                    "往國道",
+                    270.0,
+                    ISLAND_W / 2.0 + 2.0 * LANE_W,
+                    vec![],
+                    2,
+                    CZ_LEN,
+                    true,
+                ),
             ],
         }
     };
@@ -1351,16 +1386,11 @@ fn chongzheng(split: bool) -> Preset {
         }),
         ..SignalCfg::default()
     };
-    let mut w = make_node("西側路口（W）", 0.0, 0.0, 0.0, sig.clone());
-    let mut e = make_node("東側路口（E）", 0.0, 0.0, 0.0, sig);
+    let w = make_node("西側路口（W）", 0.0, 0.0, sig.clone());
+    let mut e = make_node("東側路口（E）", 0.0, 0.0, sig);
     // W 的連接段在東（0 度），外部端在西（180 度）；E 整個轉 180 度。
     rot_arms(&mut e);
-    // 兩路口中心距離：兩個半徑加連接段 66 公尺
-    let dist = w.radius() + e.radius() + 66.0;
-    e.x = dist;
-    w.arms[1].length_m = 66.0;
-    e.arms[1].length_m = 66.0;
-    let map = LabMap {
+    let mut map = LabMap {
         drive_left: false,
         name: if split {
             "中正路交流道（分流時相）".into()
@@ -1375,6 +1405,9 @@ fn chongzheng(split: bool) -> Preset {
             b_arm: 1,
         }],
     };
+    // 兩路口中心距離：兩邊連接段的停止線距離加連接段 66 公尺
+    let geo = super::geom::compute(&map);
+    map.nodes[1].x = geo[0].arms[1].d_stop + geo[1].arms[1].d_stop + 66.0;
     // 車流：外部三個進口（W.外部端、W 平面／下匝道；E 同）。
     // 去向照 geo.rs：下匝道 60% 右轉進中正一路、其餘往平面；平面側車道 75% 上國道、20% 往平面、5% 右轉。
     let ext = |node: usize, arm: usize, vph: f64, to: Vec<(usize, f64)>| EntryFlow {

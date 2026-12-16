@@ -42,12 +42,17 @@ pub const SPEED_YIELD: f64 = 6.0;
 pub const V0_SD: f64 = 0.07;
 
 // ---- 空檔接受（秒）----
-/// 主道左轉讓對向直行（HCM 非號誌路口表）。
-pub const TC_LEFT_MAJOR: f64 = 4.1;
-/// 次道左轉／直行／右轉（HCM 非號誌路口表）。
-pub const TC_MINOR_LEFT: f64 = 7.1;
-pub const TC_MINOR_THROUGH: f64 = 6.5;
-pub const TC_MINOR_RIGHT: f64 = 6.2;
+/// 非號誌路口幹道左轉讓對向直行：小型車 3.4 s。《2022 年臺灣公路容量手冊》表 14.5（p.14-14），臺灣實測。
+pub const TC_LEFT_MAJOR: f64 = 3.4;
+/// 號誌路口許可式左轉：手冊 §13.5.7（p.13-28）建議 3.75 s（臺北觀測約 3.4–4.0 s）。
+pub const TC_LEFT_SIGNAL: f64 = 3.75;
+/// 非號誌路口支道左轉／直進／右轉：小型車 4.7／4.0／2.5 s。同上，表 14.5（p.14-14），臺灣實測。
+pub const TC_MINOR_LEFT: f64 = 4.7;
+pub const TC_MINOR_THROUGH: f64 = 4.0;
+pub const TC_MINOR_RIGHT: f64 = 2.5;
+/// 「停」管制的調整（表 14.5 附註）：支道左轉 +7%、支道直進 +18%、右轉不調。
+pub const STOP_ADJ_LEFT: f64 = 1.07;
+pub const STOP_ADJ_THROUGH: f64 = 1.18;
 /// 同一時相內的匯入（兩動線進同一出口車道）。模型假設。
 pub const TC_MERGE: f64 = 2.0;
 /// 圓環單車道進口臨界空檔（秒）。
@@ -84,9 +89,11 @@ pub const ALL_RED_CLEAR_LEN: f64 = 6.0;
 /// 固定配時：最短綠燈（s）。
 pub const MIN_GREEN_FIXED: f64 = 7.0;
 
-/// 許可式左轉「搶尾」（sneaker）：黃燈開始後多久內、至少要多大的空檔（秒）。模型假設，
-/// 現象依據 HCM 號誌路口許可式左轉的「每週期約 1–2 台搶尾」說法（數值未查證）。
-pub const SNEAK_WINDOW_S: f64 = 2.0;
+/// 許可式左轉「燈號轉換時段內清出」：黃燈期間，已在停止線等候的左轉車，每個週期每個來向最多這麼多輛，
+/// 可用較短的空檔（`SNEAK_TC`）通過。依據《2022 年臺灣公路容量手冊》表 13.15（p.13-26）：
+/// 「燈號轉換後左轉 Ny」路口寬 20 m 觀察 2.30–2.47 輛、建議 2.45 輛；本模型取整數 2（保守）。
+pub const SNEAK_PER_CYCLE: u8 = 2;
+/// 清出時接受的最小空檔（秒）。模型假設。
 pub const SNEAK_TC: f64 = 2.0;
 /// 讓行時，除了臨界空檔，還要求空檔不小於「自己通過衝突點所需時間」加這個餘裕（秒）。模型假設。
 pub const CLEAR_MARGIN_S: f64 = 0.5;
@@ -117,3 +124,28 @@ pub const TWO_STAGE_BOX_S: f64 = 2.0;
 pub const BIKE_LANE_EXTRA: f64 = 1.0;
 /// 畫面：機車與自行車往車道右緣偏移的距離（m），純顯示。
 pub const LATERAL_DRAW_M: f64 = 1.0;
+
+// ---- 幾何（階段一：車道、路口、標線的畫面與路網幾何；出處或假設都標在各項）----
+/// 行人穿越道寬度（m）。模型假設：設置規則的穿越道最小寬度未逐條核對，取 3 m。
+pub const CROSSWALK_W: f64 = 3.0;
+/// 路口方框邊緣到穿越道的距離（m）。模型假設。
+pub const CROSSWALK_GAP: f64 = 0.5;
+/// 穿越道外緣到停止線的距離（m）。模型假設。
+pub const STOP_AFTER_CROSSWALK: f64 = 1.0;
+/// 沒有穿越道的路口：停止線到路口方框的距離（m）。模型假設。
+pub const STOP_GAP_NO_CROSSWALK: f64 = 2.5;
+/// 出口側的漸變段長度（m）：進口左轉專用道讓路面變寬後，出口車道從路口端的位置平順回到中線旁。模型假設。
+pub const TAPER_M: f64 = 40.0;
+/// 偏心式左轉專用道：停止線處往分向線（對向）方向偏移的距離（m）。模型假設（沒有查到台灣的標準值）。
+pub const OFFSET_BAY_SHIFT_M: f64 = 1.0;
+/// 路緣轉彎半徑（m）。模型假設。
+pub const CURB_R: f64 = 6.0;
+/// 近路口「禁止變換車道線」（白實線）的長度（m）。模型假設，條文長度未逐條核對。
+pub const NO_LANE_CHANGE_M: f64 = 30.0;
+/// 車道指向箭頭離停止線的距離（m）。模型假設。
+pub const ARROW_DIST_M: f64 = 12.0;
+/// 畫面預設視角：路口中心往四周各取的距離（m）。
+pub const FOCUS_R_M: f64 = 60.0;
+
+/// 已接受空檔、正在起步的許可式左轉車，繼續走完所需的最小空檔（秒）：對向車比我晚到這麼久以上就不反悔。模型假設。
+pub const ROLLING_MIN_GAP_S: f64 = 0.5;
