@@ -8,23 +8,23 @@ use signalforge_shared::lab::ScenarioResult;
 
 use super::job::delay_range;
 
-const W: f64 = 360.0;
+const W: f64 = 440.0;
 const LEFT: f64 = 8.0;
 /// 條的最長長度。
 const BAR_MAX: f64 = 190.0;
-const ROW_H: f64 = 74.0;
+const ROW_H: f64 = 90.0;
 /// 有機車或自行車的列多出來的高度：三條分車種延滯＋一行分車種衝突。
-const KIND_H: f64 = 58.0;
+const KIND_H: f64 = 80.0;
 const TOP: f64 = 6.0;
 
-const C_DELAY: &str = "#38bdf8";
-const C_CONF: &str = "#fbbf24";
-const C_RISKY: &str = "#a78bfa";
-const C_RED: &str = "#ff4d4f";
+const C_DELAY: &str = "#114b9b";
+const C_CONF: &str = "#b45309";
+const C_RISKY: &str = "#6d4aa8";
+const C_RED: &str = "#c4161c";
 /// 分車種延滯條的顏色：與動畫的車種色相一致（汽車藍、機車紫、自行車綠）。
-const C_CAR: &str = "#7dd3fc";
-const C_MOTO: &str = "#a78bfa";
-const C_BIKE: &str = "#34d399";
+const C_CAR: &str = "#56708f";
+const C_MOTO: &str = "#c8651b";
+const C_BIKE: &str = "#138f8a";
 
 pub fn esc(s: &str) -> String {
     s.replace('&', "&amp;")
@@ -91,13 +91,13 @@ pub fn figure_svg(title: &str, rows: &[&ScenarioResult]) -> String {
         // 底線
         if i > 0 {
             s.push_str(&format!(
-                "<line x1=\"{LEFT}\" y1=\"{y:.1}\" x2=\"{x2}\" y2=\"{y:.1}\" stroke=\"#1f2933\" stroke-width=\"1\"/>",
+                "<line x1=\"{LEFT}\" y1=\"{y:.1}\" x2=\"{x2}\" y2=\"{y:.1}\" stroke=\"#c9cdc8\" stroke-width=\"1\"/>",
                 y = y0 - 1.0,
                 x2 = W - LEFT
             ));
         }
         s.push_str(&format!(
-            "<text x=\"{LEFT}\" y=\"{:.1}\" font-size=\"12\" fill=\"#e2e8f0\">{}</text>",
+            "<text x=\"{LEFT}\" y=\"{:.1}\" font-size=\"14\" font-weight=\"700\" fill=\"#24272b\">{}</text>",
             y0 + 13.0,
             esc(&r.label)
         ));
@@ -111,7 +111,7 @@ pub fn figure_svg(title: &str, rows: &[&ScenarioResult]) -> String {
         let ym = by + 6.5;
         if hi > lo {
             s.push_str(&format!(
-                "<g stroke=\"#f1f5f9\" stroke-width=\"1.4\"><line x1=\"{x_lo:.1}\" y1=\"{ym:.1}\" x2=\"{x_hi:.1}\" y2=\"{ym:.1}\"/><line x1=\"{x_lo:.1}\" y1=\"{:.1}\" x2=\"{x_lo:.1}\" y2=\"{:.1}\"/><line x1=\"{x_hi:.1}\" y1=\"{:.1}\" x2=\"{x_hi:.1}\" y2=\"{:.1}\"/></g>",
+                "<g stroke=\"#24272b\" stroke-width=\"1.4\"><line x1=\"{x_lo:.1}\" y1=\"{ym:.1}\" x2=\"{x_hi:.1}\" y2=\"{ym:.1}\"/><line x1=\"{x_lo:.1}\" y1=\"{:.1}\" x2=\"{x_lo:.1}\" y2=\"{:.1}\"/><line x1=\"{x_hi:.1}\" y1=\"{:.1}\" x2=\"{x_hi:.1}\" y2=\"{:.1}\"/></g>",
                 ym - 4.0,
                 ym + 4.0,
                 ym - 4.0,
@@ -120,8 +120,8 @@ pub fn figure_svg(title: &str, rows: &[&ScenarioResult]) -> String {
         }
         let tx = x_hi.max(LEFT + bw) + 6.0;
         s.push_str(&format!(
-            "<text x=\"{tx:.1}\" y=\"{:.1}\" font-size=\"11\" fill=\"#e2e8f0\">延滯 {:.1} 秒（{:.1}–{:.1}）</text>",
-            by + 10.5,
+            "<text x=\"{tx:.1}\" y=\"{:.1}\" font-size=\"13\" fill=\"#24272b\">延滯 {:.1} 秒（{:.1}–{:.1}）</text>",
+            by + 11.0,
             m.mean_delay_s,
             lo,
             hi
@@ -135,10 +135,10 @@ pub fn figure_svg(title: &str, rows: &[&ScenarioResult]) -> String {
         .into_iter()
         .enumerate()
         {
-            let y = y0 + 38.0 + 11.0 * k as f64;
+            let y = y0 + 38.0 + 16.0 * k as f64;
             let w = (val * ks).max(0.0);
             s.push_str(&format!(
-                "<rect x=\"{LEFT}\" y=\"{y:.1}\" width=\"{w:.1}\" height=\"7\" rx=\"1.5\" fill=\"{color}\"/><text x=\"{:.1}\" y=\"{:.1}\" font-size=\"10\" fill=\"#cbd5e1\">{name} {val:.dec$}</text>",
+                "<rect x=\"{LEFT}\" y=\"{y:.1}\" width=\"{w:.1}\" height=\"7\" rx=\"1.5\" fill=\"{color}\"/><text x=\"{:.1}\" y=\"{:.1}\" font-size=\"13\" fill=\"#5a6068\">{name} {val:.dec$}</text>",
                 LEFT + w + 6.0,
                 y + 6.5
             ));
@@ -154,24 +154,24 @@ pub fn figure_svg(title: &str, rows: &[&ScenarioResult]) -> String {
             .into_iter()
             .enumerate()
             {
-                let y = base + 12.0 * k as f64;
+                let y = base + 16.0 * k as f64;
                 if n > 0.0 {
                     let w = (delay * kk).max(0.0);
                     s.push_str(&format!(
-                        "<rect x=\"{LEFT}\" y=\"{y:.1}\" width=\"{w:.1}\" height=\"7\" rx=\"1.5\" fill=\"{color}\"/><text x=\"{:.1}\" y=\"{:.1}\" font-size=\"10\" fill=\"#cbd5e1\">{name}延滯 {delay:.1} 秒（{n:.0} 輛）</text>",
+                        "<rect x=\"{LEFT}\" y=\"{y:.1}\" width=\"{w:.1}\" height=\"7\" rx=\"1.5\" fill=\"{color}\"/><text x=\"{:.1}\" y=\"{:.1}\" font-size=\"13\" fill=\"#5a6068\">{name}延滯 {delay:.1} 秒（{n:.0} 輛）</text>",
                         LEFT + w + 6.0,
                         y + 6.5
                     ));
                 } else {
                     s.push_str(&format!(
-                        "<text x=\"{LEFT}\" y=\"{:.1}\" font-size=\"10\" fill=\"#64748b\">{name}：這個情境沒有</text>",
+                        "<text x=\"{LEFT}\" y=\"{:.1}\" font-size=\"13\" fill=\"#5a6068\">{name}：這個情境沒有</text>",
                         y + 6.5
                     ));
                 }
             }
             s.push_str(&format!(
-                "<text x=\"{LEFT}\" y=\"{:.1}\" font-size=\"10\" fill=\"#cbd5e1\">衝突分車種：汽車間 {:.1}／涉機車 {:.1}／涉自行車 {:.1}</text>",
-                base + 46.0,
+                "<text x=\"{LEFT}\" y=\"{:.1}\" font-size=\"13\" fill=\"#5a6068\">衝突分車種：汽車間 {:.1}／涉機車 {:.1}／涉自行車 {:.1}</text>",
+                base + 62.0,
                 m.conflicts_car,
                 m.conflicts_moto,
                 m.conflicts_bike

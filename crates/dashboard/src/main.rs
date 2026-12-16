@@ -15,14 +15,14 @@ mod experiment;
 mod follow;
 mod gesture;
 mod gfx;
-// 實驗室頁之後重做；現在頁首自己畫導覽，不再用 lab 的 NavTabs
-#[allow(unused_imports)]
 mod lab;
 mod link_fmt;
 mod net;
 mod perf;
 mod scene;
 mod state;
+// `Panel` 是實驗室舊版外框，實驗室重做後沒人用了；ui.rs 清掉它之後這行 allow 就可以拿掉
+#[allow(dead_code)]
 mod ui;
 mod viewctl;
 mod world;

@@ -23,16 +23,16 @@ pub fn CiteBox(
                         .map(|r| {
                             view! {
                                 <li>
-                                    <span class="text-slate-500">"[" {r.n} "] "</span>
+                                    <span class="text-asphalt-2">"[" {r.n} "] "</span>
                                     <a
                                         href=r.url
                                         target="_blank"
                                         rel="noopener noreferrer"
-                                        class="text-sky-300 underline decoration-sky-300/40 underline-offset-2 hover:text-sky-200"
+                                        class="text-sign-blue underline underline-offset-2"
                                     >
                                         {r.title}
                                     </a>
-                                    <span class="text-slate-500">"（" {r.note} "）"</span>
+                                    <span class="text-asphalt-2">"（" {r.note} "）"</span>
                                 </li>
                             }
                         })
@@ -42,10 +42,10 @@ pub fn CiteBox(
                         <details class="cite">
                             <summary>{if label.is_empty() { "出處" } else { label }}</summary>
                             <div class="cite-body">
-                                <p class="font-medium text-slate-200">{c.title}</p>
+                                <p class="font-bold">{c.title}</p>
                                 <p>{c.note}</p>
                                 {has_refs.then(|| view! { <ul class="mt-1 list-none space-y-1">{refs}</ul> })}
-                                {(!has_refs).then(|| view! { <p class="mt-1 text-slate-500">"沒有找到可引用的文獻，以上都是模型假設。"</p> })}
+                                {(!has_refs).then(|| view! { <p class="mt-1 text-asphalt-2">"沒有找到可引用的文獻，以上都是模型假設。"</p> })}
                             </div>
                         </details>
                     }
@@ -66,16 +66,16 @@ pub fn NumField(
     #[prop(optional)] cite_key: &'static str,
 ) -> impl IntoView {
     view! {
-        <div class="flex min-w-0 flex-col gap-1 text-xs text-slate-400">
+        <div class="note flex min-w-0 flex-col gap-1">
             <label class="flex min-w-0 flex-col gap-1">
                 <span class="flex items-center justify-between gap-2">
                     <span>{label}</span>
-                    {(!unit.is_empty()).then(|| view! { <span class="text-slate-600">{unit}</span> })}
+                    {(!unit.is_empty()).then(|| view! { <span>{unit}</span> })}
                 </span>
                 <input
                     type="text"
                     inputmode="decimal"
-                    class="fld"
+                    class="field"
                     placeholder=placeholder
                     prop:value=move || form.with(|f| get(f).clone())
                     on:input=move |ev| {
@@ -100,11 +100,11 @@ pub fn ChoiceField(
     #[prop(optional)] cite_key: &'static str,
 ) -> impl IntoView {
     view! {
-        <div class="flex min-w-0 flex-col gap-1 text-xs text-slate-400">
+        <div class="note flex min-w-0 flex-col gap-1">
             <label class="flex min-w-0 flex-col gap-1">
                 <span>{label}</span>
                 <select
-                    class="fld"
+                    class="field"
                     prop:value=move || form.with(get)
                     on:change=move |ev| {
                         let v = event_target_value(&ev);
@@ -132,11 +132,11 @@ pub fn CheckField(
     #[prop(optional)] cite_key: &'static str,
 ) -> impl IntoView {
     view! {
-        <div class="flex min-w-0 flex-col gap-1 text-xs text-slate-400">
-            <label class="flex min-h-11 cursor-pointer items-center gap-2 rounded-lg border border-white/10 bg-ink-800 px-2 text-slate-200">
+        <div class="note flex min-w-0 flex-col gap-1">
+            <label class="field flex cursor-pointer items-center gap-2">
                 <input
                     type="checkbox"
-                    class="h-4 w-4 accent-sky-400"
+                    class="h-5 w-5 accent-sign-green"
                     prop:checked=move || form.with(get)
                     on:change=move |ev| {
                         let v = event_target_checked(&ev);
@@ -144,6 +144,42 @@ pub fn CheckField(
                     }
                 />
                 <span>{label}</span>
+            </label>
+            {(!cite_key.is_empty()).then(|| view! { <CiteBox key=cite_key.to_string() /> })}
+        </div>
+    }
+}
+
+/// 滑桿（0 到 `max`，每 5 一格）；值存在表單的字串欄位裡，跟輸入框共用同一個欄位。
+#[component]
+pub fn SliderField(
+    label: &'static str,
+    max: u32,
+    form: RwSignal<SpecForm>,
+    get: fn(&SpecForm) -> &String,
+    set: fn(&mut SpecForm, String),
+    #[prop(optional)] cite_key: &'static str,
+) -> impl IntoView {
+    let value = move || form.with(|f| get(f).trim().parse::<f64>().unwrap_or(0.0));
+    view! {
+        <div class="note flex min-w-0 flex-col gap-0">
+            <label class="flex min-w-0 flex-col">
+                <span class="flex items-center justify-between gap-2">
+                    <span>{label}</span>
+                    <span class="num text-body font-bold text-asphalt">{move || format!("{:.0}%", value())}</span>
+                </span>
+                <input
+                    type="range"
+                    class="rng"
+                    min="0"
+                    max=max.to_string()
+                    step="5"
+                    prop:value=move || format!("{:.0}", value())
+                    on:input=move |ev| {
+                        let v = event_target_value(&ev);
+                        form.update(|f| set(f, v));
+                    }
+                />
             </label>
             {(!cite_key.is_empty()).then(|| view! { <CiteBox key=cite_key.to_string() /> })}
         </div>

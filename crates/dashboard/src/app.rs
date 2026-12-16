@@ -66,7 +66,7 @@ pub fn App() -> impl IntoView {
     view! {
         {move || {
             (route.get() == Route::Lab)
-                .then(|| view! { <div class="legacy-dark"><LabPage /></div> })
+                .then(|| view! { <LabPage /> })
         }}
         <div class=move || if route.get() == Route::Lab { "hidden" } else { "min-h-dvh" }>
             <Header />
