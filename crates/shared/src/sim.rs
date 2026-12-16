@@ -100,7 +100,7 @@ impl Default for SimConfig {
             right_merge_headway_after_s: 2,
             weave_headway_s: 4,
             surge_duration_s: 60,
-            surge_lambda: 0.30,
+            surge_lambda: 0.2345,
             random_pedestrian_per_s: 0.0,
             random_ambulance_per_s: 0.0,
             volume: 1.0,
@@ -1177,12 +1177,12 @@ mod tests {
         // 順序：W.Eb(4 車道)、W.Frontage(3)、W.OffRamp(3)、E.Wb(4)、E.Frontage(3)、E.OffRamp(3)
         let r = s.arrival_rates();
         let expect = [
-            0.10 * 4.0,
-            0.10 * 3.0,
-            0.12 * 3.0,
-            0.10 * 4.0,
-            0.05 * 3.0,
-            0.06 * 3.0,
+            0.0782 * 4.0,
+            0.0782 * 3.0,
+            0.0938 * 3.0,
+            0.0782 * 4.0,
+            0.0391 * 3.0,
+            0.0469 * 3.0,
         ];
         for (a, b) in r.iter().zip(expect) {
             assert!((a - b).abs() < 1e-12, "{a} vs {b}");
@@ -2212,33 +2212,39 @@ mod tests {
     fn 驗算_尖峰現況關鍵車道_vc_在一點零到一點一五() {
         let (vc, who) = critical_vc(Layout::Before, Scenario::PeakAsymmetric);
         println!("尖峰 Before 關鍵車道 v/c = {vc:.4}（{who:?}）");
-        // 原本（只有 2 個時相、週期 68 秒）的目標是 1.0–1.15；加了 15 秒的左轉專用時相後週期變 87 秒，
-        // 同樣的到達率下固定配時更過飽和（算出來約 1.40）。這是新模型的結果，不調到達率去湊舊目標。
-        assert!((1.0..=1.5).contains(&vc), "{vc} {who:?}");
+        // 到達率依 PLAN §9.4 的定法重新推導：週期 68 → 87 秒（加了 15 秒左轉專用時相），
+        // 每車道到達率統一乘 68/87，使尖峰現況的目標 1.0–1.15 回到原本的情境（舊到達率下是 1.40，見 PLAN §9.10）。
+        assert!((1.0..=1.15).contains(&vc), "{vc} {who:?}");
         assert!(
             is_crossing(who.0, who.1, who.2),
             "關鍵動線應是交織動線 {who:?}"
         );
 
-        // 例：W 下匝道右轉 0.12×3 車道×60%÷2 車道 = 0.108/s，×68 秒 = 7.34 輛 ÷ 7 = 1.05
+        // 例：W 下匝道右轉 0.0938×3 車道×60%÷2 車道 = 0.08442/s，×87 秒 = 7.34 輛 ÷ 7 = 1.05
         let cfg = cfg_layout(Layout::Before);
         let off = lane_vc(
             &cfg,
             Scenario::PeakAsymmetric,
             (Junction::W, Arm::OffRamp, Dest::West),
-            68.0,
+            87.0,
             30,
         );
-        assert!((off - 7.344 / 7.0).abs() < 1e-9, "{off}");
-        // W 平面側車道上國道 0.1×3×75%÷2 = 0.1125/s，×68 = 7.65 輛 ÷ 7 = 1.09
+        assert!(
+            (off - 0.0938 * 3.0 * 0.6 / 2.0 * 87.0 / 7.0).abs() < 1e-9,
+            "{off}"
+        );
+        // W 平面側車道上國道 0.0782×3×75%÷2 = 0.087975/s，×87 = 7.65 輛 ÷ 7 = 1.09
         let fr = lane_vc(
             &cfg,
             Scenario::PeakAsymmetric,
             (Junction::W, Arm::Frontage, Dest::OnRamp),
-            68.0,
+            87.0,
             30,
         );
-        assert!((fr - 7.65 / 7.0).abs() < 1e-9, "{fr}");
+        assert!(
+            (fr - 0.0782 * 3.0 * 0.75 / 2.0 * 87.0 / 7.0).abs() < 1e-9,
+            "{fr}"
+        );
         assert!(fr > off);
     }
 
@@ -2246,17 +2252,17 @@ mod tests {
     fn 驗算_離峰現況關鍵車道_vc_約零點五() {
         let (vc, who) = critical_vc(Layout::Before, Scenario::OffPeakBalanced);
         println!("離峰 Before 關鍵車道 v/c = {vc:.4}（{who:?}）");
-        // 週期 87 秒（原 68 秒）：原本約 0.5，現在約 0.63
-        assert!((0.55..=0.7).contains(&vc), "{vc} {who:?}");
+        // 週期 87 秒、到達率已乘 68/87：回到原本的約 0.49
+        assert!((0.45..=0.55).contains(&vc), "{vc} {who:?}");
     }
 
     #[test]
     fn 驗算_尖峰改善後關鍵車道_vc_小於一() {
         // 四時相週期 121 秒（原三時相 102 秒），每時相每車道仍可放行 15 輛。
-        // 原本的結果是 0.765；左轉專用時相多吃 19 秒週期後約 0.91，仍小於 1。
+        // 原本的結果是 0.765；週期變 121 秒、到達率乘 68/87 後約 0.71（以印出的值為準）。
         let (vc, who) = critical_vc(Layout::After, Scenario::PeakAsymmetric);
         println!("尖峰 After 關鍵車道 v/c = {vc:.4}（{who:?}）");
-        assert!(vc < 1.0, "{vc} {who:?}");
+        assert!((0.65..=0.78).contains(&vc), "{vc} {who:?}");
     }
 
     // ---- 情境與設定 ----
@@ -2266,10 +2272,10 @@ mod tests {
         let mut s = sim(5, Scenario::Surge);
         let off = entry_index(Junction::W, Arm::OffRamp).unwrap();
         assert_eq!(s.surge_left_s(), 60);
-        // 壅塞期間 W.OffRamp 每車道 0.30 → 3 車道 0.9
-        assert!((s.arrival_rates()[off] - 0.9).abs() < 1e-12);
+        // 壅塞期間 W.OffRamp 每車道 0.2345 → 3 車道
+        assert!((s.arrival_rates()[off] - 0.2345 * 3.0).abs() < 1e-12);
         // 其他進入點不變
-        assert!((s.arrival_rates()[0] - 0.4).abs() < 1e-12);
+        assert!((s.arrival_rates()[0] - 0.0782 * 4.0).abs() < 1e-12);
         let mut ended_at = None;
         for t in 0..80 {
             let o = s.tick(&[ReleaseSignal::NONE; 2]);
@@ -2280,7 +2286,7 @@ mod tests {
         assert_eq!(ended_at, Some(59));
         assert_eq!(s.scenario(), Scenario::PeakAsymmetric);
         assert_eq!(s.surge_left_s(), 0);
-        assert!((s.arrival_rates()[off] - 0.36).abs() < 1e-12);
+        assert!((s.arrival_rates()[off] - 0.0938 * 3.0).abs() < 1e-12);
         // 切到突發壅塞會重新計時
         s.set_scenario(Scenario::Surge);
         assert_eq!(s.surge_left_s(), 60);
@@ -2288,10 +2294,16 @@ mod tests {
 
     #[test]
     fn 突發壅塞讓下匝道排隊暴增() {
-        let total = |scenario| {
-            let mut s = sim(8, scenario);
-            run(&mut s, 60, |_| [ReleaseSignal::NONE; 2]);
-            s.arm_queue(Junction::W, Arm::OffRamp)
+        // 60 秒內的到達台數是隨機的（尖峰約 17、壅塞約 42），單一種子的差距會被雜訊吃掉一部分，
+        // 所以加總 10 個種子再比；期望值比約 2.5 倍。
+        let total = |scenario| -> u32 {
+            (1..=10)
+                .map(|seed| {
+                    let mut s = sim(seed, scenario);
+                    run(&mut s, 60, |_| [ReleaseSignal::NONE; 2]);
+                    s.arm_queue(Junction::W, Arm::OffRamp)
+                })
+                .sum()
         };
         assert!(total(Scenario::Surge) > total(Scenario::PeakAsymmetric) * 2);
     }
@@ -2310,7 +2322,7 @@ mod tests {
         s.set_traffic(&t);
         assert_eq!(s.traffic_settings(), t);
         assert_eq!(s.layout(), Layout::Before);
-        assert!((s.arrival_rates()[0] - 0.4 * 1.5).abs() < 1e-12);
+        assert!((s.arrival_rates()[0] - 0.0782 * 4.0 * 1.5).abs() < 1e-12);
         assert!(s.config().random_pedestrian_per_s > 0.0);
     }
 
