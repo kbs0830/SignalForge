@@ -9,6 +9,7 @@ use wasm_bindgen::JsValue;
 
 use crate::link_fmt::{fmt_rtt, fmt_size_compare, short_fingerprint};
 use crate::net::ConnStatus;
+use crate::scene::{countdown_is_cap, countdown_text};
 use crate::state::{Refs, Sig, ToastKind, View};
 
 // ---------------------------------------------------------------- 格式化小工具
@@ -547,7 +548,17 @@ fn JunctionRow(junction: Junction) -> impl IntoView {
                     ),
                 };
                 (
-                    format!("{text}　{rem} 秒"),
+                    format!(
+                        "{text}　{}",
+                        countdown_text(
+                            u32::from(rem),
+                            countdown_is_cap(
+                                s.mode == signalforge_shared::types::Mode::Smart,
+                                s.sensor.online,
+                                &inter.signal,
+                            ),
+                        )
+                    ),
                     inter.queue_len(),
                     passed,
                     fmt_num(avg, 1),

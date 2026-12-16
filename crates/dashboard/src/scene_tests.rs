@@ -856,3 +856,135 @@ fn 預先起步_逐動線_直行時相左轉車道不動_左轉時相只有該�
         }
     }
 }
+
+// ---------------------------------------------------------------- 倒數的寫法與提早換燈
+
+#[test]
+fn 固定配時的綠燈倒數是準的() {
+    let g = SignalState::green(0, 20);
+    assert!(!countdown_is_cap(false, true, &g));
+    assert!(!countdown_is_cap(false, false, &g));
+}
+
+#[test]
+fn 智慧配時的綠燈倒數只是上限() {
+    let g = SignalState::green(1, 20);
+    assert!(countdown_is_cap(true, true, &g));
+    // 感知離線：智慧配時照輪轉、不提早結束，倒數是準的
+    assert!(!countdown_is_cap(true, false, &g));
+}
+
+#[test]
+fn 黃燈全紅行人時相的倒數永遠是準的() {
+    for smart in [false, true] {
+        for online in [false, true] {
+            for s in [
+                SignalState::yellow(0, 3),
+                SignalState::AllRed { remaining: 2 },
+                SignalState::Pedestrian { remaining: 10 },
+            ] {
+                assert!(!countdown_is_cap(smart, online, &s), "{s:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn 救護車優先綠燈的倒數是上限() {
+    let a = SignalState::Ambulance {
+        phase: 0,
+        remaining: 12,
+    };
+    assert!(countdown_is_cap(true, true, &a));
+    assert!(countdown_is_cap(true, false, &a));
+}
+
+#[test]
+fn 倒數文字() {
+    assert_eq!(countdown_text(7, true), "最多 7 秒");
+    assert_eq!(countdown_text(7, false), "7 秒");
+}
+
+#[test]
+fn 提早換燈_剩餘兩秒以上就轉黃燈才算() {
+    let g = |rem| SignalState::green(1, rem);
+    let y = SignalState::yellow(1, 3);
+    // 上一秒剩 7 秒，下一秒就是同時相的黃燈：提早
+    let c = early_cut((&g(7), 100, 20), (&y, 101), true).expect("提早換燈");
+    assert_eq!(c.phase, 1);
+    assert!((c.frac - 0.65).abs() < 1e-9);
+    // 剩 2 秒也算（原本還要再一秒才會結束）
+    assert!(early_cut((&g(2), 100, 20), (&y, 101), true).is_some());
+    // 中間掉了幾筆：只看經過的 tick 數，沒到剩餘秒數就是提早
+    assert!(early_cut((&g(7), 100, 20), (&y, 103), true).is_some());
+}
+
+#[test]
+fn 正常跑完的黃燈不算提早() {
+    let y = SignalState::yellow(1, 3);
+    // 剩 1 秒、下一秒轉黃燈：本來就該結束
+    assert!(early_cut((&SignalState::green(1, 1), 100, 20), (&y, 101), true).is_none());
+    // 掉了幾筆但經過的 tick 數等於剩餘秒數：一樣是正常跑完
+    assert!(early_cut((&SignalState::green(1, 5), 100, 20), (&y, 105), true).is_none());
+    assert!(early_cut((&SignalState::green(1, 5), 100, 20), (&y, 109), true).is_none());
+}
+
+#[test]
+fn 提早換燈只認同一時相的綠燈轉黃燈且是智慧配時() {
+    let g = SignalState::green(1, 7);
+    let y = SignalState::yellow(1, 3);
+    // 固定配時
+    assert!(early_cut((&g, 100, 20), (&y, 101), false).is_none());
+    // 黃燈屬於別的時相
+    assert!(early_cut((&g, 100, 20), (&SignalState::yellow(2, 3), 101), true).is_none());
+    // 上一筆不是一般綠燈（救護車優先、黃燈、全紅）
+    let amb = SignalState::Ambulance {
+        phase: 1,
+        remaining: 7,
+    };
+    assert!(early_cut((&amb, 100, 20), (&y, 101), true).is_none());
+    assert!(early_cut((&y, 100, 3), (&y, 101), true).is_none());
+    // 這一筆不是黃燈
+    assert!(
+        early_cut(
+            (&g, 100, 20),
+            (&SignalState::AllRed { remaining: 2 }, 101),
+            true
+        )
+        .is_none()
+    );
+    // 時間沒前進（同一筆）
+    assert!(early_cut((&g, 100, 20), (&y, 100), true).is_none());
+}
+
+#[test]
+fn 場景在提早換燈的黃燈與全紅期間記著_下一個綠燈清掉() {
+    let mut sc = Scene::new();
+    let mut st = live(1, 0, vec![]);
+    st.mode = signalforge_shared::types::Mode::Smart;
+    let set = |st: &mut LiveState, tick: u64, sig: SignalState, total: u8| {
+        st.tick = tick;
+        st.report_seq += 1;
+        let i = &mut st.intersections[0];
+        i.signal = sig;
+        i.total_s = total;
+    };
+    set(&mut st, 100, SignalState::green(1, 8), 20);
+    sc.on_state(&st, 0.0, false);
+    assert!(sc.early[0].is_none());
+    set(&mut st, 101, SignalState::yellow(1, 3), 3);
+    sc.on_state(&st, 1000.0, false);
+    assert_eq!(sc.early[0].map(|c| c.phase), Some(1));
+    set(&mut st, 104, SignalState::AllRed { remaining: 2 }, 2);
+    sc.on_state(&st, 4000.0, false);
+    assert!(sc.early[0].is_some());
+    set(&mut st, 106, SignalState::green(2, 20), 20);
+    sc.on_state(&st, 6000.0, false);
+    assert!(sc.early[0].is_none());
+    // 正常跑完的黃燈沒有提早標記
+    set(&mut st, 107, SignalState::green(2, 1), 20);
+    sc.on_state(&st, 7000.0, false);
+    set(&mut st, 108, SignalState::yellow(2, 3), 3);
+    sc.on_state(&st, 8000.0, false);
+    assert!(sc.early[0].is_none());
+}
