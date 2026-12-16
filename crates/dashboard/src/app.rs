@@ -72,7 +72,7 @@ pub fn App() -> impl IntoView {
             <Header />
             <main class="mx-auto max-w-[1600px] px-4 pb-16 pt-2 sm:px-6">
                 <Banners />
-                <div class="mt-4 grid gap-x-8 gap-y-8 lg:grid-cols-[minmax(0,2fr)_minmax(340px,1fr)] lg:items-start">
+                <div class="mt-2 grid gap-x-6 gap-y-6 lg:grid-cols-[minmax(0,1fr)_21rem] lg:items-start">
                     <ScenePanel />
                     <div class="min-w-0">
                         <ControlPanel />

@@ -107,7 +107,12 @@
   .roadsign-in {
     border: 2px solid #fff;
     border-radius: 4px;
-    padding: 0.4rem 1.1rem 0.5rem;
+    padding: 0.3rem 0.8rem 0.4rem;
+  }
+  @media (min-width: 640px) {
+    .roadsign-in {
+      padding: 0.35rem 1.1rem 0.45rem;
+    }
   }
 
   /* 導覽：目前頁用 3px 標線黃底線 */
@@ -168,6 +173,13 @@
   .sw-on:disabled {
     opacity: 1;
   }
+  /* 倍速：控制區裡最大、最好按的一排 */
+  .sw-big .sw {
+    min-height: 52px;
+    font-family: var(--font-num);
+    font-size: 20px;
+    font-weight: 700;
+  }
   .sw-sm {
     min-height: 40px;
     padding: 0.2rem 0.75rem;
@@ -189,6 +201,14 @@
   .act:disabled {
     cursor: not-allowed;
     opacity: 0.5;
+  }
+  /* 控制區的一次性動作（叫救護車、行人）：三顆等寬，字置中 */
+  .act-act {
+    min-width: 0;
+    min-height: 52px;
+    padding: 0.2rem 0.4rem;
+    text-align: center;
+    line-height: 1.3;
   }
   .go {
     min-height: 44px;
@@ -415,6 +435,8 @@
   @media (max-width: 639px) {
     .map-wrap {
       max-height: none;
+      width: calc(100% + 2rem);
+      margin-inline: -1rem;
     }
   }
 
@@ -462,18 +484,20 @@
 
   /* ================= 路口實驗室 ================= */
 
-  /* 兩張並排的平面圖：桌機 16:10，手機正方形；高度不超過螢幕的 38%，首屏看得到下面的數字 */
+  /* 兩張並排的平面圖：桌機 16:10，高度只受螢幕 56% 限制（1440×900 時 684 寬約 427 高），
+     手機 4:3 並貼齊螢幕左右邊 */
   .lab-wrap {
     aspect-ratio: 16 / 10;
     width: 100%;
-    /* 視窗很高也不讓圖長高：高度上限固定，圖只依寬度與比例決定 */
-    max-height: min(38svh, 520px);
+    max-height: min(56svh, 620px);
     background: #d2d8cf;
   }
   @media (max-width: 639px) {
     .lab-wrap {
       aspect-ratio: 4 / 3;
-      max-height: 320px;
+      max-height: none;
+      width: calc(100% + 2rem);
+      margin-inline: -1rem;
     }
   }
 
@@ -495,7 +519,7 @@
   /* 出處、參數表：細底線的展開文字 */
   .cite summary {
     display: inline-flex;
-    min-height: 32px;
+    min-height: 40px;
     cursor: pointer;
     align-items: center;
     font-size: 13px;

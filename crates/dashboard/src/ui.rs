@@ -75,15 +75,15 @@ fn live_map<T: Send + Sync + 'static>(
 #[component]
 pub fn Header() -> impl IntoView {
     view! {
-        <header class="mx-auto max-w-[1600px] px-4 pt-4 sm:px-6">
-            <div class="flex flex-wrap items-center gap-x-8 gap-y-2">
+        <header class="mx-auto max-w-[1600px] px-4 pt-3 sm:px-6 sm:pt-4">
+            <div class="flex flex-wrap items-center gap-x-2 gap-y-0 sm:gap-x-8">
                 <div class="roadsign">
                     <div class="roadsign-in">
-                        <h1 class="text-head font-bold tracking-wide">"中正交流道 智慧號誌"</h1>
-                        <p class="num text-note leading-snug tracking-wide">"SignalForge Zhongzheng Interchange"</p>
+                        <h1 class="text-lead font-bold tracking-wide sm:text-head">"中正交流道 智慧號誌"</h1>
+                        <p class="num text-note leading-snug sm:tracking-wide">"SignalForge Zhongzheng Interchange"</p>
                     </div>
                 </div>
-                <nav class="flex flex-wrap items-center gap-x-6" aria-label="頁面">
+                <nav class="order-3 flex w-full flex-wrap items-center gap-x-6 lg:order-2 lg:w-auto" aria-label="頁面">
                     <a class="nav-link" href="#/" aria-current="page">
                         "即時路況"
                     </a>
@@ -111,7 +111,7 @@ fn ConnBadge() -> impl IntoView {
     let sig = expect_context::<Sig>();
     let conn = sig.conn;
     view! {
-        <p role="status" class="ml-auto inline-flex items-center gap-2 text-body font-medium">
+        <p role="status" class="order-2 ml-auto inline-flex items-center gap-2 text-body font-medium lg:order-3">
             <span
                 class=move || match conn.get() {
                     ConnStatus::Connected => "h-3 w-3 rounded-full bg-lamp-green",
@@ -253,7 +253,7 @@ pub fn ScenePanel() -> impl IntoView {
     };
     view! {
         <section class="min-w-0" aria-label="交流道即時畫面">
-            <div class="mb-2 flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+            <div class="mb-1.5 flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
                 <div class="sw-group" role="group" aria-label="場景鏡頭">
                     {view_btn("全景", View::Full)}
                     {view_btn("西側路口", View::West)}
@@ -373,7 +373,7 @@ pub fn KpiBand() -> impl IntoView {
         _ => "同一秒兩個來向各有一台交織動線的車駛離計一次",
     });
     view! {
-        <section class="blk mt-8" aria-label="即時數據">
+        <section class="blk mt-12" aria-label="即時數據">
             <dl class="grid grid-cols-2 gap-x-6 gap-y-5 pt-2 lg:grid-cols-[repeat(5,minmax(0,1fr))_15rem]">
                 <Kpi label="西側排隊" value=q(0) unit="輛" tip="西側路口各進入車道的排隊車輛總數" />
                 <Kpi label="東側排隊" value=q(1) unit="輛" tip="東側路口各進入車道的排隊車輛總數" />
@@ -463,7 +463,7 @@ fn FlowLink(
     view! {
         <li class="ml-1 flex min-w-0 flex-col border-l-2 border-asphalt py-1 pl-4 lg:ml-0 lg:flex-1 lg:border-l-0 lg:py-0 lg:pl-0">
             <div class="flow-line mt-[12px] hidden lg:block"></div>
-            <p class="num text-head font-bold leading-tight lg:mt-2">{move || value.get()}</p>
+            <p class="num text-figure font-bold lg:mt-2">{move || value.get()}</p>
             <p class="note">{caption}"，" {move || label.get()}</p>
         </li>
     }
@@ -495,7 +495,7 @@ pub fn FlowStrip() -> impl IntoView {
         },
     );
     view! {
-        <section class="blk mt-8" aria-label="資料怎麼來的">
+        <section class="blk mt-14" aria-label="資料怎麼來的">
             <h2 class="blk-title">"資料怎麼來的"</h2>
             <ol class="mt-3 flex flex-col gap-2 lg:flex-row lg:items-start lg:gap-5">
                 <FlowNode name="樹莓派" role="感知層" />
@@ -503,7 +503,7 @@ pub fn FlowStrip() -> impl IntoView {
                 <FlowNode name="控制器" role="邊緣" />
                 <FlowLink label="SSE" value=lat caption="推播延遲" />
                 <FlowNode name="你的瀏覽器" role="畫面">
-                    <p class="num text-head font-bold leading-tight">{move || fps.get()}</p>
+                    <p class="num text-figure font-bold">{move || fps.get()}</p>
                     <p class="note">"畫面幀率"</p>
                 </FlowNode>
             </ol>
@@ -781,14 +781,19 @@ fn kind_label(k: EventKind) -> &'static str {
 }
 
 fn event_row(ev: signalforge_shared::api::LiveEvent) -> impl IntoView {
+    // 內文已經帶路口名稱時，不再重複標在上面
+    let junction = ev
+        .junction
+        .map(|j| j.label())
+        .filter(|l| !ev.text.contains(l));
     view! {
-        <li class="grid grid-cols-[4.4rem_3.6rem_minmax(0,1fr)] items-baseline gap-x-2 border-b border-kerb py-1.5">
-            <span class="num text-note text-asphalt-2">{clock_hms(ev.server_ms)}</span>
-            <span class="text-note font-bold">{kind_label(ev.kind)}</span>
-            <span class="min-w-0 leading-snug">
-                {ev.junction.map(|j| format!("［{}］", j.label())).unwrap_or_default()}
-                {ev.text}
-            </span>
+        <li class="border-b border-kerb py-2">
+            <p class="note flex items-baseline gap-x-2">
+                <span class="num">{clock_hms(ev.server_ms)}</span>
+                <span class="font-bold text-asphalt">{kind_label(ev.kind)}</span>
+                {junction.map(|l| view! { <span>{l}</span> })}
+            </p>
+            <p class="leading-snug">{ev.text}</p>
         </li>
     }
 }
@@ -806,7 +811,7 @@ pub fn EventsPanel() -> impl IntoView {
             >
                 <ul class="mt-1 border-t border-kerb">
                     {move || {
-                        events.with(|v| v.iter().take(2).cloned().map(event_row).collect_view())
+                        events.with(|v| v.iter().take(4).cloned().map(event_row).collect_view())
                     }}
                 </ul>
                 <details class="fold">

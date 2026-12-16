@@ -119,7 +119,7 @@ fn Row(
     children: Children,
 ) -> impl IntoView {
     view! {
-        <div class="grid grid-cols-[3.25rem_minmax(0,1fr)] items-start gap-x-3">
+        <div class="grid grid-cols-[2.9rem_minmax(0,1fr)] items-start gap-x-2">
             <h3 class="pt-[0.6rem] text-body font-bold">{label}</h3>
             <div class="min-w-0">
                 {children()}
@@ -306,16 +306,18 @@ pub fn ControlPanel() -> impl IntoView {
     let off_cd =
         move |c: Signal<u32>| Signal::derive(move || !ready.get() || blocked(sig) || c.get() > 0);
 
-    let amb_btn = move |dir: Direction, label: &'static str, tip: &'static str| {
+    let amb_btn = move |dir: Direction, dest: &'static str, tip: &'static str| {
         view! {
             <button
                 type="button"
-                class="act min-w-0 px-2"
+                class="act act-act"
                 title=tip
+                aria-label=format!("救護車：{dest}")
                 prop:disabled=move || off_cd(cd_amb).get() || amb_active.get()
                 on:click=move |_| send_ambulance(dir)
             >
-                {label}
+                <span class="block text-note">"救護車"</span>
+                <span class="block font-bold">{dest}</span>
             </button>
         }
     };
@@ -341,7 +343,7 @@ pub fn ControlPanel() -> impl IntoView {
                     })
             }}
 
-            <div class="mt-3 grid gap-2.5">
+            <div class="mt-2.5 grid gap-2">
                 <Row label="號誌" cooldown=cd_mode>
                     <div class="sw-group">
                         {seg(
@@ -358,6 +360,34 @@ pub fn ControlPanel() -> impl IntoView {
                             "每個時相固定秒數，不讓路給救護車",
                             Box::new(move || send_mode(Mode::Fixed)),
                         )}
+                    </div>
+                </Row>
+
+                <Row label="速度" cooldown=cd_speed>
+                    <div class="sw-group sw-big">
+                        {SPEEDS
+                            .into_iter()
+                            .map(|k| {
+                                let name = match k {
+                                    1 => "1×",
+                                    2 => "2×",
+                                    4 => "4×",
+                                    _ => "8×",
+                                };
+                                let tip = if k == 1 {
+                                    "正常速度：模擬 1 秒等於現實 1 秒"
+                                } else {
+                                    "加速：每一步仍是模擬 1 秒，現實時間走得比較快；燈號秒數、排隊與等待時間都是模擬秒"
+                                };
+                                seg(
+                                    name,
+                                    Signal::derive(move || speed.get() == Some(k)),
+                                    off_cd(cd_speed),
+                                    tip,
+                                    Box::new(move || send_speed(k)),
+                                )
+                            })
+                            .collect_view()}
                     </div>
                 </Row>
 
@@ -385,34 +415,6 @@ pub fn ControlPanel() -> impl IntoView {
                     </div>
                 </Row>
 
-                <Row label="速度" cooldown=cd_speed>
-                    <div class="sw-group">
-                        {SPEEDS
-                            .into_iter()
-                            .map(|k| {
-                                let name = match k {
-                                    1 => "1×",
-                                    2 => "2×",
-                                    4 => "4×",
-                                    _ => "8×",
-                                };
-                                let tip = if k == 1 {
-                                    "正常速度：模擬 1 秒等於現實 1 秒"
-                                } else {
-                                    "加速：每一步仍是模擬 1 秒，現實時間走得比較快；燈號秒數、排隊與等待時間都是模擬秒"
-                                };
-                                seg(
-                                    name,
-                                    Signal::derive(move || speed.get() == Some(k)),
-                                    off_cd(cd_speed),
-                                    tip,
-                                    Box::new(move || send_speed(k)),
-                                )
-                            })
-                            .collect_view()}
-                    </div>
-                </Row>
-
                 <Row label="道路" cooldown=cd_trf>
                     <div class="sw-group">
                         {seg(
@@ -433,20 +435,20 @@ pub fn ControlPanel() -> impl IntoView {
                 </Row>
             </div>
 
-            <div class="mt-3 grid grid-cols-3 gap-2">
+            <div class="mt-2.5 grid grid-cols-3 gap-2">
                 {amb_btn(
                     Direction::NorthSouth,
-                    "救護車：下匝道",
+                    "下匝道",
                     "從下匝道直行武營路，只經過西側路口",
                 )}
                 {amb_btn(
                     Direction::EastWest,
-                    "救護車：中正一路",
+                    "中正一路",
                     "一路往東，經連接段通過兩個路口",
                 )}
                 <button
                     type="button"
-                    class="act min-w-0 px-2"
+                    class="act act-act font-bold"
                     title="改善前：西側路口全紅讓行人過；改善後：只暫停右轉車流"
                     prop:disabled=move || off_cd(cd_ped).get() || ped_pending.get()
                     on:click=move |_| act(sig, CD_PEDESTRIAN, post_empty(API_PEDESTRIAN), || {})
@@ -471,7 +473,7 @@ pub fn ControlPanel() -> impl IntoView {
                     })
             }}
 
-            <details class="fold mt-3">
+            <details class="fold mt-1">
                 <summary>"進階設定"</summary>
                 <div class="grid gap-3 pb-1 pt-1">
                     <Slide

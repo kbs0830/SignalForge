@@ -728,14 +728,14 @@ fn Conclusion(summary: Summary) -> impl IntoView {
         .fold(0.0_f64, f64::max)
         .max(1.0);
     view! {
-        <p class="mt-3 max-w-[60rem] text-head font-bold">{c.headline}</p>
-        <div class="mt-4 grid gap-x-12 gap-y-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.3fr)]">
+        <p class="mt-3 max-w-[64rem] text-head font-bold leading-snug sm:text-figure sm:leading-tight">{c.headline}</p>
+        <div class="mt-6 grid gap-x-12 gap-y-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.3fr)]">
             <div class="min-w-0">
                 {c
                     .hero
                     .map(|(v, cap)| {
                         view! {
-                            <p class="num text-hero font-bold text-sign-green">{v}</p>
+                            <p class="num text-figure font-bold text-sign-green">{v}</p>
                             <p class="note mt-1">{cap}</p>
                         }
                     })}
@@ -803,7 +803,7 @@ pub fn ExperimentPanel() -> impl IntoView {
     });
 
     view! {
-        <section class="blk mt-10" aria-labelledby="exp-title">
+        <section class="blk mt-14" aria-labelledby="exp-title">
             <h2 id="exp-title" class="blk-title">"實驗結果"</h2>
             {move || match summary.get() {
                 Some(Some(s)) => view! { <Conclusion summary=s /> }.into_any(),

@@ -1,6 +1,6 @@
 //! 路口實驗室分頁：兩種設計並排比較、結論、收合區。
 //!
-//! 由上到下：頁首（與即時頁同一個路名牌）→ 要比什麼 → 控制列 → 兩張平面圖與即時數字 → 目前差距 →
+//! 由上到下：頁首（與即時頁同一個路名牌）→ 要比什麼 → 控制列 → 兩張平面圖與即時數字 → 目前差距（手機排在圖上面並黏頂）→
 //! 兩句結論（載入後自動在背景算）→ 收合區（全部比較、自己設計、模型說明、參考資料）。
 
 use std::cell::Cell;
@@ -26,15 +26,15 @@ use crate::gesture;
 #[component]
 fn LabHeader() -> impl IntoView {
     view! {
-        <header class="mx-auto max-w-[1600px] px-4 pt-4 sm:px-6">
-            <div class="flex flex-wrap items-center gap-x-8 gap-y-2">
+        <header class="mx-auto max-w-[1600px] px-4 pt-3 sm:px-6 sm:pt-4">
+            <div class="flex flex-wrap items-center gap-x-2 gap-y-0 sm:gap-x-8">
                 <div class="roadsign">
                     <div class="roadsign-in">
-                        <h1 class="text-head font-bold tracking-wide">"中正交流道 智慧號誌"</h1>
-                        <p class="num text-note leading-snug tracking-wide">"SignalForge Zhongzheng Interchange"</p>
+                        <h1 class="text-lead font-bold tracking-wide sm:text-head">"中正交流道 智慧號誌"</h1>
+                        <p class="num text-note leading-snug sm:tracking-wide">"SignalForge Zhongzheng Interchange"</p>
                     </div>
                 </div>
-                <nav class="flex flex-wrap items-center gap-x-6" aria-label="頁面">
+                <nav class="flex w-full flex-wrap items-center gap-x-6 lg:w-auto" aria-label="頁面">
                     <a class="nav-link" href="#/">
                         "即時路況"
                     </a>
@@ -95,16 +95,27 @@ pub fn LabPage() -> impl IntoView {
     view! {
         <div class="min-h-dvh">
             <LabHeader />
-            <main class="mx-auto flex max-w-[1600px] flex-col gap-12 px-4 pb-16 pt-3 sm:px-6 sm:pt-6">
-                <section class="blk" aria-labelledby="lab-compare">
-                    <h2 id="lab-compare" class="blk-title max-sm:sr-only">
+            <main class="mx-auto flex max-w-[1600px] flex-col gap-14 px-4 pb-16 pt-2 sm:px-6 sm:pt-3">
+                <section class="blk flex flex-col" aria-labelledby="lab-compare">
+                    <h2 id="lab-compare" class="sr-only">
                         "同一批車，兩種設計"
                     </h2>
-                    <PresetRow ctl=ctl />
-                    <ControlRow ctl=ctl />
-                    <Duo ctl=ctl />
-                    <GapStrip ctl=ctl />
-                    <LegendLine ctl=ctl />
+                    <div class="order-1">
+                        <PresetRow ctl=ctl />
+                    </div>
+                    <div class="order-2">
+                        <ControlRow ctl=ctl />
+                    </div>
+                    <div class="order-4">
+                        <Duo ctl=ctl />
+                    </div>
+                    // 結論句：桌機在兩張圖正下方，手機因為圖是直排，改排在圖上面並黏在螢幕頂端
+                    <div class="sticky top-0 z-10 order-3 bg-pave py-2 lg:static lg:order-5 lg:py-0">
+                        <GapStrip ctl=ctl />
+                    </div>
+                    <div class="order-6">
+                        <LegendLine ctl=ctl />
+                    </div>
                 </section>
                 <Conclusion results=results status=head_status peak=ctl.peak />
                 <Folds ctl=ctl results=results />
@@ -140,7 +151,7 @@ fn PresetRow(ctl: SimCtl) -> impl IntoView {
         }
     };
     view! {
-        <div class="mt-3">
+        <div class="mt-3 lg:mt-2">
             // 手機：一個下拉選單，省掉七顆直排的按鈕
             <select
                 class="field w-full sm:hidden"
@@ -162,10 +173,10 @@ fn PresetRow(ctl: SimCtl) -> impl IntoView {
                         .then(|| view! { <option value="form">"自己設計的路口"</option> })
                 }}
             </select>
-            <div class="hidden grid-cols-2 gap-2 sm:grid xl:grid-cols-4">
+            <div class="hidden grid-cols-2 gap-2 sm:grid lg:grid-cols-4 xl:grid-cols-7">
                 {PRESETS.iter().map(|p| btn(p.id, p.label)).collect_view()}
             </div>
-            <p class="mt-3 text-body">
+            <p class="mt-2 text-body">
                 {move || {
                     preset(ctl.preset.get())
                         .map_or("自己設計的路口放在右邊，和左邊原本的路口比。", |p| p.blurb)
@@ -259,54 +270,52 @@ fn ControlRow(ctl: SimCtl) -> impl IntoView {
         }
     };
     view! {
-        <div class="mt-3 flex flex-wrap items-end gap-x-8 gap-y-2 sm:mt-5 sm:gap-y-3">
-            <div class="max-sm:w-full">
-                <p class="note mb-1 max-sm:hidden">"車流"</p>
-                <div class="sw-group" role="group" aria-label="車流">
+        <div class="mt-3 flex flex-wrap items-center gap-x-6 gap-y-2">
+            <div class="flex items-center gap-2 max-sm:w-full">
+                <span class="text-body font-bold max-sm:hidden">"車流"</span>
+                <div class="sw-group max-sm:flex-1" role="group" aria-label="車流">
                     {Peak::ALL.into_iter().map(peak_btn).collect_view()}
                 </div>
             </div>
-            <div class="flex flex-wrap items-end gap-2 sm:gap-x-8">
-                <div>
-                    <p class="note mb-1 max-sm:hidden">"速度"</p>
-                    <div class="sw-group" role="group" aria-label="速度">
-                        {speed_btn("1×", 1.0)} {speed_btn("4×", 4.0)} {speed_btn("16×", 16.0)}
-                    </div>
-                </div>
-                <div class="flex flex-wrap gap-2">
-                    <button
-                        type="button"
-                        class="quiet max-sm:!px-3"
-                        aria-pressed=move || ctl.paused.get().to_string()
-                        on:click=move |_| ctl.paused.update(|p| *p = !*p)
-                    >
-                        {move || if ctl.paused.get() { "繼續" } else { "暫停" }}
-                    </button>
-                    <button type="button" class="quiet max-sm:!px-3" on:click=move |_| ctl.reload()>
-                        "重來"
-                    </button>
-                    // 手機上只有縮放或平移過才出現，省一排空間
-                    <button
-                        type="button"
-                        class=move || {
-                            if ctl.view.get().is_default() {
-                                "quiet max-sm:hidden"
-                            } else {
-                                "quiet max-sm:!px-3"
-                            }
-                        }
-                        disabled=move || ctl.view.get().is_default()
-                        on:click=move |_| gesture::reset(ctl.canvas_a.get_untracked(), ctl.view)
-                    >
-                        "回到預設視角"
-                    </button>
+            <div class="flex items-center gap-2">
+                <span class="text-body font-bold max-sm:hidden">"速度"</span>
+                <div class="sw-group sw-big" role="group" aria-label="速度">
+                    {speed_btn("1×", 1.0)} {speed_btn("4×", 4.0)} {speed_btn("16×", 16.0)}
                 </div>
             </div>
+            <div class="flex flex-wrap gap-2">
+                <button
+                    type="button"
+                    class="quiet max-sm:!px-3"
+                    aria-pressed=move || ctl.paused.get().to_string()
+                    on:click=move |_| ctl.paused.update(|p| *p = !*p)
+                >
+                    {move || if ctl.paused.get() { "繼續" } else { "暫停" }}
+                </button>
+                <button type="button" class="quiet max-sm:!px-3" on:click=move |_| ctl.reload()>
+                    "重來"
+                </button>
+                // 只有縮放或平移過才出現，平常不佔位子
+                <button
+                    type="button"
+                    class=move || {
+                        if ctl.view.get().is_default() {
+                            "quiet hidden"
+                        } else {
+                            "quiet max-sm:!px-3"
+                        }
+                    }
+                    disabled=move || ctl.view.get().is_default()
+                    on:click=move |_| gesture::reset(ctl.canvas_a.get_untracked(), ctl.view)
+                >
+                    "回到預設視角"
+                </button>
+            </div>
+            <p class="note min-w-[16rem] flex-1 max-sm:hidden">
+                "離峰＝模板流量 ×0.5、尖峰＝×1.3，是假設的倍率，不是實測。兩邊同一個種子、同一組車流、同步的模擬時間。"
+            </p>
         </div>
-        <p class="note mt-2">
-            "離峰＝模板流量 ×0.5、尖峰＝×1.3，是假設的倍率，不是實測。"
-            <span class="max-sm:hidden">"兩邊同一個種子、同一組車流、同步的模擬時間。"</span>
-        </p>
+        <p class="note mt-2 sm:hidden">"離峰＝模板流量 ×0.5、尖峰＝×1.3，是假設的倍率，不是實測。"</p>
     }
 }
 
@@ -315,7 +324,7 @@ fn ControlRow(ctl: SimCtl) -> impl IntoView {
 #[component]
 fn Duo(ctl: SimCtl) -> impl IntoView {
     view! {
-        <div class="mt-4 grid gap-x-6 gap-y-8 lg:grid-cols-2">
+        <div class="mt-3 grid gap-x-6 gap-y-6 lg:grid-cols-2">
             <SideView ctl=ctl idx=0 />
             <SideView ctl=ctl idx=1 />
         </div>
@@ -371,7 +380,7 @@ fn SideView(ctl: SimCtl, idx: usize) -> impl IntoView {
     };
     view! {
         <div class="min-w-0">
-            <div class="mb-2 flex min-w-0 items-center gap-2">
+            <div class="mb-1.5 flex min-w-0 items-center gap-2">
                 <span class="tag" style=format!("background:{bg}")>
                     {tag}
                 </span>
@@ -385,7 +394,7 @@ fn SideView(ctl: SimCtl, idx: usize) -> impl IntoView {
                     aria-label=move || format!("{tag} 側路口平面圖：{}", name())
                 ></canvas>
             </div>
-            <div class="mt-3 grid grid-cols-2 gap-x-4 gap-y-3 sm:grid-cols-4">
+            <div class="mt-2 grid grid-cols-2 gap-x-4 gap-y-2 sm:grid-cols-4">
                 {move || (0..4).map(kpi).collect_view()}
             </div>
         </div>
@@ -421,7 +430,7 @@ fn GapStrip(ctl: SimCtl) -> impl IntoView {
             .filter(|w| flat && !w.is_empty())
     };
     view! {
-        <div class="mt-6">
+        <div class="lg:mt-3">
             <p class="strip text-lead font-bold" role="status" aria-live="off">
                 {move || gap().text}
             </p>
@@ -442,7 +451,7 @@ fn LegendLine(ctl: SimCtl) -> impl IntoView {
         }
     };
     view! {
-        <p class="note mt-3 flex flex-wrap items-center gap-x-4 gap-y-1">
+        <p class="note mt-2 flex flex-wrap items-center gap-x-4 gap-y-1">
             {move || {
                 let pr = ctl.titles.with(|t| t.present);
                 let any = |f: fn(&super::render::Present) -> bool| pr.iter().any(f);
