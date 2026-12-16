@@ -322,7 +322,7 @@ fn run_scaled(seed: u64, scenario: Scenario, secs: u32, k: f64) -> (Scene, Backe
             prev = cur;
             if let Ok(v) = std::env::var("DW_ID")
                 && let Ok(id) = v.parse::<u64>()
-                && frame % 4 == 0
+                && frame.is_multiple_of(4)
                 && let Some(c) = s.movers.iter().find(|c| c.id == id)
             {
                 eprintln!(
