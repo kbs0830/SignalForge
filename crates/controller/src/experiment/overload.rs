@@ -23,11 +23,12 @@ struct Outcome {
     recovered_after_s: Option<u32>,
     peak_queue: u32,
     end_queue: u32,
+    /// 過載結束後，總排隊第一次降到「過載結束那一刻的峰值」的 50% 以下，是第幾秒（相對過載結束）；沒降到為 `None`。
+    half_peak_after_s: Option<u32>,
 }
 
-/// 平常（100% 車流）穩態的總排隊上限，低於它就算退回平常。
-/// 左轉專用時相加入前約 100；加入後智慧配時穩態常在 60–160（2026-12-16 實測，見 PLAN 定案 #58）。
-const CALM_QUEUE: u32 = 180;
+/// 平常（100% 車流）穩態的總排隊上限約 100，低於它就算退回平常。
+const CALM_QUEUE: u32 = 100;
 
 /// 車流量 `vol_pct`% 跑 `burst_s` 秒，再回到 100% 跑 `after_s` 秒（尖峰不對稱，無救護車與行人）。
 fn overload_then_normal(
@@ -55,6 +56,7 @@ fn overload_then_normal(
     };
     let (mut peak_queue, mut end_queue, mut calm) = (0, 0, 0);
     let mut recovered_after_s = None;
+    let mut half_peak_after_s = None;
     for t in 0..burst_s + after_s {
         if t == burst_s {
             traffic.volume_pct = 100;
@@ -80,6 +82,9 @@ fn overload_then_normal(
         }
         end_queue = sim.queue_len(Junction::W) + sim.queue_len(Junction::E);
         peak_queue = peak_queue.max(end_queue);
+        if t >= burst_s && half_peak_after_s.is_none() && 2 * end_queue <= peak_queue {
+            half_peak_after_s = Some(t - burst_s);
+        }
         if t >= burst_s && recovered_after_s.is_none() {
             calm = if end_queue <= CALM_QUEUE { calm + 1 } else { 0 };
             if calm >= 60 {
@@ -91,32 +96,60 @@ fn overload_then_normal(
         recovered_after_s,
         peak_queue,
         end_queue,
+        half_peak_after_s,
     }
 }
 
 #[test]
 fn 過載後智慧配時退得回來_現況與改善後都是() {
-    // 200% 車流跑 10 分鐘再回到 100%。
-    // 加入左轉專用時相之前：智慧配時約 47 分鐘（改善後）／25 分鐘（現況）退回平常水準。
-    // 加入之後週期多了 19 秒的損失時間，100% 車流下的剩餘容量變小，退得很慢：
-    // 實測（2026-12-16，種子 20261222–23，8 小時）要 5–6.5 小時，或 8 小時還沒退完（PLAN 定案 #58，待使用者決定）。
-    // 所以這裡只守住「確實在退」：兩小時後的佇列已降到過載峰值的 65% 以下（實測 45–54%），而且比固定配時短。
+    // 200% 車流跑 10 分鐘再回到 100%，再跑 2 小時（5 個種子 20261222–26）。
+    // 每個種子印出：過載峰值、2 小時後佇列、降到峰值 50% 要幾秒、回到平常水準（CALM_QUEUE）要幾秒。
+    // 實測（2026-12-16，到達率依 PLAN §9.4 定法重新推導之後，debug 版）：
+    //   智慧配時降到峰值一半 405–704 秒；回到平常（總排隊連續 60 秒 ≤ 100）現況 871–1342 秒、改善後 1025–1680 秒；
+    //   2 小時後佇列 29–58。固定配時現況 5 個種子都沒回到平常（2 小時後仍排 259–523），改善後要 5060–7038 秒或沒回到。
+    // （同一個模型、舊到達率時，智慧配時要 5–6.5 小時或 8 小時還沒退完，見 PLAN §9.10。）
+    // 門檻：實測最大值加約 40% 餘裕；而且智慧配時一定要比固定配時早回到平常。
     for layout in [Layout::Before, Layout::After] {
-        let smart = overload_then_normal(layout, Mode::Smart, 200, 600, 7200, 20261222);
-        let fixed = overload_then_normal(layout, Mode::Fixed, 200, 600, 7200, 20261222);
-        assert!(
-            f64::from(smart.end_queue) <= 0.65 * f64::from(smart.peak_queue),
-            "{layout:?} 智慧配時 2 小時後佇列 {}，峰值 {}（恢復秒數 {:?}）",
-            smart.end_queue,
-            smart.peak_queue,
-            smart.recovered_after_s
-        );
-        assert!(
-            smart.end_queue < fixed.end_queue,
-            "{layout:?} 智慧 {} 不比固定 {} 短",
-            smart.end_queue,
-            fixed.end_queue
-        );
+        for seed in 20261222..20261227u64 {
+            let smart = overload_then_normal(layout, Mode::Smart, 200, 600, 7200, seed);
+            let fixed = overload_then_normal(layout, Mode::Fixed, 200, 600, 7200, seed);
+            eprintln!(
+                "RECOVER {layout:?} 種子 {seed} | 智慧：峰值 {} 結束 {} 降到一半 {:?} 秒 回到平常 {:?} 秒 | 固定：峰值 {} 結束 {} 降到一半 {:?} 秒 回到平常 {:?} 秒",
+                smart.peak_queue,
+                smart.end_queue,
+                smart.half_peak_after_s,
+                smart.recovered_after_s,
+                fixed.peak_queue,
+                fixed.end_queue,
+                fixed.half_peak_after_s,
+                fixed.recovered_after_s,
+            );
+            let limit_s = match layout {
+                Layout::Before => 1900,
+                Layout::After => 2400,
+            };
+            let rec = smart.recovered_after_s.unwrap_or_else(|| {
+                panic!(
+                    "{layout:?} 種子 {seed}：智慧配時 2 小時內沒有退回平常（結束時佇列 {}）",
+                    smart.end_queue
+                )
+            });
+            assert!(
+                rec <= limit_s,
+                "{layout:?} 種子 {seed}：恢復花了 {rec} 秒（上限 {limit_s}，峰值佇列 {}）",
+                smart.peak_queue
+            );
+            let half = smart.half_peak_after_s.expect("智慧配時應降到峰值一半");
+            assert!(
+                half <= 1000,
+                "{layout:?} 種子 {seed}：降到峰值一半花了 {half} 秒"
+            );
+            assert!(
+                fixed.recovered_after_s.is_none_or(|f| rec < f),
+                "{layout:?} 種子 {seed}：智慧 {rec} 秒不比固定 {:?} 早",
+                fixed.recovered_after_s
+            );
+        }
     }
 }
 
@@ -138,8 +171,9 @@ fn 智慧配時在過載時不比固定配時更早塞死() {
 #[test]
 fn 尖峰一小時智慧配時佇列不發散() {
     // 600 秒的實驗看不出發散；3600 秒、5 個種子：智慧配時結束時兩個路口合計的排隊都在合理範圍。
-    // 上限 450：加入左轉專用時相之前是 200；之後（每 120 秒一台救護車）實測最大 355（改善後種子 20261224），
-    // 同樣種子固定配時 470–570 且持續成長，所以另外要求智慧不比固定長（PLAN 定案 #58）
+    // 實測（2026-12-16，到達率依 PLAN §9.4 定法重新推導之後，每 120 秒一台救護車，debug 版）：
+    // 智慧配時結束佇列現況 33–52、改善後 39–65；同樣種子固定配時現況 74–169、改善後 59–88。
+    // 上限 100＝實測最大 65 加約 50% 餘裕；另外要求智慧不比固定長。
     for layout in [Layout::Before, Layout::After] {
         for seed in 20261222..20261227u64 {
             let req = ExperimentRequest {
@@ -154,8 +188,9 @@ fn 尖峰一小時智慧配時佇列不發散() {
             let end_queue = last.queue.w + last.queue.e;
             let fixed_last = r.fixed.ticks.last().unwrap();
             let fixed_queue = fixed_last.queue.w + fixed_last.queue.e;
+            eprintln!("ONEHOUR {layout:?} 種子 {seed} | 智慧 {end_queue} 固定 {fixed_queue}");
             assert!(
-                end_queue <= 450 && end_queue <= fixed_queue,
+                end_queue <= 100 && end_queue <= fixed_queue,
                 "{layout:?} 種子 {seed}：3600 秒結束時佇列 智慧 {end_queue}／固定 {fixed_queue}"
             );
         }
@@ -386,30 +421,42 @@ fn left_phase_usage(run: &ModeRun, layout: Layout) -> (Option<f64>, f64) {
     )
 }
 
-/// 第一份新模型的數字：尖峰與離峰 × 現況與改善後 × 固定與智慧，種子 20261222 起 5 個、每次 600 秒、救護車每 120 秒。
+/// 尖峰與離峰 × 現況與改善後 × 固定與智慧，種子 20261222 起 5 個、每次 600 秒、救護車每 120 秒。
 /// 用 `--nocapture` 看表；斷言只守基本合理性（固定配時從不跳過 `left`、左轉車確實有走）。
 #[test]
 fn 左轉專用時相對照表() {
+    comparison_table(600);
+}
+
+/// 同上，3600 秒版（多一欄「結束時排隊」）。
+#[test]
+fn 左轉專用時相對照表_3600秒() {
+    comparison_table(3600);
+}
+
+fn comparison_table(duration_s: u32) {
     let seeds = 5u64;
     eprintln!(
-        "情境 配置 模式 | 平均等待 | p90 | 最大排隊 | 通過量 | 交織衝突 | 左轉平均等待（台數）| left 被跳過比例 | left 占用時間比例"
+        "{duration_s} 秒：情境 配置 模式 | 平均等待 | p90 | 最大排隊 | 結束排隊 | 通過量 | 交織衝突 | 左轉平均等待（台數）| left 被跳過比例 | left 占用時間比例"
     );
     for scenario in [Scenario::PeakAsymmetric, Scenario::OffPeakBalanced] {
         for layout in [Layout::Before, Layout::After] {
             // [模式][指標]：平均等待、p90、最大排隊、通過量、交織、左轉等待、左轉台數、跳過比例、跳過樣本、占用比例
-            let mut acc = [[0.0f64; 10]; 2];
+            let mut acc = [[0.0f64; 11]; 2];
             let mut left_n = [[0usize; 2]; 2];
             for k in 0..seeds {
                 let req = ExperimentRequest {
                     scenario,
                     seed: 20_261_222 + k,
-                    duration_s: 600,
+                    duration_s,
                     ambulance_every_s: 120,
                     layout,
                 };
                 let r = run_batch(&req, &TimingConfig::default(), &SimConfig::default()).unwrap();
                 for (i, run) in r.modes().into_iter().enumerate() {
                     let m = compute_metrics(run);
+                    let last = run.ticks.last().unwrap();
+                    acc[i][10] += f64::from(last.queue.w + last.queue.e);
                     acc[i][0] += m.avg_wait_s.unwrap_or(0.0);
                     acc[i][1] += m.p90_wait_s.unwrap_or(0.0);
                     acc[i][2] += run
@@ -443,10 +490,11 @@ fn 左轉專用時相對照表() {
                 };
                 let skip = if a[8] > 0.0 { a[7] / a[8] } else { f64::NAN };
                 eprintln!(
-                    "TABLE {scenario:?} {layout:?} {mode} | {:.1} | {:.1} | {:.1} | {:.1} | {:.1} | {:.1}（{:.1}）| {:.1}% | {:.1}%",
+                    "TABLE{duration_s} {scenario:?} {layout:?} {mode} | {:.1} | {:.1} | {:.1} | {:.1} | {:.1} | {:.1} | {:.1}（{:.1}）| {:.1}% | {:.1}%",
                     a[0] / n,
                     a[1] / n,
                     a[2] / n,
+                    a[10] / n,
                     a[3] / n,
                     a[4] / n,
                     left_wait,

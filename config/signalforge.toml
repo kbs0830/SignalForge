@@ -78,7 +78,7 @@ link_travel_s = 8
 link_storage_per_lane = 9
 # 突發壅塞：持續秒數與期間 W 下匝道每條車道的到達率（輛/秒）
 surge_duration_s = 60
-surge_lambda = 0.30
+surge_lambda = 0.2345
 
 [limits]
 # 控制端點每個 IP：每分鐘 60 次、瞬間最多 10 次

@@ -233,8 +233,10 @@ impl Scenario {
     /// `Surge` 回傳的是壅塞結束後的尖峰值，壅塞期間 W.OffRamp 的率由模擬設定的 `surge_lambda` 決定。
     pub const fn base_rates(self) -> [f64; ENTRY_POINTS.len()] {
         match self {
-            Scenario::PeakAsymmetric | Scenario::Surge => [0.10, 0.10, 0.12, 0.10, 0.05, 0.06],
-            Scenario::OffPeakBalanced => [0.05, 0.045, 0.05, 0.05, 0.035, 0.04],
+            Scenario::PeakAsymmetric | Scenario::Surge => {
+                [0.0782, 0.0782, 0.0938, 0.0782, 0.0391, 0.0469]
+            }
+            Scenario::OffPeakBalanced => [0.0391, 0.0352, 0.0391, 0.0391, 0.0274, 0.0313],
         }
     }
 
@@ -325,7 +327,7 @@ mod tests {
     fn 穩態情境到達率_順序與數值() {
         assert_eq!(
             Scenario::PeakAsymmetric.base_rates(),
-            [0.10, 0.10, 0.12, 0.10, 0.05, 0.06]
+            [0.0782, 0.0782, 0.0938, 0.0782, 0.0391, 0.0469]
         );
         assert_eq!(
             Scenario::Surge.base_rates(),
