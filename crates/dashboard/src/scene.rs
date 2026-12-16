@@ -11,15 +11,18 @@ use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
 
 use signalforge_shared::api::LiveState;
-use signalforge_shared::geo::{Arm, Dest, Junction, LINK_LANES, Layout, lane_count, lane_dests};
+use signalforge_shared::geo::{
+    Arm, Dest, Junction, LINK_LANES, Layout, lane_count, lane_dests, release_moves,
+};
 use signalforge_shared::types::{Direction, SignalState};
 
 use crate::follow::{
     AMBULANCE, CAR, HARD_GAP, HARD_PITCH, START_TRIGGER, V_TURN, arrive_speed, react_first, step,
 };
 use crate::world::{
-    self, CAR_L, CAR_W, Frame, LINK_START, PITCH, Path, SLOT0, arm_heading, arm_len, build_path,
-    enters_link, lane_cap, lane_lat, slot_s, to_queue_coords, turn_of, y_eb,
+    self, BOX_B, BOX_L, BOX_R, BOX_T, CAR_L, CAR_W, Frame, LINK_START, PITCH, Path, SLOT0,
+    arm_heading, arm_len, build_path, enters_link, lane_cap, lane_lat, slot_s, to_queue_coords,
+    turn_of, y_eb,
 };
 
 /// 外觀用的車色數。
@@ -48,6 +51,8 @@ const MERGE_RANGE: f64 = 70.0;
 const PRESTART_FLOOR: f64 = -(world::XWALK - CAR_L / 2.0);
 /// 預先起步的爬行速度，大約讓隊首在綠燈後這麼多模擬秒爬到定位。
 const PRESTART_ARRIVE_S: f64 = 2.0;
+/// 左轉車讓對向直行車的最長時間（模擬秒）：有上限，所以不會互相卡死。
+const LEFT_YIELD_S: f64 = 2.0;
 /// 找前車的最遠距離（px）。
 const LEAD_RANGE: f64 = 120.0;
 /// 差分太大（分頁在背景很久）就不演動畫，直接重建。
@@ -239,7 +244,7 @@ pub struct Scene {
     pub link_travel_s: f64,
     pub stats: Stats,
     /// 各路口各來向（路口自己的來向編號）綠燈放行開始的場景時間；沒在放行為 `None`。
-    rel_since: [[Option<f64>; 4]; 2],
+    move_since: [[[Option<f64>; 4]; 4]; 2],
     /// 兩條連接段（東行、西行）是否滿載：滿載時通往連接段的隊首不預先起步（後端不會放行）。
     link_full: [bool; 2],
     paths: HashMap<(u8, u8, u8, bool), Rc<Path>>,
@@ -310,7 +315,7 @@ impl Scene {
             after: true,
             link_travel_s: 8.0,
             stats: Stats::default(),
-            rel_since: [[None; 4]; 2],
+            move_since: [[[None; 4]; 4]; 2],
             link_full: [false; 2],
             paths: HashMap::new(),
             last_seq: None,
@@ -397,12 +402,18 @@ impl Scene {
         for j in Junction::ALL {
             let f = Frame::of(j);
             let inter = st.intersection(j);
+            // 放行以「動線」為單位（release_moves），不是來向遮罩：改善後的左轉專用時相
+            // 來向遮罩會同時含 Wb、平面側車道、下匝道，但只有左轉與兩個右轉箭頭能走
+            let moves = release_moves(j, st.layout, &inter.signal);
             for arm in Arm::ALL {
-                let slot = &mut self.rel_since[j.index()][arm.index()];
-                if inter.release.contains(arm) {
-                    slot.get_or_insert(self.time);
-                } else {
-                    *slot = None;
+                for dest in Dest::ALL {
+                    let slot =
+                        &mut self.move_since[j.index()][arm.index()][usize::from(dest.code())];
+                    if moves.contains(arm, dest) {
+                        slot.get_or_insert(self.time);
+                    } else {
+                        *slot = None;
+                    }
                 }
             }
             if new_report && !first {
@@ -647,7 +658,9 @@ impl Scene {
                 && l.cars.is_empty()
                 && l.owed == 0
                 && l.pending.is_empty()
-                && self.rel_since[j.index()][l.own_arm.index()].is_some()
+                && self.move_since[j.index()][l.own_arm.index()]
+                    .iter()
+                    .any(Option::is_some)
             {
                 todo.push((mi, ix));
             }
@@ -662,6 +675,9 @@ impl Scene {
                 continue;
             }
             let dest = self.random_dest(j, own_arm, lane);
+            if self.move_since[j.index()][own_arm.index()][usize::from(dest.code())].is_none() {
+                continue;
+            }
             let l = &mut self.lanes[ix];
             l.pending.push_back(Pending { dest, age: 0.0 });
             l.owed += 1;
@@ -868,7 +884,28 @@ impl Scene {
         let lat_ease = 1.0 - (-5.0 * dt).exp();
         let snap: Vec<Body> = self.movers.iter().map(Body::of).collect();
         let mut releases: Vec<usize> = Vec::new();
-        let (rel_since, link_full, now) = (self.rel_since, self.link_full, self.time);
+        let (move_since, link_full, now) = (self.move_since, self.link_full, self.time);
+        // 對向直行車（本地座標的 Eb 往 East）還在路口方框裡：左轉車最多再讓牠 `LEFT_YIELD_S` 秒
+        let through_in_box = [false, true].map(|rot| {
+            let f = Frame { rot };
+            self.movers.iter().any(|c| {
+                let Mode::Depart {
+                    path, rot: r, dist, ..
+                } = &c.mode
+                else {
+                    return false;
+                };
+                let (lx, ly) = f.pt((c.x, c.y));
+                *r == rot
+                    && *dist > 0.0
+                    && path.key / 10_000 == Arm::Eb.index() as u32
+                    && c.dest == Dest::East
+                    && lx > BOX_L - 4.0
+                    && lx < BOX_R + 4.0
+                    && ly > BOX_T - 4.0
+                    && ly < BOX_B + 4.0
+            })
+        });
         for (li, l) in self.lanes.iter_mut().enumerate() {
             let f = Frame::of(l.j);
             let center = lane_lat(l.arm, l.lane);
@@ -877,11 +914,14 @@ impl Scene {
             }
             let heading = f.heading(arm_heading(l.arm));
             let mut prev: Option<(f64, f64)> = None;
-            let since = rel_since[l.j.index()][l.own_arm.index()].map(|t| (now - t).max(0.0));
             for (k, c) in l.cars.iter_mut().enumerate() {
                 let mut lead = prev.map(|(ps, pv)| (c.s - ps - CAR_L, c.v - pv));
                 let mut release = false;
                 // 預先起步：綠燈中、還沒有放行回報、而且去向不是滿載的連接段
+                // 隊首的動線（本路口自己的去向）有放行才起步；混合車道隊首的動線沒放行時整條被擋
+                let since = move_since[l.j.index()][l.own_arm.index()]
+                    [usize::from(f.dest(c.dest).code())]
+                .map(|t| (now - t).max(0.0));
                 let pre = k == 0
                     && l.pending.is_empty()
                     && !c.amb
@@ -916,6 +956,15 @@ impl Scene {
                     if let Some(p) = l.pending.front() {
                         // 已經預先起步（過了停車位）的車不必再等反應時間
                         release = p.age >= react_first(c.id) || c.s < SLOT0 - 1.0;
+                        // 左轉車（本地座標的 Wb 往 Surface）讓還在路口裡的對向直行車先走完，最多讓 LEFT_YIELD_S 秒
+                        if release
+                            && l.arm == Arm::Wb
+                            && c.dest == Dest::Surface
+                            && through_in_box[usize::from(l.j == Junction::E)]
+                            && p.age < LEFT_YIELD_S
+                        {
+                            release = false;
+                        }
                     }
                     c.react = 0.0;
                     if let Some(m) = mover
@@ -1474,7 +1523,7 @@ pub mod tests {
                 })
                 .collect(),
             phase_index: Some(0),
-            signal: SignalState::green(0, 10),
+            signal: SignalState::AllRed { remaining: 5 },
             total_s: 30,
             arms: Arm::ALL.map(|a| {
                 let d = if a == Arm::OffRamp && j == Junction::W {

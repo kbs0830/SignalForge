@@ -54,7 +54,7 @@ pub const AMBULANCE: Idm = Idm {
 };
 
 /// 路口內轉彎限速（約 25 km/h）：動畫用假設值。
-pub const V_TURN: f64 = 7.0 * PX_PER_M;
+pub const V_TURN: f64 = 9.0 * PX_PER_M;
 /// 新到車從車道遠端進來的速度上限（約 40 km/h）。
 pub const V_ARRIVE: f64 = 10.0 * PX_PER_M;
 /// 緊急煞車的減速度上限（約 9 m/s²），IDM 在間距過小時不會超過它。
