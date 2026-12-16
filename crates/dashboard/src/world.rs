@@ -184,6 +184,8 @@ pub struct Path {
     pub len: f64,
     /// 轉彎結束的距離（之後不再打方向燈）。
     pub turn_end: f64,
+    /// 軌跡編號（來向、車道、去向、配置），讓兩條軌跡的衝突關係可以快取。
+    pub key: u32,
 }
 
 impl Path {
@@ -200,6 +202,7 @@ impl Path {
             cum,
             len: acc,
             turn_end: acc * turn_end_frac,
+            key: 0,
         }
     }
 
@@ -370,12 +373,13 @@ pub fn build_path(arm: Arm, lane: usize, dest: Dest, after: bool) -> Path {
     Path::new(b.pts, turn_end)
 }
 
-/// 導引線／車輛用的顏色對應：右轉中正一路＝紅、直行上國道＝綠、直行平面道路（三多路）＝藍。
+/// 導引線／車輛用的顏色對應（避開號誌紅綠）：右轉中正一路＝藍 #114B9B、直行上匝道＝黃 #F4B400、
+/// 直行平面道路（三多路）＝洋紅紅 #B24A8E。
 pub const fn guide_rgb(dest: Dest) -> (u8, u8, u8) {
     match dest {
-        Dest::West | Dest::East => (239, 68, 68),
-        Dest::OnRamp => (34, 197, 94),
-        Dest::Surface => (59, 130, 246),
+        Dest::West | Dest::East => (0x11, 0x4B, 0x9B),
+        Dest::OnRamp => (0xF4, 0xB4, 0x00),
+        Dest::Surface => (0xB2, 0x4A, 0x8E),
     }
 }
 
@@ -482,5 +486,60 @@ mod tests {
         let q = f.pt(f.pt(p));
         assert!((q.0 - p.0).abs() < 1e-9 && (q.1 - p.1).abs() < 1e-9);
         assert_eq!(f.dest(f.dest(Dest::West)), Dest::West);
+    }
+
+    /// 每條軌跡：起點在自己車道的中心線上、軌跡連續沒有縫、終點對上下一段的車道中心線（誤差 < 0.5 px）。
+    #[test]
+    fn 軌跡起訖點對齊車道中心線_相鄰路段無縫() {
+        let tol = 0.5;
+        for arm in Arm::ALL {
+            for lane in 0..lane_count(Junction::W, arm) {
+                for &dest in lane_dests(Junction::W, arm)[lane] {
+                    for after in [false, true] {
+                        let p = build_path(arm, lane, dest, after);
+                        let ctx = format!("{arm:?} L{lane} {dest:?} after={after}");
+                        // 起點：落在自己車道中心線上，朝停止線的方向開
+                        let (x0, y0, _) = p.at(0.0);
+                        let lat = lane_lat(arm, lane);
+                        let on_lane = match arm {
+                            Arm::Frontage | Arm::OffRamp => x0,
+                            Arm::Eb | Arm::Wb => y0,
+                        };
+                        assert!(
+                            (on_lane - lat).abs() < tol,
+                            "{ctx}: 起點偏離車道中心 {on_lane} vs {lat}"
+                        );
+                        // 連續：每 2 px 取一點，相鄰點不跳
+                        let n = (p.len / 2.0) as usize;
+                        let mut prev = p.at(0.0);
+                        for k in 1..=n {
+                            let q = p.at(k as f64 * 2.0);
+                            assert!(
+                                (q.0 - prev.0).hypot(q.1 - prev.1) < 3.0,
+                                "{ctx}: 軌跡在 {k} 處有縫"
+                            );
+                            prev = q;
+                        }
+                        let (xe, ye, _) = p.at(p.len);
+                        if enters_link(arm, dest) {
+                            // 進連接段：終點在連接段起點，y 剛好是對岸路口那條車道的中心線（點對稱換算）
+                            let want = Frame::of(Junction::E)
+                                .pt((0.0, lane_lat(Arm::Wb, lane.min(2))))
+                                .1;
+                            assert!((xe - LINK_START).abs() < tol, "{ctx}: 連接段起點 x={xe}");
+                            assert!(
+                                (ye - want).abs() < tol,
+                                "{ctx}: 連接段車道 y={ye} 對岸車道 {want}"
+                            );
+                        } else if dest == Dest::Surface {
+                            assert!(
+                                SURF_X.iter().any(|x| (xe - x).abs() < tol),
+                                "{ctx}: 平面道路出口 x={xe}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
     }
 }

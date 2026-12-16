@@ -13,8 +13,8 @@ use wasm_bindgen::JsValue;
 use web_sys::{CanvasRenderingContext2d, HtmlCanvasElement};
 
 use crate::gfx::{
-    AMB_BLUE, AMB_RED, Ctx2dExt, Fit, GREEN, RED, Rgb, YELLOW, context_2d, fit_canvas, make_canvas,
-    rgba,
+    AMB_BLUE, AMB_RED, Ctx2dExt, Fit, GREEN, PAL, RED, Rgb, YELLOW, context_2d, fit_canvas,
+    make_canvas, rgba,
 };
 use crate::scene::{Car, Mode, Scene};
 use crate::state::View;
@@ -25,18 +25,21 @@ use crate::world::{
     lane_lat, merge_len, merge_taper_start_x, y_eb, y_wb,
 };
 
-const ASPHALT: &str = "#1b232d";
-const ASPHALT_EDGE: &str = "#2c3947";
-const GROUND: &str = "#0a0f15";
-const BLOCK: &str = "#0e151d";
-const LANE_LINE: &str = "rgba(255,255,255,0.30)";
-const EDGE_LINE: &str = "rgba(255,255,255,0.55)";
-const YELLOW_LINE: &str = "rgba(255,196,61,0.85)";
-const LABEL: &str = "rgba(148,163,184,0.85)";
+// 配色集中在 `gfx::PAL`（路面、標線、文字）與 `gfx::{RED, YELLOW, GREEN}`（燈號）；
+// 這裡只留畫面專用的幾個衍生值。
 
+/// 浮層（HUD、狀態牌、標籤）的白底與細框、次要文字色。
+const CARD_BG: &str = "rgba(255,255,255,0.94)";
+const CARD_EDGE: &str = "rgba(36,39,43,0.18)";
+const TEXT_SUB: &str = "#4A4F57";
+/// 圖例／標籤最小字級（螢幕像素）。
+const MIN_PX: f64 = 13.0;
+
+/// 一般車輛的車身色：多色、稍微去飽和。
 const CAR_COLORS: [&str; 8] = [
-    "#d7dde5", "#9db4cc", "#5b8def", "#f0b25c", "#e06c6c", "#78c4a0", "#b18ae0", "#5c6a7d",
+    "#D8DBDD", "#8E9AA6", "#5F7C99", "#B7A27D", "#A5655F", "#6E9783", "#8A78A0", "#464C55",
 ];
+const CAR_OUTLINE: &str = "rgba(24,27,31,0.75)";
 
 /// 鏡頭範圍（世界座標）：x、y、寬、高。
 pub fn view_rect(v: View) -> (f64, f64, f64, f64) {
@@ -147,7 +150,7 @@ impl SceneRenderer {
             let _ = ctx.draw_image_with_html_canvas_element(&f.canvas, 0.0, 0.0);
         }
         apply_cam(&ctx, fit, cam);
-        paint_overlay(&ctx, scene, now_ms);
+        paint_overlay(&ctx, scene, now_ms, cam.scale);
         ctx.xform(fit.dpr, 0.0, 0.0, fit.dpr, 0.0, 0.0);
         paint_hud(&ctx, scene, fit, cam);
     }
@@ -161,11 +164,11 @@ impl SceneRenderer {
         };
         if let Some(ctx) = context_2d(&bc) {
             apply_cam(&ctx, fit, cam);
-            paint_base(&ctx, key.after);
+            paint_base(&ctx, key.after, cam.scale);
         }
         if let Some(ctx) = context_2d(&fc) {
             apply_cam(&ctx, fit, cam);
-            paint_viaduct(&ctx);
+            paint_viaduct(&ctx, cam.scale);
         }
         self.base = Some(Layer { canvas: bc });
         self.fg = Some(Layer { canvas: fc });
@@ -208,20 +211,20 @@ fn with_frame(ctx: &CanvasRenderingContext2d, rot: bool, f: impl FnOnce()) {
     ctx.restore();
 }
 
-/// 斑馬線：`along_x` 為真表示條紋沿 x 方向排列（橫跨南北向道路）。
+/// 行人穿越道（枕木紋斑馬線）：`along_x` 為真表示條紋沿 x 方向排列（橫跨南北向道路）。
 fn zebra(ctx: &CanvasRenderingContext2d, x: f64, y: f64, w: f64, h: f64, along_x: bool) {
-    ctx.fill_c("rgba(255,255,255,0.62)");
+    ctx.fill_c(PAL.line_white);
     if along_x {
         let mut px = x + 1.0;
-        while px + 3.0 <= x + w {
-            ctx.fill_rect(px, y, 3.0, h);
-            px += 6.0;
+        while px + 4.0 <= x + w {
+            ctx.fill_rect(px, y, 4.0, h);
+            px += 8.0;
         }
     } else {
         let mut py = y + 1.0;
-        while py + 3.0 <= y + h {
-            ctx.fill_rect(x, py, w, 3.0);
-            py += 6.0;
+        while py + 4.0 <= y + h {
+            ctx.fill_rect(x, py, w, 4.0);
+            py += 8.0;
         }
     }
 }
@@ -252,9 +255,9 @@ fn hatch(ctx: &CanvasRenderingContext2d, pts: &[(f64, f64)], color: &str) {
 
 // ---------------------------------------------------------------- 靜態底圖
 
-fn paint_base(ctx: &CanvasRenderingContext2d, after: bool) {
+fn paint_base(ctx: &CanvasRenderingContext2d, after: bool, scale: f64) {
     ctx.fill_rect_c(
-        GROUND,
+        PAL.ground,
         -40.0,
         WORLD_TOP - 60.0,
         WORLD_W + 80.0,
@@ -269,7 +272,7 @@ fn paint_base(ctx: &CanvasRenderingContext2d, after: bool) {
     for rot in [false, true] {
         with_frame(ctx, rot, || paint_markings(ctx, after));
     }
-    paint_labels(ctx);
+    paint_labels(ctx, scale);
 }
 
 fn paint_blocks(ctx: &CanvasRenderingContext2d) {
@@ -279,12 +282,12 @@ fn paint_blocks(ctx: &CanvasRenderingContext2d) {
         (10.0, 602.0, 236.0, 268.0),
         (410.0, 602.0, 124.0, 268.0),
     ] {
-        ctx.fill_rrect(BLOCK, x, y, w, h, 10.0);
+        ctx.fill_rrect(PAL.block, x, y, w, h, 10.0);
     }
 }
 
 fn paint_roads(ctx: &CanvasRenderingContext2d, after: bool) {
-    ctx.fill_c(ASPHALT);
+    ctx.fill_c(PAL.asphalt);
     // 中正一路西側（外部）：北半 3 車道、南半 4 車道
     ctx.fill_rect(0.0, 474.0, BOX_L, 580.0 - 474.0);
     // 右轉匯入段（第 4 條西行車道，只有 W 側有）：改善前短、改善後長
@@ -308,7 +311,7 @@ fn paint_roads(ctx: &CanvasRenderingContext2d, after: bool) {
     ctx.fill_rect(XW - 51.0, WORLD_TOP, 42.0, 70.0);
     // 下匝道：從高架橋斜下來
     ctx.save();
-    ctx.stroke_c(ASPHALT, 44.0);
+    ctx.stroke_c(PAL.asphalt, 44.0);
     ctx.begin_path();
     ctx.move_to(XW + 30.0, 244.0);
     ctx.bezier_curve_to(XW + 30.0, 190.0, 470.0, 176.0, 556.0, 164.0);
@@ -323,53 +326,70 @@ fn paint_roads(ctx: &CanvasRenderingContext2d, after: bool) {
         WORLD_BOTTOM + 30.0 - BOX_B - 64.0,
     );
     ctx.save();
-    ctx.stroke_c(ASPHALT, 34.0);
+    ctx.stroke_c(PAL.asphalt, 34.0);
     ctx.begin_path();
     ctx.move_to(XW + 23.0, BOX_B + 50.0);
     ctx.bezier_curve_to(XW + 23.0, 700.0, 566.0, 780.0, 572.0, WORLD_BOTTOM + 30.0);
     ctx.stroke();
     ctx.restore();
     // 路緣
-    ctx.stroke_c(ASPHALT_EDGE, 1.2);
+    ctx.stroke_c(PAL.curb, 1.6);
     ctx.stroke_rect(0.0, 474.0, BOX_L, 106.0);
 }
 
+/// 近路口的一段車道線改白色實線的長度。
+const NEAR_SOLID: f64 = 40.0;
+
 fn paint_markings(ctx: &CanvasRenderingContext2d, after: bool) {
-    // 東西向：車道線與中央雙黃線
+    // 東西向：車道線（白虛線，近路口一段改實線）與中央分向線（雙黃實線）
     for (x0, x1) in [(0.0, BOX_L - 2.0), (BOX_R + 2.0, CX)] {
-        dash(ctx, 8.0, 8.0);
-        for y in [502.0, 488.0] {
-            ctx.line_c(LANE_LINE, 1.0, x0, y, x1, y);
-        }
-        let southern: &[f64] = if x0 < 100.0 {
+        let west_side = x0 < 100.0;
+        // 這一段靠近路口的是哪一端：西側段在右端，連接段在左端
+        let (d0, d1, s0, s1) = if west_side {
+            (x0, x1 - NEAR_SOLID, x1 - NEAR_SOLID, x1)
+        } else {
+            (x0 + NEAR_SOLID, x1, x0, x0 + NEAR_SOLID)
+        };
+        let southern: &[f64] = if west_side {
             &[538.0, 552.0, 566.0]
         } else {
             &[538.0, 552.0]
         };
-        for &y in southern {
-            ctx.line_c(LANE_LINE, 1.0, x0, y, x1, y);
+        let lanes: Vec<f64> = [502.0, 488.0]
+            .iter()
+            .chain(southern.iter())
+            .copied()
+            .collect();
+        dash(ctx, 8.0, 8.0);
+        for &y in &lanes {
+            ctx.line_c(PAL.line_white, 1.2, d0, y, d1, y);
         }
         no_dash(ctx);
+        for &y in &lanes {
+            ctx.line_c(PAL.line_white, 1.2, s0, y, s1, y);
+        }
         for y in [ROAD_Y - 2.5, ROAD_Y + 2.5] {
-            ctx.line_c(YELLOW_LINE, 1.3, x0, y, x1, y);
+            ctx.line_c(PAL.line_yellow, 1.6, x0, y, x1, y);
         }
     }
-    ctx.line_c(EDGE_LINE, 1.2, 0.0, 580.0, BOX_L, 580.0);
-    ctx.line_c(EDGE_LINE, 1.2, BOX_R, 566.0, CX, 566.0);
-    ctx.line_c(EDGE_LINE, 1.2, BOX_R, 474.0, CX, 474.0);
+    ctx.line_c(PAL.line_white, 1.4, 0.0, 580.0, BOX_L, 580.0);
+    ctx.line_c(PAL.line_white, 1.4, BOX_R, 566.0, CX, 566.0);
+    ctx.line_c(PAL.line_white, 1.4, BOX_R, 474.0, CX, 474.0);
 
-    // 北側各車道線
-    dash(ctx, 8.0, 8.0);
+    // 北側各車道線：白虛線，近停止線一段改實線
+    let far_end = N_STOP - NEAR_SOLID;
     for x in [XW - 37.0, XW - 23.0, XW + 23.0, XW + 37.0] {
-        ctx.line_c(LANE_LINE, 1.0, x, WORLD_TOP + 70.0, x, N_STOP);
+        dash(ctx, 8.0, 8.0);
+        ctx.line_c(PAL.line_white, 1.2, x, WORLD_TOP + 70.0, x, far_end);
+        no_dash(ctx);
+        ctx.line_c(PAL.line_white, 1.2, x, far_end, x, N_STOP);
     }
-    no_dash(ctx);
-    ctx.line_c(EDGE_LINE, 1.2, XW - 51.0, WORLD_TOP, XW - 51.0, BOX_T);
-    ctx.line_c(EDGE_LINE, 1.2, XW + 51.0, 230.0, XW + 51.0, BOX_T);
+    ctx.line_c(PAL.line_white, 1.4, XW - 51.0, WORLD_TOP, XW - 51.0, BOX_T);
+    ctx.line_c(PAL.line_white, 1.4, XW + 51.0, 230.0, XW + 51.0, BOX_T);
     // 南側出口車道線
     dash(ctx, 8.0, 8.0);
     for x in [XW - 37.0, XW - 23.0, XW + 23.0] {
-        ctx.line_c(LANE_LINE, 1.0, x, BOX_B + 20.0, x, WORLD_BOTTOM);
+        ctx.line_c(PAL.line_white, 1.2, x, BOX_B + 20.0, x, WORLD_BOTTOM);
     }
     no_dash(ctx);
 
@@ -384,11 +404,11 @@ fn paint_markings(ctx: &CanvasRenderingContext2d, after: bool) {
             (gx0 + 2.0, N_STOP - 60.0),
         ];
         path_poly(ctx, &pts);
-        ctx.fill_c("#1f7a4c");
+        ctx.fill_c("#9FB58F");
         ctx.fill();
-        ctx.stroke_c("#4ade80", 1.4);
+        ctx.stroke_c(PAL.curb, 1.6);
         ctx.stroke();
-        ctx.fill_c("rgba(74,222,128,0.25)");
+        ctx.fill_c("rgba(255,255,255,0.28)");
         path_poly(
             ctx,
             &[
@@ -399,7 +419,7 @@ fn paint_markings(ctx: &CanvasRenderingContext2d, after: bool) {
         );
         ctx.fill();
         // 南側出口端的分隔
-        ctx.fill_rect_c("#1f7a4c", gx0 + 3.0, BOX_B + 2.0, GAP - 6.0, 48.0);
+        ctx.fill_rect_c("#9FB58F", gx0 + 3.0, BOX_B + 2.0, GAP - 6.0, 48.0);
     } else {
         let pts = [
             (gx0, N_STOP),
@@ -408,14 +428,20 @@ fn paint_markings(ctx: &CanvasRenderingContext2d, after: bool) {
             (XW, N_STOP - 96.0),
             (gx0, N_STOP - 66.0),
         ];
-        hatch(ctx, &pts, "rgba(255,255,255,0.55)");
+        hatch(ctx, &pts, "rgba(245,245,240,0.8)");
         path_poly(ctx, &pts);
-        ctx.stroke_c("rgba(255,255,255,0.7)", 1.2);
+        ctx.stroke_c(PAL.line_white, 1.4);
         ctx.stroke();
-        ctx.fill_c("rgba(255,255,255,0.0)");
     }
 
-    // 斑馬線
+    // 停止線：粗白實線，垂直於車道、緊貼斑馬線
+    for arm in Arm::ALL {
+        let (a, b) = lane_span(arm);
+        let (p0, p1) = stop_line_ends(arm, a, b);
+        ctx.line_c(PAL.line_white, 3.2, p0.0, p0.1, p1.0, p1.1);
+    }
+
+    // 行人穿越道（斑馬線）
     zebra(ctx, XW - 51.0, BOX_T - XWALK, 102.0, XWALK - 2.0, true);
     zebra(ctx, XW - 51.0, BOX_B + 2.0, 102.0, XWALK - 2.0, true);
     zebra(
@@ -435,8 +461,16 @@ fn paint_markings(ctx: &CanvasRenderingContext2d, after: bool) {
         false,
     );
 
+    // 車道箭頭：改善後的平面側／下匝道由彩色導引線取代
+    for arm in Arm::ALL {
+        if after && matches!(arm, Arm::Frontage | Arm::OffRamp) {
+            continue;
+        }
+        paint_lane_arrows(ctx, arm);
+    }
+
     if after {
-        // 彩色導引線：紅＝右轉中正一路、綠＝直行上國道、藍＝直行三多路
+        // 彩色導引線：藍＝右轉中正一路、黃＝直行上匝道、洋紅紅＝直行三多路（底下墊一條白邊，深色路面上才看得清楚）
         for arm in [Arm::Frontage, Arm::OffRamp] {
             for lane in 0..lane_count(Junction::W, arm) {
                 let dests = lane_dests(Junction::W, arm)[lane];
@@ -445,35 +479,51 @@ fn paint_markings(ctx: &CanvasRenderingContext2d, after: bool) {
                     let path = build_path(arm, lane, dest, true);
                     let off = (k as f64 - (n as f64 - 1.0) / 2.0) * 3.2;
                     let col = guide_rgb(dest);
-                    ctx.stroke_c(&rgba(col, 0.9), 2.0);
-                    ctx.begin_path();
-                    let mut started = false;
-                    for &(x, y) in &path.pts {
-                        if y < N_STOP - 130.0 {
-                            continue;
+                    let trace = |ctx: &CanvasRenderingContext2d| {
+                        ctx.begin_path();
+                        let mut started = false;
+                        for &(x, y) in &path.pts {
+                            if y < N_STOP - 130.0 {
+                                continue;
+                            }
+                            if y > BOX_B + 8.0 || x < BOX_L - 30.0 {
+                                break;
+                            }
+                            let (px, py) = if y < BOX_T { (x + off, y) } else { (x, y) };
+                            if started {
+                                ctx.line_to(px, py);
+                            } else {
+                                ctx.move_to(px, py);
+                                started = true;
+                            }
                         }
-                        if y > BOX_B + 8.0 || x < BOX_L - 30.0 {
-                            break;
-                        }
-                        let (px, py) = if y < BOX_T { (x + off, y) } else { (x, y) };
-                        if started {
-                            ctx.line_to(px, py);
-                        } else {
-                            ctx.move_to(px, py);
-                            started = true;
-                        }
-                    }
-                    ctx.stroke();
+                        ctx.stroke();
+                    };
+                    ctx.stroke_c("rgba(245,245,240,0.7)", 3.8);
+                    trace(ctx);
+                    ctx.stroke_c(&rgba(col, 1.0), 2.2);
+                    trace(ctx);
                 }
             }
         }
         // 匯入標線（藍色虛線）：標出加長的右轉匯入段
-        ctx.stroke_c("rgba(96,165,250,0.9)", 1.6);
         dash(ctx, 6.0, 5.0);
-        ctx.begin_path();
-        ctx.move_to(EB_STOP - merge_len(true) + 0.0, 474.0);
-        ctx.line_to(BOX_L, 474.0);
-        ctx.stroke();
+        ctx.line_c(
+            "rgba(245,245,240,0.8)",
+            3.4,
+            EB_STOP - merge_len(true),
+            474.0,
+            BOX_L,
+            474.0,
+        );
+        ctx.line_c(
+            &rgba(guide_rgb(Dest::West), 1.0),
+            1.8,
+            EB_STOP - merge_len(true),
+            474.0,
+            BOX_L,
+            474.0,
+        );
         no_dash(ctx);
         // 行人庇護島＋斜坡道（西北角）
         path_poly(
@@ -484,9 +534,9 @@ fn paint_markings(ctx: &CanvasRenderingContext2d, after: bool) {
                 (252.0, BOX_T + 3.0),
             ],
         );
-        ctx.fill_c("rgba(125,211,252,0.5)");
+        ctx.fill_c("#C9CEC6");
         ctx.fill();
-        ctx.stroke_c("rgba(125,211,252,0.95)", 1.2);
+        ctx.stroke_c(PAL.line_white, 1.4);
         ctx.stroke();
         hatch(
             ctx,
@@ -496,40 +546,126 @@ fn paint_markings(ctx: &CanvasRenderingContext2d, after: bool) {
                 (244.0, BOX_T - 16.0),
                 (226.0, BOX_T - 16.0),
             ],
-            "rgba(148,163,184,0.7)",
+            "rgba(245,245,240,0.8)",
         );
     }
     // 行人觸動按鈕的桿子（西北角）
-    ctx.fill_circle("#cbd5e1", 262.0, BOX_T - 22.0, 2.2);
+    ctx.fill_circle(PAL.deck_edge, 262.0, BOX_T - 22.0, 2.4);
 }
 
-fn paint_labels(ctx: &CanvasRenderingContext2d) {
-    let t = |s: &str, x: f64, y: f64| ctx.text_at(s, x, y, 11.0, "500", LABEL, "center");
-    t("中正一路", 120.0, 598.0);
-    t("中正一路", 1080.0, 442.0);
-    // 路名標籤放在四周的狀態牌、左上／右上／左下的浮層（HUD）都碰不到的位置
+/// 本地座標下，來向 `arm` 的停止線兩端（沿車道橫向 `a..b`）。
+fn stop_line_ends(arm: Arm, a: f64, b: f64) -> ((f64, f64), (f64, f64)) {
+    match arm {
+        Arm::Frontage | Arm::OffRamp => ((a, N_STOP), (b, N_STOP)),
+        Arm::Eb => ((EB_STOP, a), (EB_STOP, b)),
+        Arm::Wb => ((WB_STOP, a), (WB_STOP, b)),
+    }
+}
+
+/// 去向相對於行駛方向：0 直行、1 右轉、-1 左轉；掉頭等不畫。
+fn turn_kind(arm: Arm, dest: Dest) -> Option<i8> {
+    if matches!(arm, Arm::Frontage | Arm::OffRamp) && matches!(dest, Dest::Surface | Dest::OnRamp) {
+        return Some(0);
+    }
+    let (hx, hy) = match arm {
+        Arm::Frontage | Arm::OffRamp => (0.0, 1.0),
+        Arm::Eb => (1.0, 0.0),
+        Arm::Wb => (-1.0, 0.0),
+    };
+    let (dx, dy) = match dest {
+        Dest::West => (-1.0, 0.0),
+        Dest::East => (1.0, 0.0),
+        Dest::Surface => (0.0, 1.0),
+        Dest::OnRamp => (0.0, -1.0),
+    };
+    let dot: f64 = hx * dx + hy * dy;
+    let cross: f64 = hx * dy - hy * dx;
+    if dot > 0.5 {
+        Some(0)
+    } else if cross > 0.5 {
+        Some(1)
+    } else if cross < -0.5 {
+        Some(-1)
+    } else {
+        None
+    }
+}
+
+/// 在每條車道停止線後方畫白色導向箭頭（直行、右轉、左轉可疊畫）。
+fn paint_lane_arrows(ctx: &CanvasRenderingContext2d, arm: Arm) {
+    let ang = match arm {
+        Arm::Frontage | Arm::OffRamp => PI / 2.0,
+        Arm::Eb => 0.0,
+        Arm::Wb => PI,
+    };
+    for lane in 0..lane_count(Junction::W, arm) {
+        let lat = lane_lat(arm, lane);
+        let (sx, sy) = match arm {
+            Arm::Frontage | Arm::OffRamp => (lat, N_STOP - 30.0),
+            Arm::Eb => (EB_STOP - 30.0, lat),
+            Arm::Wb => (WB_STOP + 30.0, lat),
+        };
+        let kinds: Vec<i8> = lane_dests(Junction::W, arm)[lane]
+            .iter()
+            .filter_map(|&d| turn_kind(arm, d))
+            .collect();
+        if kinds.is_empty() {
+            continue;
+        }
+        ctx.save();
+        let _ = ctx.translate(sx, sy);
+        let _ = ctx.rotate(ang);
+        ctx.fill_c("rgba(245,245,240,0.92)");
+        for side in [0_i8, 1, -1] {
+            if !kinds.contains(&side) {
+                continue;
+            }
+            if side == 0 {
+                ctx.line_c("rgba(245,245,240,0.92)", 1.6, -8.0, 0.0, 4.0, 0.0);
+                path_poly(ctx, &[(9.0, 0.0), (3.0, -3.2), (3.0, 3.2)]);
+                ctx.fill();
+            } else {
+                let s = f64::from(side);
+                ctx.line_c("rgba(245,245,240,0.92)", 1.6, -8.0, 0.0, 0.0, 0.0);
+                ctx.line_c("rgba(245,245,240,0.92)", 1.6, 0.0, 0.0, 4.0, 4.0 * s);
+                ctx.save();
+                let _ = ctx.translate(4.0, 4.0 * s);
+                let _ = ctx.rotate((4.0 * s).atan2(4.0));
+                path_poly(ctx, &[(4.0, 0.0), (-1.0, -3.0), (-1.0, 3.0)]);
+                ctx.fill();
+                ctx.restore();
+            }
+        }
+        ctx.restore();
+    }
+}
+
+fn paint_labels(ctx: &CanvasRenderingContext2d, scale: f64) {
+    // 路名用螢幕像素定字級（≥13px），縮小時世界座標的字會跟著放大
+    let fs = (MIN_PX + 1.0) / scale.max(0.1);
+    let fs = fs.clamp(MIN_PX, 26.0);
+    let t = |s: &str, x: f64, y: f64| ctx.text_halo(s, x, y, fs, "700", PAL.text, "center");
+    t("中正一路", 210.0, 598.0);
+    t("中正一路", 990.0, 442.0);
+    // 兩個路口對稱，路名只標一次（西側路口的那一組）
     t("平面側車道", 300.0, 268.0);
     t("下匝道", 420.0, 290.0);
     t("武營路・三多路", 300.0, 812.0);
     t("上匝道", 452.0, 752.0);
-    t("平面側車道", 900.0, 772.0);
-    t("下匝道", 780.0, 750.0);
-    t("東側便道", 900.0, 228.0);
-    t("上匝道", 748.0, 288.0);
 }
 
-fn paint_viaduct(ctx: &CanvasRenderingContext2d) {
-    // 甲板：半透明，讓橋下的車隱約看得到
-    ctx.fill_rect_c("rgba(16,22,30,0.58)", 540.0, WORLD_TOP, 120.0, WORLD_H);
-    ctx.stroke_c("rgba(120,134,152,0.8)", 2.0);
+fn paint_viaduct(ctx: &CanvasRenderingContext2d, scale: f64) {
+    // 橋面：半透明，讓橋下的道路與車隱約看得到
+    ctx.fill_rect_c(PAL.deck, 540.0, WORLD_TOP, 120.0, WORLD_H);
+    ctx.stroke_c(PAL.deck_edge, 2.4);
     ctx.stroke_rect(540.0, WORLD_TOP, 120.0, WORLD_H);
-    ctx.stroke_c("rgba(255,255,255,0.55)", 1.2);
+    // 中央分向線：雙黃實線；車道線：白虛線
     for x in [598.0, 602.0] {
-        ctx.line_c("rgba(255,255,255,0.55)", 1.2, x, WORLD_TOP, x, WORLD_BOTTOM);
+        ctx.line_c(PAL.line_yellow, 1.4, x, WORLD_TOP, x, WORLD_BOTTOM);
     }
     dash(ctx, 10.0, 10.0);
     for x in [570.0, 630.0] {
-        ctx.line_c("rgba(255,255,255,0.35)", 1.0, x, WORLD_TOP, x, WORLD_BOTTOM);
+        ctx.line_c("rgba(245,245,240,0.85)", 1.2, x, WORLD_TOP, x, WORLD_BOTTOM);
     }
     no_dash(ctx);
     // 橋墩
@@ -540,8 +676,8 @@ fn paint_viaduct(ctx: &CanvasRenderingContext2d) {
         (542.0, 564.0, 10.0, 10.0),
         (648.0, 564.0, 10.0, 10.0),
     ] {
-        ctx.fill_rrect("#2b3440", x, y, w, h, 2.5);
-        ctx.stroke_c("rgba(160,174,192,0.6)", 1.0);
+        ctx.fill_rrect("#9AA0A6", x, y, w, h, 2.5);
+        ctx.stroke_c(PAL.deck_edge, 1.2);
         ctx.rrect_path(x, y, w, h, 2.5);
         ctx.stroke();
     }
@@ -557,33 +693,22 @@ fn paint_viaduct(ctx: &CanvasRenderingContext2d) {
                     (x + 4.0, y - 3.0 * d),
                 ],
             );
-            ctx.fill_c("rgba(255,255,255,0.35)");
+            ctx.fill_c("rgba(245,245,240,0.8)");
             ctx.fill();
         }
     }
+    // 橋名只標一次
+    let fs = ((MIN_PX + 1.0) / scale.max(0.1)).clamp(MIN_PX, 26.0);
     ctx.save();
     let _ = ctx.translate(600.0, 330.0);
     let _ = ctx.rotate(-PI / 2.0);
-    ctx.text_at(
+    ctx.text_halo(
         "中山高速公路（高架）",
         0.0,
         0.0,
-        13.0,
-        "600",
-        "rgba(203,213,225,0.7)",
-        "center",
-    );
-    ctx.restore();
-    ctx.save();
-    let _ = ctx.translate(600.0, 730.0);
-    let _ = ctx.rotate(-PI / 2.0);
-    ctx.text_at(
-        "中山高速公路（高架）",
-        0.0,
-        0.0,
-        13.0,
-        "600",
-        "rgba(203,213,225,0.7)",
+        fs,
+        "700",
+        PAL.text,
         "center",
     );
     ctx.restore();
@@ -636,7 +761,7 @@ fn paint_dynamic(ctx: &CanvasRenderingContext2d, scene: &Scene, now_ms: f64, sca
     };
     paint_link(ctx, st, scene.time);
     for j in Junction::ALL {
-        paint_signals(ctx, scene, st, j, now_ms);
+        paint_signals(ctx, scene, st, j, now_ms, scale);
     }
     for l in &scene.lanes {
         for c in &l.cars {
@@ -648,25 +773,25 @@ fn paint_dynamic(ctx: &CanvasRenderingContext2d, scene: &Scene, now_ms: f64, sca
             paint_car(ctx, c, scene);
         }
     }
-    paint_overflow(ctx, scene);
     paint_ped_zones(ctx, scene, st, scale);
     paint_peds(ctx, scene, st);
     paint_ambulance_mark(ctx, scene, scale);
     for f in &scene.flashes {
         let k = f.age / crate::scene::FLASH_S;
         let r = 10.0 + k * 38.0;
-        ctx.stroke_c(&rgba(RED, (1.0 - k) * 0.9), 2.5);
+        ctx.stroke_c(&rgba((196, 22, 28), (1.0 - k) * 0.9), 2.5);
         ctx.circle_path(f.x, f.y, r);
         ctx.stroke();
-        ctx.glow(f.x, f.y, 34.0, RED, (1.0 - k) * 0.5);
+        ctx.glow(f.x, f.y, 34.0, RED, (1.0 - k) * 0.4);
         if k < 0.75 {
-            ctx.text_at(
+            let fs = (MIN_PX + 1.0) / scale.max(0.1);
+            ctx.text_halo(
                 "交織衝突",
                 f.x,
                 f.y - 26.0 - k * 10.0,
-                13.0,
-                "700",
-                &rgba((255, 140, 140), 1.0 - k),
+                fs.clamp(MIN_PX + 1.0, 24.0),
+                "800",
+                &rgba((196, 22, 28), 1.0 - k),
                 "center",
             );
         }
@@ -686,9 +811,9 @@ fn paint_link(ctx: &CanvasRenderingContext2d, st: &LiveState, time: f64) {
         };
         let full = d.capacity > 0 && d.occupancy >= d.capacity;
         let (a, rgb) = if full {
-            (0.26 + 0.12 * (time * 6.0).sin(), RED)
+            (0.34 + 0.14 * (time * 6.0).sin(), RED)
         } else {
-            ((ratio - 0.4).max(0.0) * 0.45, YELLOW)
+            ((ratio - 0.4).max(0.0) * 0.6, YELLOW)
         };
         if a > 0.01 {
             ctx.fill_rect_c(
@@ -705,7 +830,7 @@ fn paint_link(ctx: &CanvasRenderingContext2d, st: &LiveState, time: f64) {
             "←"
         };
         let text = format!(
-            "{} 連接段{} 占用 {}／{}{}",
+            "{} {} {}/{}{}",
             arrow,
             if link == Link::Eastbound {
                 "東行"
@@ -714,41 +839,42 @@ fn paint_link(ctx: &CanvasRenderingContext2d, st: &LiveState, time: f64) {
             },
             d.occupancy,
             d.capacity,
-            if full { "　滿載" } else { "" }
+            if full { " 滿載" } else { "" }
         );
-        chip(
-            ctx,
-            &text,
-            label_x,
-            label_y,
-            if full { RED } else { (148, 163, 184) },
-            ratio,
-        );
+        chip(ctx, &text, label_x, label_y, full, ratio);
     }
 }
 
-/// 一個小標籤，底下一條占用比例的細條。
-fn chip(ctx: &CanvasRenderingContext2d, text: &str, cx: f64, cy: f64, rgb: Rgb, ratio: f64) {
-    let w = ctx.text_width(text, 12.0, "600") + 16.0;
-    let (x, y, h) = (cx - w / 2.0, cy - 9.0, 18.0);
-    ctx.fill_rrect("rgba(10,15,21,0.86)", x, y, w, h, 5.0);
-    ctx.stroke_c(&rgba(rgb, 0.7), 1.0);
-    ctx.rrect_path(x, y, w, h, 5.0);
-    ctx.stroke();
+/// 連接段占用的小標籤：白底深色字，底下一條占用比例細條；滿載時改紅底白字。
+fn chip(ctx: &CanvasRenderingContext2d, text: &str, cx: f64, cy: f64, full: bool, ratio: f64) {
+    let w = ctx.text_width(text, MIN_PX, "700") + 18.0;
+    let (x, y, h) = (cx - w / 2.0, cy - 11.0, 22.0);
+    if full {
+        ctx.fill_rrect(PAL.alert, x, y, w, h, 6.0);
+    } else {
+        ctx.fill_rrect(CARD_BG, x, y, w, h, 6.0);
+        ctx.stroke_c(CARD_EDGE, 1.0);
+        ctx.rrect_path(x, y, w, h, 6.0);
+        ctx.stroke();
+    }
     ctx.fill_rect_c(
-        &rgba(rgb, 0.85),
-        x + 4.0,
-        y + h - 3.0,
-        (w - 8.0) * ratio.clamp(0.0, 1.0),
+        if full {
+            "rgba(255,255,255,0.9)"
+        } else {
+            "rgba(36,39,43,0.55)"
+        },
+        x + 5.0,
+        y + h - 3.5,
+        (w - 10.0) * ratio.clamp(0.0, 1.0),
         2.0,
     );
     ctx.text_at(
         text,
         cx,
-        cy - 1.0,
-        12.0,
-        "600",
-        "rgba(226,232,240,0.95)",
+        cy - 1.5,
+        MIN_PX,
+        "700",
+        if full { "#FFFFFF" } else { PAL.text },
         "center",
     );
 }
@@ -759,6 +885,7 @@ fn paint_signals(
     st: &LiveState,
     j: Junction,
     now_ms: f64,
+    scale: f64,
 ) {
     let f = Frame::of(j);
     let inter = st.intersection(j);
@@ -768,25 +895,12 @@ fn paint_signals(
         0.0
     };
     let rem_f = (f64::from(inter.signal.remaining()) - elapsed).max(0.0);
+    // 倒數數字以螢幕像素定字級（至少 13px）
+    let nfs = (MIN_PX / scale.max(0.1)).clamp(MIN_PX, 19.0);
     for own in Arm::ALL {
         let local = f.arm(own);
         let lamp = arm_lamp(inter, own);
-        let rgb = lamp_rgb(lamp);
-        let (a, b) = lane_span(local);
-        // 停止線
-        let (p0, p1) = match local {
-            Arm::Frontage | Arm::OffRamp => ((a, N_STOP), (b, N_STOP)),
-            Arm::Eb => ((EB_STOP, a), (EB_STOP, b)),
-            Arm::Wb => ((WB_STOP, a), (WB_STOP, b)),
-        };
-        let (w0, w1) = (f.pt(p0), f.pt(p1));
-        ctx.glow((w0.0 + w1.0) / 2.0, (w0.1 + w1.1) / 2.0, 26.0, rgb, 0.16);
-        ctx.stroke_c(&rgba(rgb, 0.95), 3.2);
-        ctx.begin_path();
-        ctx.move_to(w0.0, w0.1);
-        ctx.line_to(w1.0, w1.1);
-        ctx.stroke();
-        // 行人觸動：W 的右轉車道暫停
+        // 行人觸動：W 的右轉車道暫停（停止線改紅）
         if j == Junction::W && inter.ped_hold_s > 0 && matches!(own, Arm::Frontage | Arm::OffRamp) {
             let lat = lane_lat(local, 2);
             ctx.stroke_c(&rgba(RED, 1.0), 4.0);
@@ -795,10 +909,10 @@ fn paint_signals(
             ctx.line_to(lat + LW / 2.0 - 1.0, N_STOP);
             ctx.stroke();
         }
-        // 燈頭與倒數
+        // 橫式燈箱與倒數
         let anchor = match local {
-            Arm::Frontage => (XW - 51.0 - 16.0, N_STOP - 14.0),
-            Arm::OffRamp => (XW + 51.0 + 16.0, N_STOP - 14.0),
+            Arm::Frontage => (XW - 51.0 - 22.0, N_STOP - 14.0),
+            Arm::OffRamp => (XW + 51.0 + 22.0, N_STOP - 14.0),
             Arm::Eb => (EB_STOP - 8.0, BOX_B + 24.0),
             Arm::Wb => (WB_STOP + 8.0, BOX_T - 24.0),
         };
@@ -810,14 +924,25 @@ fn paint_signals(
             lamp,
             rem_f,
             matches!(lamp, Lamp::Green | Lamp::Yellow | Lamp::Amb),
+            nfs,
         );
     }
 }
 
-fn paint_head(ctx: &CanvasRenderingContext2d, x: f64, y: f64, lamp: Lamp, rem: f64, show: bool) {
-    ctx.fill_rrect("#0a0e13", x - 15.0, y - 7.5, 30.0, 15.0, 4.0);
-    ctx.stroke_c("rgba(148,163,184,0.45)", 1.0);
-    ctx.rrect_path(x - 15.0, y - 7.5, 30.0, 15.0, 4.0);
+/// 台灣式橫式三燈箱：左紅、中黃、右綠；不亮的燈暗色，亮的燈帶柔和外暈；下方是倒數秒數（數字字型）。
+fn paint_head(
+    ctx: &CanvasRenderingContext2d,
+    x: f64,
+    y: f64,
+    lamp: Lamp,
+    rem: f64,
+    show: bool,
+    nfs: f64,
+) {
+    let (w, h) = (40.0, 15.0);
+    ctx.fill_rrect("#1B1E22", x - w / 2.0, y - h / 2.0, w, h, 5.0);
+    ctx.stroke_c("rgba(255,255,255,0.4)", 1.0);
+    ctx.rrect_path(x - w / 2.0, y - h / 2.0, w, h, 5.0);
     ctx.stroke();
     for (i, (l, rgb)) in [
         (Lamp::Red, RED),
@@ -828,22 +953,26 @@ fn paint_head(ctx: &CanvasRenderingContext2d, x: f64, y: f64, lamp: Lamp, rem: f
     .enumerate()
     {
         let on = l == lamp || (lamp == Lamp::Amb && l == Lamp::Green);
-        let cx = x - 9.0 + i as f64 * 9.0;
-        ctx.fill_circle(&rgba(rgb, if on { 1.0 } else { 0.16 }), cx, y, 3.2);
+        let cx = x - 12.0 + i as f64 * 12.0;
         if on {
-            ctx.glow(cx, y, 11.0, rgb, 0.55);
+            ctx.glow(cx, y, 15.0, rgb, 0.55);
+        }
+        ctx.fill_circle(&rgba(rgb, if on { 1.0 } else { 0.18 }), cx, y, 4.4);
+        if on {
+            ctx.fill_circle("rgba(255,255,255,0.35)", cx - 1.2, y - 1.2, 1.4);
         }
     }
     if show {
-        ctx.text_at(
-            &format!("{}", rem.ceil() as i64),
-            x,
-            y + 14.0,
-            11.0,
-            "700",
-            &rgba(lamp_rgb(lamp), 1.0),
-            "center",
-        );
+        let s = format!("{}", rem.ceil() as i64);
+        let ty = y + h / 2.0 + nfs * 0.62 + 2.0;
+        ctx.set_font(&format!("700 {nfs:.1}px {}", crate::gfx::FONT_NUM));
+        ctx.set_text_align("center");
+        ctx.set_text_baseline("middle");
+        ctx.set_line_join("round");
+        ctx.set_stroke_style_str(PAL.halo);
+        ctx.set_line_width(3.2);
+        let _ = ctx.stroke_text(&s, x, ty);
+        ctx.text_num(&s, x, ty, nfs, "700", PAL.text, "center");
     }
 }
 
@@ -855,7 +984,7 @@ fn paint_car(ctx: &CanvasRenderingContext2d, c: &Car, scene: &Scene) {
     let _ = ctx.rotate(c.heading);
     ctx.fill_rrect(
         if c.amb {
-            "#f4f7fb"
+            "#F7F8F8"
         } else {
             CAR_COLORS[c.style % CAR_COLORS.len()]
         },
@@ -865,26 +994,29 @@ fn paint_car(ctx: &CanvasRenderingContext2d, c: &Car, scene: &Scene) {
         w,
         2.4,
     );
+    ctx.stroke_c(CAR_OUTLINE, 0.8);
+    ctx.rrect_path(-l / 2.0, -w / 2.0, l, w, 2.4);
+    ctx.stroke();
     ctx.fill_rect_c(
-        "rgba(8,12,18,0.55)",
+        "rgba(20,26,34,0.62)",
         l * 0.06,
         -w / 2.0 + 1.2,
         l * 0.26,
         w - 2.4,
     );
     ctx.fill_rect_c(
-        "rgba(8,12,18,0.35)",
+        "rgba(20,26,34,0.4)",
         -l * 0.34,
         -w / 2.0 + 1.4,
         l * 0.2,
         w - 2.8,
     );
     let braking = matches!(c.mode, Mode::Queue) && !c.moving;
-    let tail = if braking { "#ff3b3b" } else { "#7a1f26" };
+    let tail = if braking { "#FF3B3B" } else { "#8E2A30" };
     ctx.fill_rect_c(tail, -l / 2.0, -w / 2.0 + 0.6, 1.6, 2.0);
     ctx.fill_rect_c(tail, -l / 2.0, w / 2.0 - 2.6, 1.6, 2.0);
-    ctx.fill_rect_c("#fff3b0", l / 2.0 - 1.4, -w / 2.0 + 0.6, 1.4, 2.0);
-    ctx.fill_rect_c("#fff3b0", l / 2.0 - 1.4, w / 2.0 - 2.6, 1.4, 2.0);
+    ctx.fill_rect_c("#FFF3B0", l / 2.0 - 1.4, -w / 2.0 + 0.6, 1.4, 2.0);
+    ctx.fill_rect_c("#FFF3B0", l / 2.0 - 1.4, w / 2.0 - 2.6, 1.4, 2.0);
     let sig = c.signaling();
     if sig != 0 && ((scene.time * 2.6) % 1.0 < 0.5 || scene.reduced_motion) {
         let sy = if sig > 0 {
@@ -892,11 +1024,13 @@ fn paint_car(ctx: &CanvasRenderingContext2d, c: &Car, scene: &Scene) {
         } else {
             -w / 2.0 + 1.2
         };
-        ctx.fill_circle("#ffa51f", l / 2.0 - 1.0, sy, 1.9);
-        ctx.fill_circle("#ffa51f", -l / 2.0 + 1.0, sy, 1.5);
+        ctx.fill_circle("#FFA51F", l / 2.0 - 1.0, sy, 1.9);
+        ctx.fill_circle("#FFA51F", -l / 2.0 + 1.0, sy, 1.5);
     }
     if c.amb {
-        ctx.fill_rect_c("#e11d48", -l * 0.1, -0.9, l * 0.35, 1.8);
+        // 白底紅條＋閃燈
+        ctx.fill_rect_c(PAL.alert, -l / 2.0 + 1.0, -0.9, l - 2.0, 1.8);
+        ctx.fill_rect_c(PAL.alert, -l * 0.1, -w / 2.0 + 0.8, 1.8, w - 1.6);
         let red_phase = scene.reduced_motion || (scene.time * 5.0) % 1.0 < 0.5;
         let (rgb, side) = if red_phase {
             (AMB_RED, -1.0)
@@ -909,7 +1043,21 @@ fn paint_car(ctx: &CanvasRenderingContext2d, c: &Car, scene: &Scene) {
     ctx.restore();
 }
 
-/// 超出可見長度的排隊，在車道遠端標「+N」。
+/// 千分位：1296 → "1,296"。
+fn fmt_thousands(n: u32) -> String {
+    let digits = n.to_string();
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
+    for (i, ch) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(ch);
+    }
+    out
+}
+
+/// 排隊超過可見長度時，在該來向隊尾外側畫一張數字牌「還有 N 輛」（同一來向各車道合併）。
+/// 不再疊一排小晶片；牌子放在道路外側的空地，並夾在世界範圍內，確保看得到。
 fn paint_overflow(ctx: &CanvasRenderingContext2d, scene: &Scene) {
     for j in Junction::ALL {
         for own in Arm::ALL {
@@ -924,24 +1072,32 @@ fn paint_overflow(ctx: &CanvasRenderingContext2d, scene: &Scene) {
             if sum == 0 {
                 continue;
             }
+            let text = format!("還有 {} 輛", fmt_thousands(sum));
+            let fsz = MIN_PX + 1.0;
+            let w = ctx.text_width(&text, fsz, "800") + 20.0;
+            let h = 22.0;
             let (a, b) = lane_span(local);
-            let mid = (a + b) / 2.0;
-            let far = world::arm_len(local) + 10.0;
+            let tail = world::arm_len(local);
+            // 本地座標下的牌子中心
             let p = match local {
-                Arm::Frontage | Arm::OffRamp => (mid, N_STOP - far),
-                Arm::Eb => (EB_STOP - far, mid),
-                Arm::Wb => (WB_STOP + far - 18.0, mid),
+                Arm::Frontage => (b - w / 2.0, N_STOP - tail - 14.0),
+                Arm::OffRamp => (a + w / 2.0, N_STOP - tail - 14.0),
+                Arm::Eb => (4.0 + w / 2.0, b + 18.0),
+                Arm::Wb => (WB_STOP + tail - w / 2.0, a - 18.0),
             };
             let (x, y) = f.pt(p);
-            let text = format!("+{sum}");
-            let w = ctx.text_width(&text, 11.0, "700") + 10.0;
-            ctx.fill_rrect("rgba(255,77,79,0.9)", x - w / 2.0, y - 7.5, w, 15.0, 7.0);
-            ctx.text_at(&text, x, y, 11.0, "700", "#fff", "center");
+            let x = x.clamp(w / 2.0 + 4.0, WORLD_W - w / 2.0 - 4.0);
+            let y = y.clamp(WORLD_TOP + h / 2.0 + 4.0, WORLD_BOTTOM - h / 2.0 - 4.0);
+            ctx.fill_rrect(PAL.alert, x - w / 2.0, y - h / 2.0, w, h, 6.0);
+            ctx.stroke_c("rgba(255,255,255,0.9)", 1.2);
+            ctx.rrect_path(x - w / 2.0, y - h / 2.0, w, h, 6.0);
+            ctx.stroke();
+            ctx.text_at(&text, x, y + 0.5, fsz, "800", "#FFFFFF", "center");
         }
     }
 }
 
-/// 世界座標下的救護車位置（排隊中或在路上）。
+// 世界座標下的救護車位置（排隊中或在路上）。
 fn ambulance_pos(scene: &Scene) -> Option<(f64, f64)> {
     scene
         .lanes
@@ -964,27 +1120,20 @@ fn paint_ambulance_mark(ctx: &CanvasRenderingContext2d, scene: &Scene, scale: f6
     } else {
         AMB_BLUE
     };
-    ctx.glow(x, y, (26.0 + 10.0 * pulse) * k, rgb, 0.55);
+    ctx.glow(x, y, (26.0 + 10.0 * pulse) * k, rgb, 0.5);
     ctx.stroke_c(&rgba(rgb, 0.55 + 0.4 * pulse), 2.0 * k);
     ctx.circle_path(x, y, (15.0 + 6.0 * pulse) * k);
     ctx.stroke();
-    let (w, h) = (52.0 * k, 17.0 * k);
-    let (cx, cy) = (x, y - 24.0 * k);
-    ctx.fill_rrect(
-        "rgba(190,18,60,0.95)",
-        cx - w / 2.0,
-        cy - h / 2.0,
-        w,
-        h,
-        8.0 * k,
-    );
+    let (w, h) = (60.0 * k, 20.0 * k);
+    let (cx, cy) = (x, y - 26.0 * k);
+    ctx.fill_rrect(PAL.alert, cx - w / 2.0, cy - h / 2.0, w, h, 8.0 * k);
     ctx.text_at(
         "救護車",
         cx,
         cy + 0.5 * k,
-        11.0 * k,
+        MIN_PX * k,
         "700",
-        "#fff",
+        "#FFFFFF",
         "center",
     );
 }
@@ -1003,12 +1152,12 @@ fn paint_ped_zones(ctx: &CanvasRenderingContext2d, scene: &Scene, st: &LiveState
     for (a, b) in &lines {
         ctx.save();
         ctx.set_line_cap("round");
-        ctx.stroke_c(&rgba(YELLOW, 0.22 + 0.2 * pulse), 13.0);
+        ctx.stroke_c(&rgba(YELLOW, 0.3 + 0.25 * pulse), 13.0);
         ctx.begin_path();
         ctx.move_to(a.0, a.1);
         ctx.line_to(b.0, b.1);
         ctx.stroke();
-        ctx.stroke_c(&rgba((255, 244, 200), 0.85), 1.6);
+        ctx.stroke_c(&rgba((255, 250, 225), 0.9), 1.6);
         dash(ctx, 5.0, 4.0);
         ctx.begin_path();
         ctx.move_to(a.0, a.1);
@@ -1017,50 +1166,50 @@ fn paint_ped_zones(ctx: &CanvasRenderingContext2d, scene: &Scene, st: &LiveState
         ctx.restore();
     }
     let (a, b) = lines[0];
-    let (mx, my) = ((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0 - 20.0 * k);
+    let (mx, my) = ((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0 - 22.0 * k);
     let text = if ped_phase {
         "行人過街中・四向停止"
     } else {
         "行人過街中・右轉暫停"
     };
-    let fs = 11.0 * k;
-    let tw = ctx.text_width(text, fs, "700") + 16.0 * k;
+    let fs = MIN_PX * k;
+    let tw = ctx.text_width(text, fs, "700") + 18.0 * k;
     ctx.fill_rrect(
-        "rgba(120,90,10,0.95)",
+        &rgba(YELLOW, 1.0),
         mx - tw / 2.0,
-        my - 9.0 * k,
+        my - 11.0 * k,
         tw,
-        18.0 * k,
+        22.0 * k,
         9.0 * k,
     );
-    ctx.text_at(text, mx, my + 0.5 * k, fs, "700", "#fef08a", "center");
+    ctx.text_at(text, mx, my + 0.5 * k, fs, "700", PAL.text, "center");
 }
 
 fn paint_peds(ctx: &CanvasRenderingContext2d, scene: &Scene, st: &LiveState) {
-    const TONES: [&str; 4] = ["#fcd34d", "#f9a8d4", "#93c5fd", "#fdba74"];
+    const TONES: [&str; 4] = ["#E0A526", "#D77AA6", "#4F86C6", "#E1782F"];
     for p in &scene.peds {
         let x = p.from.0 + (p.to.0 - p.from.0) * p.t;
         let y = p.from.1 + (p.to.1 - p.from.1) * p.t;
         let bob = (p.phase).sin() * 0.5;
-        ctx.fill_circle("rgba(255,255,255,0.9)", x + bob, y, 3.6);
-        ctx.fill_circle(TONES[p.tone % 4], x + bob, y, 2.9);
-        ctx.fill_circle("rgba(10,15,21,0.65)", x + bob, y, 1.1);
+        ctx.fill_circle("rgba(255,255,255,0.95)", x + bob, y, 3.8);
+        ctx.fill_circle(TONES[p.tone % 4], x + bob, y, 3.0);
+        ctx.fill_circle("rgba(36,39,43,0.7)", x + bob, y, 1.1);
     }
     if st.pedestrian_pending {
         let pulse = 0.5 + 0.5 * (scene.time * 5.0).sin();
         let (bx, by) = (262.0, BOX_T - 22.0);
-        ctx.glow(bx, by, 22.0, YELLOW, 0.35 + 0.3 * pulse);
-        ctx.fill_circle("#facc15", bx, by, 3.0);
+        ctx.glow(bx, by, 22.0, YELLOW, 0.45 + 0.3 * pulse);
+        ctx.fill_circle("#F4B400", bx, by, 3.2);
         for (k, tone) in TONES.iter().enumerate().take(3) {
             ctx.fill_circle(tone, 246.0 + k as f64 * 5.0, BOX_T - 12.0, 2.4);
         }
-        ctx.text_at(
+        ctx.text_halo(
             "行人已按鈕",
             246.0,
-            BOX_T - 36.0,
-            10.0,
-            "600",
-            "rgba(250,204,21,0.95)",
+            BOX_T - 38.0,
+            MIN_PX,
+            "700",
+            PAL.text,
             "center",
         );
     }
@@ -1089,17 +1238,21 @@ fn signal_text(inter: &IntersectionState, ped_hold: bool) -> String {
     s
 }
 
-fn paint_overlay(ctx: &CanvasRenderingContext2d, scene: &Scene, now_ms: f64) {
+fn paint_overlay(ctx: &CanvasRenderingContext2d, scene: &Scene, now_ms: f64, _scale: f64) {
     for d in &scene.deco {
         ctx.save();
         let _ = ctx.translate(d.x, d.y);
         let _ = ctx.rotate(if d.v > 0.0 { PI / 2.0 } else { -PI / 2.0 });
         ctx.fill_rrect(CAR_COLORS[d.style % 8], -8.0, -3.4, 16.0, 6.8, 2.0);
+        ctx.stroke_c(CAR_OUTLINE, 0.8);
+        ctx.rrect_path(-8.0, -3.4, 16.0, 6.8, 2.0);
+        ctx.stroke();
         ctx.restore();
     }
     let Some(st) = &scene.live else {
         return;
     };
+    paint_overflow(ctx, scene);
     let elapsed = if scene.recv_ms > 0.0 {
         ((now_ms - scene.recv_ms) / 1000.0).clamp(0.0, 1.0)
     } else {
@@ -1107,14 +1260,14 @@ fn paint_overlay(ctx: &CanvasRenderingContext2d, scene: &Scene, now_ms: f64) {
     };
     for j in Junction::ALL {
         let inter = st.intersection(j);
-        // 狀態牌：W 在西北空地，E 在東南空地
-        let (w, h) = (232.0, 44.0);
+        // 狀態牌：W 在西側街廓下半，E 在東側街廓上半（點對稱）
+        let (w, h) = (236.0, 52.0);
         let (x, y) = match j {
-            Junction::W => (16.0, 196.0),
-            Junction::E => (2.0 * CX - 16.0 - w, 2.0 * CY - 196.0 - h),
+            Junction::W => (12.0, 340.0),
+            Junction::E => (2.0 * CX - 12.0 - w, 2.0 * CY - 340.0 - h),
         };
-        ctx.fill_rrect("rgba(10,15,21,0.9)", x, y, w, h, 8.0);
-        ctx.stroke_c("rgba(148,163,184,0.35)", 1.0);
+        ctx.fill_rrect(CARD_BG, x, y, w, h, 8.0);
+        ctx.stroke_c(CARD_EDGE, 1.0);
         ctx.rrect_path(x, y, w, h, 8.0);
         ctx.stroke();
         let lamp = inter
@@ -1124,63 +1277,57 @@ fn paint_overlay(ctx: &CanvasRenderingContext2d, scene: &Scene, now_ms: f64) {
             .find(|l| *l != Lamp::Red)
             .unwrap_or(Lamp::Red);
         let rgb = lamp_rgb(lamp);
-        ctx.fill_circle(&rgba(rgb, 1.0), x + 12.0, y + 14.0, 4.0);
+        ctx.fill_circle(&rgba(rgb, 1.0), x + 13.0, y + 16.0, 5.0);
         ctx.text_at(
             j.label(),
-            x + 22.0,
-            y + 14.0,
-            12.0,
+            x + 25.0,
+            y + 16.0,
+            MIN_PX,
             "700",
-            "rgba(226,232,240,0.98)",
+            PAL.text,
             "left",
         );
         let rem = (f64::from(inter.signal.remaining()) - elapsed).max(0.0);
-        ctx.text_at(
+        ctx.text_num(
             &format!("{} 秒", rem.ceil() as i64),
             x + w - 10.0,
-            y + 14.0,
-            12.0,
+            y + 16.0,
+            17.0,
             "700",
-            &rgba(rgb, 1.0),
+            PAL.text,
             "right",
         );
         ctx.text_at(
             &signal_text(inter, inter.ped_hold_s > 0),
             x + 10.0,
-            y + 29.0,
-            10.5,
+            y + 35.0,
+            MIN_PX,
             "500",
-            "rgba(148,163,184,0.95)",
+            TEXT_SUB,
             "left",
         );
         let total = f64::from(inter.total_s).max(1.0);
         let frac = (rem / total).clamp(0.0, 1.0);
+        ctx.fill_rect_c("rgba(36,39,43,0.12)", x + 8.0, y + h - 6.0, w - 16.0, 3.0);
         ctx.fill_rect_c(
-            "rgba(148,163,184,0.18)",
+            &rgba(rgb, 1.0),
             x + 8.0,
-            y + h - 5.0,
-            w - 16.0,
-            2.5,
-        );
-        ctx.fill_rect_c(
-            &rgba(rgb, 0.9),
-            x + 8.0,
-            y + h - 5.0,
+            y + h - 6.0,
             (w - 16.0) * frac,
-            2.5,
+            3.0,
         );
     }
 }
 
 fn paint_hud(ctx: &CanvasRenderingContext2d, scene: &Scene, fit: Fit, cam: Cam) {
     let Some(st) = &scene.live else {
-        ctx.text_at(
+        ctx.text_halo(
             "等待第一筆資料…",
             fit.css_w / 2.0,
             fit.css_h / 2.0,
             14.0,
-            "500",
-            LABEL,
+            "600",
+            PAL.text,
             "center",
         );
         return;
@@ -1195,99 +1342,91 @@ fn paint_hud(ctx: &CanvasRenderingContext2d, scene: &Scene, fit: Fit, cam: Cam) 
         "改善前（現況）"
     };
     let rgb: Rgb = if after { GREEN } else { YELLOW };
-    let w = ctx.text_width(label, 12.0, "700") + 22.0;
-    ctx.fill_rrect("rgba(10,15,21,0.88)", pad, pad, w, 22.0, 11.0);
-    ctx.fill_circle(&rgba(rgb, 1.0), pad + 11.0, pad + 11.0, 3.5);
+    let w = ctx.text_width(label, MIN_PX, "700") + 28.0;
+    ctx.fill_rrect(CARD_BG, pad, pad, w, 26.0, 13.0);
+    ctx.stroke_c(CARD_EDGE, 1.0);
+    ctx.rrect_path(pad, pad, w, 26.0, 13.0);
+    ctx.stroke();
+    ctx.fill_circle(&rgba(rgb, 1.0), pad + 13.0, pad + 13.0, 4.5);
     ctx.text_at(
         label,
-        pad + 20.0,
-        pad + 11.5,
-        12.0,
+        pad + 24.0,
+        pad + 13.5,
+        MIN_PX,
         "700",
-        "rgba(226,232,240,0.98)",
+        PAL.text,
         "left",
     );
     // 右上：交織衝突
     let text = format!("交織衝突 {} 次", st.weaving_conflicts);
-    let tw = ctx.text_width(&text, 12.0, "700") + 18.0;
+    let tw = ctx.text_width(&text, MIN_PX, "700") + 22.0;
     let hot = scene.flashes.iter().any(|f| f.age < 0.6);
     ctx.fill_rrect(
-        if hot {
-            "rgba(120,20,30,0.92)"
-        } else {
-            "rgba(10,15,21,0.88)"
-        },
+        if hot { PAL.alert } else { CARD_BG },
         fit.css_w - pad - tw,
         pad,
         tw,
-        22.0,
-        11.0,
+        26.0,
+        13.0,
     );
+    if !hot {
+        ctx.stroke_c(CARD_EDGE, 1.0);
+        ctx.rrect_path(fit.css_w - pad - tw, pad, tw, 26.0, 13.0);
+        ctx.stroke();
+    }
     ctx.text_at(
         &text,
         fit.css_w - pad - tw / 2.0,
-        pad + 11.5,
-        12.0,
+        pad + 13.5,
+        MIN_PX,
         "700",
-        if hot {
-            "#fecaca"
-        } else {
-            "rgba(226,232,240,0.98)"
-        },
+        if hot { "#FFFFFF" } else { PAL.text },
         "center",
     );
     // 左下：導引線圖例（改善後）
     if after && !small {
         let items = [
             (guide_rgb(Dest::West), "右轉中正一路"),
-            (guide_rgb(Dest::OnRamp), "直行上國道"),
+            (guide_rgb(Dest::OnRamp), "直行上匝道"),
             (guide_rgb(Dest::Surface), "直行三多路"),
         ];
-        let mut x = pad;
-        let y = fit.css_h - pad - 11.0;
-        ctx.fill_rrect(
-            "rgba(10,15,21,0.88)",
-            pad - 2.0,
-            y - 11.0,
-            330.0,
-            22.0,
-            11.0,
-        );
-        x += 8.0;
-        ctx.text_at(
-            "彩色導引線",
-            x,
-            y,
-            11.0,
-            "700",
-            "rgba(203,213,225,0.9)",
-            "left",
-        );
-        x += 68.0;
+        let y = fit.css_h - pad - 13.0;
+        let title = "導引線";
+        let mut total = 10.0 + ctx.text_width(title, MIN_PX, "700") + 12.0;
+        for (_, t) in &items {
+            total += 24.0 + ctx.text_width(t, MIN_PX, "500") + 12.0;
+        }
+        ctx.fill_rrect(CARD_BG, pad, y - 13.0, total, 26.0, 13.0);
+        ctx.stroke_c(CARD_EDGE, 1.0);
+        ctx.rrect_path(pad, y - 13.0, total, 26.0, 13.0);
+        ctx.stroke();
+        let mut x = pad + 10.0;
+        ctx.text_at(title, x, y, MIN_PX, "700", PAL.text, "left");
+        x += ctx.text_width(title, MIN_PX, "700") + 12.0;
         for (c, t) in items {
-            ctx.line_c(&rgba(c, 1.0), 3.0, x, y, x + 16.0, y);
-            ctx.text_at(t, x + 21.0, y, 11.0, "500", "rgba(203,213,225,0.9)", "left");
-            x += 24.0 + ctx.text_width(t, 11.0, "500") + 8.0;
+            ctx.line_c(&rgba(c, 1.0), 3.4, x, y, x + 16.0, y);
+            ctx.text_at(t, x + 21.0, y, MIN_PX, "500", PAL.text, "left");
+            x += 24.0 + ctx.text_width(t, MIN_PX, "500") + 12.0;
         }
     }
     if !st.sensor.online {
         let t = "感知層離線：排隊數字為最後一筆";
-        let w = ctx.text_width(t, 12.0, "600") + 20.0;
+        let w = ctx.text_width(t, MIN_PX, "600") + 24.0;
         ctx.fill_rrect(
-            "rgba(120,70,10,0.92)",
+            &rgba(YELLOW, 1.0),
             (fit.css_w - w) / 2.0,
-            fit.css_h - pad - 24.0,
+            fit.css_h - pad - 26.0,
             w,
-            22.0,
-            11.0,
+            26.0,
+            13.0,
         );
         ctx.text_at(
             t,
             fit.css_w / 2.0,
-            fit.css_h - pad - 13.0,
-            12.0,
+            fit.css_h - pad - 12.5,
+            MIN_PX,
             "600",
-            "#fde68a",
+            PAL.text,
             "center",
         );
     }
@@ -1324,22 +1463,49 @@ fn paint_ambulance_edge(ctx: &CanvasRenderingContext2d, scene: &Scene, fit: Fit,
     ctx.save();
     let _ = ctx.translate(px, py);
     let _ = ctx.rotate(ang);
-    ctx.glow(0.0, 0.0, 26.0, AMB_RED, 0.5 + 0.3 * pulse);
+    ctx.glow(0.0, 0.0, 26.0, AMB_RED, 0.4 + 0.3 * pulse);
     ctx.begin_path();
     ctx.move_to(12.0, 0.0);
     ctx.line_to(-8.0, -9.0);
     ctx.line_to(-8.0, 9.0);
     ctx.close_path();
-    ctx.fill_c("#ef2d4f");
+    ctx.fill_c(PAL.alert);
     ctx.fill();
     ctx.stroke_c("#fff", 1.5);
     ctx.stroke();
     ctx.restore();
-    let (lx, ly) = (px - ang.cos() * 34.0, py - ang.sin() * 22.0);
+    let (lx, ly) = (px - ang.cos() * 38.0, py - ang.sin() * 24.0);
     let (lx, ly) = (
-        lx.clamp(30.0, fit.css_w - 30.0),
-        ly.clamp(14.0, fit.css_h - 14.0),
+        lx.clamp(34.0, fit.css_w - 34.0),
+        ly.clamp(16.0, fit.css_h - 16.0),
     );
-    ctx.fill_rrect("rgba(190,18,60,0.95)", lx - 24.0, ly - 9.0, 48.0, 18.0, 9.0);
-    ctx.text_at("救護車", lx, ly + 0.5, 11.0, "700", "#fff", "center");
+    ctx.fill_rrect(PAL.alert, lx - 28.0, ly - 11.0, 56.0, 22.0, 11.0);
+    ctx.text_at("救護車", lx, ly + 0.5, MIN_PX, "700", "#FFFFFF", "center");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn 千分位格式() {
+        assert_eq!(fmt_thousands(0), "0");
+        assert_eq!(fmt_thousands(999), "999");
+        assert_eq!(fmt_thousands(1296), "1,296");
+        assert_eq!(fmt_thousands(1_234_567), "1,234,567");
+    }
+
+    #[test]
+    fn 去向相對於行駛方向的轉向() {
+        // 北來向（往南開）：西是右轉、東是左轉、三多路與上匝道都是直行
+        assert_eq!(turn_kind(Arm::Frontage, Dest::West), Some(1));
+        assert_eq!(turn_kind(Arm::Frontage, Dest::East), Some(-1));
+        assert_eq!(turn_kind(Arm::Frontage, Dest::Surface), Some(0));
+        assert_eq!(turn_kind(Arm::OffRamp, Dest::OnRamp), Some(0));
+        // 東行：往東直行、往南右轉
+        assert_eq!(turn_kind(Arm::Eb, Dest::East), Some(0));
+        assert_eq!(turn_kind(Arm::Eb, Dest::Surface), Some(1));
+        // 西行：往北（上匝道）是右轉
+        assert_eq!(turn_kind(Arm::Wb, Dest::OnRamp), Some(1));
+    }
 }

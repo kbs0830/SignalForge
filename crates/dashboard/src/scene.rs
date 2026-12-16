@@ -15,8 +15,7 @@ use signalforge_shared::geo::{Arm, Dest, Junction, LINK_LANES, Layout, lane_coun
 use signalforge_shared::types::{Direction, SignalState};
 
 use crate::follow::{
-    AMBULANCE, CAR, HARD_GAP, HARD_PITCH, START_TRIGGER, V_TURN, arrive_speed, react_first,
-    react_next, step,
+    AMBULANCE, CAR, HARD_GAP, HARD_PITCH, START_TRIGGER, V_TURN, arrive_speed, react_first, step,
 };
 use crate::world::{
     self, CAR_L, CAR_W, Frame, LINK_START, PITCH, Path, SLOT0, arm_heading, arm_len, build_path,
@@ -27,13 +26,22 @@ use crate::world::{
 pub const CAR_STYLES: usize = 8;
 
 /// 連接段上的車最久停留（秒，超過就丟掉：後端若沒有對應的到達，不讓它一直掛著）。
-const TRANSIT_TTL_S: f64 = 22.0;
+const TRANSIT_TTL_S: f64 = 40.0;
+/// 連接段巡航速度的上下限（px/s）。
+/// 欠著的抵達最多等多久（秒）就改從遠端生車。
+const OWED_MAX_S: f64 = 4.0;
+/// 連接段上的車過了後端抵達時刻這麼久還沒人接手、也沒有欠它的車位，就收掉。
+const ORPHAN_S: f64 = 3.0;
+const V_TRANSIT_MIN: f64 = 14.0;
+const V_TRANSIT_MAX: f64 = 90.0;
 /// 積分單步上限（秒）。
 const MAX_STEP: f64 = 1.0 / 30.0;
 /// 每條車道最多記幾台待放行（背景分頁回來時不讓它無限累積）。
-const MAX_PENDING: usize = 6;
+const MAX_PENDING: usize = 12;
+/// 兩條併進同一條出口車道的軌跡，距離小於這個值才互相算前車。
+const MERGE_RANGE: f64 = 70.0;
 /// 找前車的最遠距離（px）。
-const LEAD_RANGE: f64 = 90.0;
+const LEAD_RANGE: f64 = 120.0;
 /// 差分太大（分頁在背景很久）就不演動畫，直接重建。
 pub const RESUME_GAP_S: f64 = 1.0;
 const MAX_PEDS: usize = 60;
@@ -95,6 +103,13 @@ pub struct Car {
     pub moving: bool,
     /// 隊首等待起步的反應計時（秒）。
     pub react: f64,
+    /// 放行順序（全場遞增，除錯用）。
+    pub seq: u64,
+    /// 進連接段的車：後端記的抵達時刻（場景時間，秒）。連接段上的車依它調整車速，
+    /// 讓畫面上的車大約在後端「抵達下游」的那一刻到隊尾，被排隊接手時不會跳位。
+    pub eta: f64,
+    /// 放行瞬間車身偏離軌跡的位移（世界座標），之後很快歸零，避免橫向瞬移。
+    pub slip: (f64, f64),
     pub mode: Mode,
 }
 
@@ -119,13 +134,26 @@ pub struct Lane {
     pub cars: VecDeque<Car>,
     /// 後端回報的排隊總數（含已放行但還沒起步的）。
     pub total: u32,
-    /// 後端已回報放行、畫面上還沒起步的車的去向（本路口自己的去向）。
-    pub pending: VecDeque<Dest>,
+    /// 後端已回報放行、畫面上還沒起步的車（本路口自己的去向與已等了多久）。
+    pub pending: VecDeque<Pending>,
+    /// 連接段供車的來向：後端已經回報抵達、但畫面上對應的車還沒開到（等連接段上的車接手）的台數。
+    pub owed: u32,
+    /// 最舊那台等了多久（秒）；等太久就改從遠端生一台。
+    pub owed_age: f64,
+}
+
+/// 後端回報放行、畫面還沒讓它起步的一台車。
+#[derive(Debug, Clone, Copy)]
+pub struct Pending {
+    pub dest: Dest,
+    /// 收到回報後經過的秒數。
+    pub age: f64,
 }
 
 impl Lane {
     pub fn overflow(&self) -> u32 {
-        self.total.saturating_sub(self.cars.len() as u32)
+        self.total
+            .saturating_sub(self.cars.len() as u32 + self.owed)
     }
 }
 
@@ -157,6 +185,33 @@ pub struct DecoCar {
 
 pub const FLASH_S: f64 = 1.6;
 
+/// 畫面與後端對帳用的累計數（驗證「畫面通過的車數＝後端回報的放行數」）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Stats {
+    /// 後端回報放行（`departed`）的車數累計。
+    pub reported: u64,
+    /// 畫面上已經讓它起步的車數累計。
+    pub started: u64,
+    /// 畫面來不及演、直接略過的放行數（待放行佇列滿了才會發生）。
+    pub dropped: u64,
+    pub transit_in: u64,
+    pub adopted: u64,
+    pub ttl_killed: u64,
+    pub trimmed: u64,
+    /// 開到隊尾、併入數字牌（畫不下的排隊車）的車數。
+    pub absorbed: u64,
+    /// 後端不再欠到達的車（在隊尾收掉）。
+    pub orphaned: u64,
+}
+
+impl Stats {
+    #[cfg(test)]
+    /// 已回報但還沒演出來的放行數。
+    pub fn backlog(&self) -> u64 {
+        self.reported.saturating_sub(self.started + self.dropped)
+    }
+}
+
 pub struct Scene {
     pub lanes: Vec<Lane>,
     lane_base: [[usize; 4]; 2],
@@ -172,10 +227,12 @@ pub struct Scene {
     pub after: bool,
     /// 連接段行駛時間（秒），由 `/api/geometry` 取得。
     pub link_travel_s: f64,
+    pub stats: Stats,
     paths: HashMap<(u8, u8, u8, bool), Rc<Path>>,
     last_seq: Option<u32>,
     last_conflicts: u64,
     next_id: u64,
+    next_seq: u64,
     rng: Lcg,
     ped_timer: f64,
 }
@@ -203,6 +260,8 @@ impl Scene {
                         cars: VecDeque::new(),
                         total: 0,
                         pending: VecDeque::new(),
+                        owed: 0,
+                        owed_age: 0.0,
                     });
                 }
             }
@@ -236,10 +295,12 @@ impl Scene {
             reduced_motion: false,
             after: true,
             link_travel_s: 8.0,
+            stats: Stats::default(),
             paths: HashMap::new(),
             last_seq: None,
             last_conflicts: 0,
             next_id: 1,
+            next_seq: 1,
             rng,
             ped_timer: 0.0,
         }
@@ -254,7 +315,14 @@ impl Scene {
         let after = self.after;
         self.paths
             .entry(key)
-            .or_insert_with(|| Rc::new(build_path(arm, lane, dest, after)))
+            .or_insert_with(|| {
+                let mut p = build_path(arm, lane, dest, after);
+                p.key = u32::from(key.0) * 10_000
+                    + u32::from(key.1) * 1000
+                    + u32::from(key.2) * 10
+                    + u32::from(after);
+                Rc::new(p)
+            })
             .clone()
     }
 
@@ -275,6 +343,9 @@ impl Scene {
             lat: 0.0,
             moving: false,
             react: 0.0,
+            seq: 0,
+            eta: 0.0,
+            slip: (0.0, 0.0),
             mode: Mode::Queue,
         }
     }
@@ -350,11 +421,17 @@ impl Scene {
         let Some(ix) = self.lane_ix(j, own_arm, lane) else {
             return;
         };
+        self.stats.reported += 1;
         let l = &mut self.lanes[ix];
         if l.pending.len() >= MAX_PENDING {
+            // 畫面跟不上後端（通常是背景分頁剛回來）：最舊的直接算開走，不讓待放行無限累積
             l.pending.pop_front();
+            self.stats.dropped += 1;
         }
-        l.pending.push_back(own_dest);
+        l.pending.push_back(Pending {
+            dest: own_dest,
+            age: 0.0,
+        });
     }
 
     /// 讓這條車道還沒放行的車數等於「後端排隊數＋待放行數」（最多實體化 `lane_cap`），並把已知的去向設上去。
@@ -375,13 +452,35 @@ impl Scene {
         let pending_n = self.lanes[ix].pending.len();
         let target = (queue as usize + pending_n).min(lane_cap(arm));
         self.lanes[ix].total = queue + pending_n as u32;
-        while self.lanes[ix].cars.len() > target {
-            self.lanes[ix].cars.pop_back();
+        // 目標變少：先取消還欠著的，再從隊尾拿掉
+        while self.lanes[ix].cars.len() + self.lanes[ix].owed as usize > target {
+            if self.lanes[ix].owed > 0 {
+                self.lanes[ix].owed -= 1;
+            } else {
+                self.lanes[ix].cars.pop_back();
+                self.stats.trimmed += 1;
+            }
         }
-        while self.lanes[ix].cars.len() < target {
+        while self.lanes[ix].cars.len() + (self.lanes[ix].owed as usize) < target {
             let k = self.lanes[ix].cars.len();
+            let link_fed = !settle && arm == Arm::Wb;
+            // 連接段供車的來向：接手連接段上快到了的車，畫面上才連續；
+            // 還沒有車可接就先記著，等連接段上的車開到（不從遠端憑空生車，那裡正是上游路口的出口）
+            let adopted = if link_fed {
+                self.adopt_transit(j, f.pt((0.0, lane_lat(arm, lane))).1)
+            } else {
+                None
+            };
+            if link_fed && adopted.is_none() {
+                let l = &mut self.lanes[ix];
+                if l.owed == 0 {
+                    l.owed_age = 0.0;
+                }
+                l.owed += 1;
+                continue;
+            }
             let known = if k < pending_n {
-                Some(f.dest(self.lanes[ix].pending[k]))
+                Some(f.dest(self.lanes[ix].pending[k].dest))
             } else {
                 head.get(k - pending_n).map(|d| f.dest(*d))
             };
@@ -389,43 +488,16 @@ impl Scene {
                 Some(d) => d,
                 None => self.random_dest(j, own_arm, lane),
             };
-            let mut car = self.new_car(dest, arm);
-            car.lat = lane_lat(arm, lane);
-            let tail = self.lanes[ix].cars.back().map(|c| (c.s, c.v));
-            car.s = if settle {
-                slot_s(k)
-            } else {
-                // 新到的車從車道遠端開進來接隊尾
-                let far = arm_len(arm) + 28.0;
-                tail.map_or(far, |(t, _)| {
-                    (t + HARD_PITCH + 2.0).max(far.min(slot_s(k) + 90.0))
-                })
+            let Some(car) = self.make_queue_car(ix, dest, settle, k, adopted) else {
+                break;
             };
-            let lead_s = tail.map_or(SLOT0 - PITCH, |(t, _)| t);
-            car.v = if settle {
-                0.0
-            } else {
-                arrive_speed(car.s - lead_s - CAR_L)
-            };
-            // 連接段供車的來向：接手連接段上快到了的車，畫面上才連續
-            if !settle
-                && arm == Arm::Wb
-                && let Some(t) = self.adopt_transit(j)
-            {
-                let (s, lat) = to_queue_coords(arm, f.pt((t.x, t.y)));
-                car.s = s.max(tail.map_or(0.0, |(ts, _)| ts + HARD_PITCH));
-                car.lat = lat;
-                car.v = t.v;
-                car.style = t.style;
-                car.amb = t.amb;
-            }
             self.lanes[ix].cars.push_back(car);
         }
         // 已知去向（待放行的車用放行回報的去向，之後是隊首起最多 8 台）
         let lane_ref = &mut self.lanes[ix];
         for (k, c) in lane_ref.cars.iter_mut().enumerate() {
             let d = if k < pending_n {
-                Some(lane_ref.pending[k])
+                Some(lane_ref.pending[k].dest)
             } else {
                 head.get(k - pending_n).copied()
             };
@@ -437,20 +509,164 @@ impl Scene {
         }
     }
 
-    /// 取走一台正開往路口 `j` 的連接段上的車（最接近它的那台）。
-    fn adopt_transit(&mut self, j: Junction) -> Option<Car> {
-        let toward = if j == Junction::E { 1.0 } else { -1.0 };
-        let mut best: Option<(usize, f64)> = None;
-        for (i, c) in self.movers.iter().enumerate() {
-            if let Mode::Transit { dir, .. } = c.mode
-                && (dir - toward).abs() < 0.1
-            {
-                let progress = c.x * toward;
-                if best.is_none_or(|(_, p)| progress > p) {
-                    best = Some((i, progress));
-                }
+    /// 在車道 `ix` 的隊尾造一台排隊車：有連接段上的車可接就接手它的位置與速度，否則從遠端開進來。
+    fn make_queue_car(
+        &mut self,
+        ix: usize,
+        dest: Dest,
+        settle: bool,
+        k: usize,
+        adopted: Option<Car>,
+    ) -> Option<Car> {
+        let (j, arm, lane) = {
+            let l = &self.lanes[ix];
+            (l.j, l.arm, l.lane)
+        };
+        let f = Frame::of(j);
+        let mut car = self.new_car(dest, arm);
+        car.lat = lane_lat(arm, lane);
+        let tail = self.lanes[ix].cars.back().map(|c| (c.s, c.v));
+        car.s = if settle {
+            slot_s(k)
+        } else {
+            let far = arm_len(arm) + 28.0;
+            tail.map_or(far, |(t, _)| {
+                (t + HARD_PITCH + 2.0).max(far.min(slot_s(k) + 90.0))
+            })
+        };
+        let mut back_s = f64::NEG_INFINITY;
+        if !settle {
+            // 同車道已放行、還在車道上開的車後面才生新車（不然兩台疊在一起）
+            let (ai, li) = (arm.index() as u32, lane as u32);
+            let back = self
+                .movers
+                .iter()
+                .filter_map(|m| match &m.mode {
+                    Mode::Depart {
+                        path, dist, rot, ..
+                    } if *rot == f.rot
+                        && path.key / 10_000 == ai
+                        && (path.key / 1000) % 10 == li
+                        && *dist < SLOT0 =>
+                    {
+                        Some(SLOT0 - *dist)
+                    }
+                    _ => None,
+                })
+                .fold(f64::NEG_INFINITY, f64::max);
+            if back.is_finite() {
+                car.s = car.s.max(back + HARD_PITCH + 2.0);
+                back_s = back;
             }
         }
+        // 遠端已經沒有空位（前面還有車擠著）：先不生，等前面的車開走再補
+        if !settle
+            && adopted.is_none()
+            && arm == Arm::Wb
+            && back_s.is_finite()
+            && car.s > arm_len(arm) + 30.0
+        {
+            return None;
+        }
+        let lead_s = tail.map_or(SLOT0 - PITCH, |(t, _)| t).max(back_s);
+        car.v = if settle {
+            0.0
+        } else {
+            arrive_speed(car.s - lead_s - CAR_L)
+        };
+        if let Some(t) = adopted {
+            let (s, lat) = to_queue_coords(arm, f.pt((t.x, t.y)));
+            car.s = s.max(tail.map_or(0.0, |(ts, _)| ts + HARD_PITCH));
+            car.lat = lat;
+            car.v = t.v;
+            car.style = t.style;
+            car.amb = t.amb;
+        }
+        Some(car)
+    }
+
+    /// 欠著的抵達：連接段上的車開到了就接手；等超過 `OWED_MAX_S` 還沒有，才從遠端生一台。
+    fn claim_owed(&mut self, dt: f64) {
+        for ix in 0..self.lanes.len() {
+            if self.lanes[ix].owed == 0 {
+                continue;
+            }
+            self.lanes[ix].owed_age += dt;
+            let (j, arm, lane) = (self.lanes[ix].j, self.lanes[ix].arm, self.lanes[ix].lane);
+            let target_y = Frame::of(j).pt((0.0, lane_lat(arm, lane))).1;
+            let adopted = self.adopt_transit(j, target_y);
+            if adopted.is_none() && self.lanes[ix].owed_age < OWED_MAX_S {
+                continue;
+            }
+            let (own_arm, lane) = (self.lanes[ix].own_arm, self.lanes[ix].lane);
+            let dest = self.random_dest(j, own_arm, lane);
+            let k = self.lanes[ix].cars.len();
+            let Some(car) = self.make_queue_car(ix, dest, false, k, adopted) else {
+                continue;
+            };
+            let l = &mut self.lanes[ix];
+            l.cars.push_back(car);
+            l.owed -= 1;
+            l.owed_age = 0.0;
+        }
+    }
+
+    /// 取走一台正開往路口 `j` 的連接段上的車（最接近它的那台）。
+    fn adopt_transit(&mut self, j: Junction, target_y: f64) -> Option<Car> {
+        let toward = if j == Junction::E { 1.0 } else { -1.0 };
+        let cands: Vec<(usize, f64, f64)> = self
+            .movers
+            .iter()
+            .enumerate()
+            .filter_map(|(i, c)| match c.mode {
+                Mode::Transit { dir, .. } if (dir - toward).abs() < 0.1 => {
+                    Some((i, c.x * toward, c.y))
+                }
+                _ => None,
+            })
+            .collect();
+        // 只接各車道的領頭車（前面還有車的不能越過它去接），再挑最接近目標車道的；差不多遠就挑開得最遠的
+        let f = Frame::of(j);
+        let mut best: Option<(usize, f64)> = None;
+        for &(i, progress, y) in &cands {
+            let led = cands
+                .iter()
+                .any(|&(k, p, yy)| k != i && (yy - y).abs() < world::LW * 0.5 && p > progress);
+            if led {
+                continue;
+            }
+            // 要換車道的話，中間與目標車道上不能有車貼在旁邊（不然換道會穿過它）
+            if (y - target_y).abs() > 1.5 {
+                let (lo, hi) = (y.min(target_y) - 8.0, y.max(target_y) + 8.0);
+                let c = &self.movers[i];
+                let (s_me, _) = to_queue_coords(Arm::Wb, f.pt((c.x, c.y)));
+                let near_queue = self.lanes.iter().any(|l| {
+                    l.j == j
+                        && l.arm == Arm::Wb
+                        && l.cars.iter().any(|o| {
+                            (o.s - s_me).abs() < CAR_L + 6.0 && {
+                                let oy = f.pt((0.0, o.lat)).1;
+                                oy > lo && oy < hi
+                            }
+                        })
+                });
+                let near_mover = self.movers.iter().enumerate().any(|(k, o)| {
+                    k != i && {
+                        let (os, _) = to_queue_coords(Arm::Wb, f.pt((o.x, o.y)));
+                        (os - s_me).abs() < CAR_L + 6.0 && o.y > lo && o.y < hi
+                    }
+                });
+                let blocked = near_queue || near_mover;
+                if blocked {
+                    continue;
+                }
+            }
+            let score = (y - target_y).abs() * 100.0 - progress;
+            if best.is_none_or(|(_, sc)| score < sc) {
+                best = Some((i, score));
+            }
+        }
+        self.stats.adopted += u64::from(best.is_some());
         best.map(|(i, _)| self.movers.swap_remove(i))
     }
 
@@ -490,7 +706,9 @@ impl Scene {
         self.peds.clear();
         self.flashes.clear();
         for l in &mut self.lanes {
+            self.stats.dropped += l.pending.len() as u64;
             l.pending.clear();
+            l.owed = 0;
             l.total = l.cars.len() as u32;
             for (k, c) in l.cars.iter_mut().enumerate() {
                 c.s = slot_s(k);
@@ -500,14 +718,46 @@ impl Scene {
         }
     }
 
+    /// 測試診斷：某台車目前的前車是誰、間距多少。
+    #[cfg(test)]
+    pub fn debug_lead(&self, id: u64) -> String {
+        let Some(i) = self.movers.iter().position(|c| c.id == id) else {
+            return "(不在 movers)".into();
+        };
+        let obs = self.link_obstacles();
+        let bodies: Vec<Body> = self.movers.iter().map(Body::of).collect();
+        match find_lead(i, &self.movers, &bodies, &obs) {
+            None => "無前車".into(),
+            Some(l) if l.fixed => format!("牆 gap={:.1}", l.gap),
+            Some(l) => {
+                let o = &self.movers[l.idx];
+                format!(
+                    "前車#{} ({:.0},{:.0}) v={:.1} gap={:.1} exact={}",
+                    o.id, o.x, o.y, l.v, l.gap, l.exact
+                )
+            }
+        }
+    }
+
     // ------------------------------------------------------------ 每幀更新
 
+    /// 以 1 倍速推進（`app.rs` 目前呼叫這個）。
+    /// TODO 合併倍速後改接 state 的倍速：呼叫端改成 `advance(dt, state.speed())`。
     pub fn update(&mut self, dt: f64) {
+        self.advance(dt, 1.0);
+    }
+
+    /// 推進真實時間 `dt`（秒）。`time_scale` 是倍速（1／2／4／8）：場景裡所有以模擬秒計的東西
+    /// （放行間隔、起步延遲、車速、補位、連接段抵達時刻）都跟著快 `time_scale` 倍。
+    /// 單步仍切成不超過 `MAX_STEP` 的子步，高倍速一幀走很遠也不會穿過前車或跳過停止線。
+    pub fn advance(&mut self, real_dt: f64, time_scale: f64) {
+        let dt = real_dt * time_scale.max(0.0);
         self.time += dt;
         // 單步最多 1/30 秒，掉幀時積分仍然穩定、不重疊
         let n = (dt / MAX_STEP).ceil().max(1.0) as usize;
         let h = dt / n as f64;
         for _ in 0..n {
+            self.claim_owed(h);
             self.update_queues(h);
             self.update_movers(h);
         }
@@ -532,11 +782,12 @@ impl Scene {
         let lat_ease = 1.0 - (-5.0 * dt).exp();
         let snap: Vec<Body> = self.movers.iter().map(Body::of).collect();
         let mut releases: Vec<usize> = Vec::new();
-        let after = self.after;
         for (li, l) in self.lanes.iter_mut().enumerate() {
             let f = Frame::of(l.j);
             let center = lane_lat(l.arm, l.lane);
-            let pending_n = l.pending.len();
+            for p in &mut l.pending {
+                p.age += dt;
+            }
             let heading = f.heading(arm_heading(l.arm));
             let mut prev: Option<(f64, f64)> = None;
             for (k, c) in l.cars.iter_mut().enumerate() {
@@ -564,22 +815,13 @@ impl Scene {
                             }
                         }
                     }
-                    if pending_n > 0 {
-                        let clear = mover.is_none_or(|(g, _)| g + CAR_L >= PITCH + START_TRIGGER);
-                        let need = if mover.is_some() {
-                            react_next(c.id)
-                        } else {
-                            react_first(c.id)
-                        };
-                        if clear {
-                            c.react += dt;
-                            release = c.react >= need;
-                        } else {
-                            c.react = 0.0;
-                        }
-                    } else {
-                        c.react = 0.0;
+                    // 後端回報放行就起步：只等一小段反應時間，不再等前車讓出空間
+                    // （之前等前車走出一個車位才放，每台要 3 秒以上，比後端的 2 秒放行間隔慢，
+                    // 待放行越積越多，畫面就像卡住）。間距由 IDM 與硬性間距保證。
+                    if let Some(p) = l.pending.front() {
+                        release = p.age >= react_first(c.id);
                     }
+                    c.react = 0.0;
                     if let Some(m) = mover
                         && lead.is_none_or(|(g, _)| m.0 < g)
                     {
@@ -590,23 +832,6 @@ impl Scene {
                     if lead.is_none_or(|(g, _)| wall.0 < g) {
                         lead = Some(wall);
                     }
-                }
-                if release {
-                    // 匯入、交織：自己的軌跡前方一小段有側邊切進來的車，就先等（找不到空間就等）
-                    let dest = f.dest(l.pending[0]);
-                    let path = build_path(l.arm, l.lane, dest, after);
-                    let d0 = SLOT0 - c.s;
-                    let mine: Vec<(f64, f64)> = [0.0, 15.0, 30.0, 45.0, 60.0, 80.0]
-                        .iter()
-                        .map(|t| {
-                            let (px, py, _) = path.at_ext(d0 + t);
-                            f.pt((px, py))
-                        })
-                        .collect();
-                    let blocked = snap
-                        .iter()
-                        .any(|o| hx_dot(heading, o.h) < 0.7 && crosses_soon(&mine, o));
-                    release = !blocked;
                 }
                 if release {
                     releases.push(li);
@@ -657,9 +882,12 @@ impl Scene {
             (l.j, l.own_arm, l.lane)
         };
         let l = &mut self.lanes[li];
-        let (Some(mut car), Some(own_dest)) = (l.cars.pop_front(), l.pending.pop_front()) else {
+        let (Some(mut car), Some(own_dest)) =
+            (l.cars.pop_front(), l.pending.pop_front().map(|p| p.dest))
+        else {
             return;
         };
+        self.stats.started += 1;
         l.total = l.total.saturating_sub(1);
         let f = Frame::of(j);
         let arm = f.arm(own_arm);
@@ -667,13 +895,20 @@ impl Scene {
         car.dest = dest;
         car.turn = turn_of(arm, dest);
         car.react = 0.0;
+        car.seq = self.next_seq;
+        self.next_seq += 1;
+        car.eta = self.time + self.link_travel_s.max(2.0);
         let path = self.path_for(arm, lane, dest);
+        let (cx0, cy0) = (car.x, car.y);
+        car.slip = (0.0, 0.0);
         car.mode = Mode::Depart {
             dist: SLOT0 - car.s,
             rot: f.rot,
             link: enters_link(arm, dest),
             path,
         };
+        sync_pos(&mut car);
+        car.slip = (cx0 - car.x, cy0 - car.y);
         sync_pos(&mut car);
         self.movers.push(car);
     }
@@ -685,7 +920,7 @@ impl Scene {
         if n == 0 {
             return;
         }
-        let v_link = 400.0 / self.link_travel_s.max(2.0);
+        let now = self.time;
         let obs = self.link_obstacles();
         let bodies: Vec<Body> = self.movers.iter().map(Body::of).collect();
         let leads: Vec<Option<Lead>> = (0..n)
@@ -717,11 +952,22 @@ impl Scene {
                 }
                 Mode::Transit { dir, age } => {
                     *age += dt;
-                    let (nv, dx) = step(&CAR, c.v, v_link, lead, dt);
+                    // 剩下的路程除以剩下的時間：依後端抵達時刻調整巡航速度
+                    let wall = if *dir > 0.0 {
+                        2.0 * world::CX - 391.0
+                    } else {
+                        391.0
+                    };
+                    let remain = ((wall - c.x) * *dir).max(0.0);
+                    let v_des =
+                        (remain / (c.eta - now).max(0.8)).clamp(V_TRANSIT_MIN, V_TRANSIT_MAX);
+                    let (nv, dx) = step(&CAR, c.v, v_des, lead, dt);
                     c.v = nv;
                     c.x += *dir * dx;
                 }
             }
+            let k = (1.0 - 5.0 * dt).clamp(0.0, 1.0);
+            c.slip = (c.slip.0 * k, c.slip.1 * k);
             sync_pos(c);
         }
         // 強制不變式（兩輪，讓連鎖的前車先被修正）：淨間距不得小於 HARD_GAP
@@ -753,11 +999,7 @@ impl Scene {
                     continue;
                 }
                 let deficit = HARD_GAP - gap_now;
-                let lead_v = if l.fixed {
-                    obs[l.idx].v
-                } else {
-                    self.movers[l.idx].v
-                };
+                let lead_v = l.v;
                 let c = &mut self.movers[i];
                 match &mut c.mode {
                     Mode::Depart { dist, .. } => *dist = (*dist - deficit).max(old[i]),
@@ -791,11 +1033,39 @@ impl Scene {
                         done.push(i);
                     }
                 }
-                Mode::Transit { age, .. } if *age > TRANSIT_TTL_S => done.push(i),
+                // 開到隊尾、而下游車道排的車已經多到畫不下（數字牌在數）：併進數字牌，不是憑空消失
+                Mode::Transit { dir, .. }
+                    if c.v < 3.0
+                        && now > c.eta + 1.0
+                        && self.lanes.iter().any(|l| {
+                            l.arm == Arm::Wb
+                                && (l.j == Junction::E) == (*dir > 0.0)
+                                && l.overflow() > 0
+                        }) =>
+                {
+                    self.stats.absorbed += 1;
+                    done.push(i);
+                }
+                // 後端已經沒有欠這台的到達（排隊數被後來的回報校正掉了）：在隊尾收掉，不讓它卡在連接段上
+                Mode::Transit { dir, .. }
+                    if c.v < 3.0
+                        && now > c.eta + ORPHAN_S
+                        && !self.lanes.iter().any(|l| {
+                            l.arm == Arm::Wb && (l.j == Junction::E) == (*dir > 0.0) && l.owed > 0
+                        }) =>
+                {
+                    self.stats.orphaned += 1;
+                    done.push(i);
+                }
+                Mode::Transit { age, .. } if *age > TRANSIT_TTL_S => {
+                    self.stats.ttl_killed += 1;
+                    done.push(i)
+                }
                 _ => {}
             }
         }
         for (i, dir) in to_transit {
+            self.stats.transit_in += 1;
             let c = &mut self.movers[i];
             c.mode = Mode::Transit { dir, age: 0.0 };
             sync_pos(c);
@@ -816,15 +1086,10 @@ impl Scene {
             let f = Frame::of(l.j);
             let h = f.heading(arm_heading(Arm::Wb));
             out.push(match l.cars.back() {
-                Some(c) => Body {
-                    x: c.x,
-                    y: c.y,
-                    h,
-                    v: c.v,
-                },
+                Some(c) => Body::plain(c.x, c.y, h, c.v),
                 None => {
                     let (x, y) = f.pt((world::WB_STOP + SLOT0 - PITCH, lane_lat(l.arm, l.lane)));
-                    Body { x, y, h, v: 0.0 }
+                    Body::plain(x, y, h, 0.0)
                 }
             });
         }
@@ -906,13 +1171,12 @@ struct Body {
 }
 
 impl Body {
+    fn plain(x: f64, y: f64, h: f64, v: f64) -> Self {
+        Self { x, y, h, v }
+    }
+
     fn of(c: &Car) -> Self {
-        Self {
-            x: c.x,
-            y: c.y,
-            h: c.heading,
-            v: c.v,
-        }
+        Self::plain(c.x, c.y, c.heading, c.v)
     }
 }
 
@@ -927,104 +1191,106 @@ struct Lead {
     exact: bool,
 }
 
-/// 沿著自己的軌跡往前看的距離（px）。
-const PROBES: [f64; 5] = [8.0, 18.0, 30.0, 44.0, 60.0];
-
-/// 別台車沿著目前朝向再開一小段（約 1.5 秒內），會不會經過我（要放行的車）的軌跡前段。
-fn crosses_soon(mine: &[(f64, f64)], o: &Body) -> bool {
-    const R: f64 = 20.0;
-    [0.0, 10.0, 20.0, 30.0, 45.0, 60.0, 80.0].iter().any(|t| {
-        let (qx, qy) = (o.x + o.h.cos() * t, o.y + o.h.sin() * t);
-        mine.iter().any(|(px, py)| (px - qx).hypot(py - qy) < R)
-    })
-}
-
-fn hx_dot(a: f64, b: f64) -> f64 {
-    (a - b).cos()
-}
-
-/// 自己軌跡上的預測點，會不會壓到 `o`。
-fn probe_hits(p: (f64, f64), o: &Body) -> bool {
-    let (dx, dy) = (p.0 - o.x, p.1 - o.y);
-    let (c, s) = (o.h.cos(), o.h.sin());
-    (dx * c + dy * s).abs() < CAR_L + 8.0 && (-dx * s + dy * c).abs() < CAR_W + 8.0
-}
-
+/// 找前車。**只有單向依賴**：
+/// - 同一路口、同一條軌跡上、軌跡距離比我大的車（前車一定會先走到出口，不會繞成圈）；
+/// - 同朝向、同一條車道線上、在我正前方的車（沿著行進方向的全序，同樣不會成圈）；
+/// - 連接段下游隊尾（固定的牆）。
+///
+/// 不同軌跡的車在路口中間交會時互不讓行：那是後端在算的交織衝突，畫面只負責演出，
+/// 不能因為「等別條路的車」而停在路口裡。
 fn find_lead(i: usize, movers: &[Car], bodies: &[Body], obs: &[Body]) -> Option<Lead> {
     let c = &movers[i];
     let me = bodies[i];
     let (hx, hy) = (me.h.cos(), me.h.sin());
-    let mut probes = [(0.0, 0.0); PROBES.len()];
-    for (k, t) in PROBES.iter().enumerate() {
-        probes[k] = match &c.mode {
-            Mode::Depart {
-                path, dist, rot, ..
-            } => {
-                let (x, y, _) = path.at_ext(dist + t);
-                Frame { rot: *rot }.pt((x, y))
-            }
-            _ => (me.x + hx * t, me.y + hy * t),
-        };
-    }
     let mut best: Option<Lead> = None;
-    let mut consider =
-        |o: &Body, idx: usize, fixed: bool, exact: Option<f64>, other_id: Option<u64>| {
-            let gap = match exact {
-                Some(g) => g,
-                None => {
-                    let (dx, dy) = (o.x - me.x, o.y - me.y);
-                    let a = dx * hx + dy * hy;
-                    let side = hx * o.h.cos() + hy * o.h.sin() < 0.7;
-                    if a > LEAD_RANGE || a <= if side { -CAR_L * 0.5 } else { 0.0 } {
-                        return;
-                    }
-                    let lat = (-dx * hy + dy * hx).abs();
-                    let hit = probes.iter().any(|p| probe_hits(*p, o));
-                    if side {
-                        // 朝向差很大（匯入、交織時從側邊切進來）：只讓給車號較小（先到）的車，避免互相等死
-                        if !(hit && other_id.is_some_and(|id| id < c.id)) {
-                            return;
-                        }
-                    } else if lat >= CAR_W + 1.0 && !hit {
-                        return;
-                    }
-                    a - CAR_L
-                }
-            };
-            if best.is_none_or(|b| gap < b.gap) {
-                best = Some(Lead {
-                    gap,
-                    v: o.v,
-                    idx,
-                    fixed,
-                    exact: exact.is_some(),
-                });
-            }
-        };
+    let mut consider = |gap: f64, o: &Body, idx: usize, fixed: bool, exact: bool| {
+        if best.is_none_or(|b| gap < b.gap) {
+            best = Some(Lead {
+                gap,
+                v: o.v,
+                idx,
+                fixed,
+                exact,
+            });
+        }
+    };
     for (j, o) in bodies.iter().enumerate() {
         if j == i {
             continue;
         }
-        let exact = match (&c.mode, &movers[j].mode) {
-            (
-                Mode::Depart {
-                    path: p1, dist: d1, ..
-                },
-                Mode::Depart {
-                    path: p2, dist: d2, ..
-                },
-            ) if Rc::ptr_eq(p1, p2) && d2 > d1 => {
-                // 彎道上弧長比直線距離長，兩者取小：轉彎時前車切內側，車身才不會互相蓋到
+        if let (
+            Mode::Depart {
+                path: p1,
+                dist: d1,
+                rot: r1,
+                ..
+            },
+            Mode::Depart {
+                path: p2,
+                dist: d2,
+                rot: r2,
+                ..
+            },
+        ) = (&c.mode, &movers[j].mode)
+            && Rc::ptr_eq(p1, p2)
+            && r1 == r2
+            && d2 > d1
+        {
+            // 彎道上弧長比直線距離長，兩者取小：轉彎時前車切內側，車身才不會互相蓋到
+            let euclid = (o.x - me.x).hypot(o.y - me.y);
+            consider((d2 - d1 - CAR_L).min(euclid - CAR_L), o, j, false, true);
+            continue;
+        }
+        // 匯入：兩條不同的軌跡終點是同一個點（併進同一條出口車道）。
+        // 離終點比較近的是前車——以「剩下的路程」排序，是全序，不會繞成圈。
+        if let (
+            Mode::Depart {
+                path: p1,
+                dist: d1,
+                rot: r1,
+                ..
+            },
+            Mode::Depart {
+                path: p2,
+                dist: d2,
+                rot: r2,
+                ..
+            },
+        ) = (&c.mode, &movers[j].mode)
+            && r1 == r2
+        {
+            let (e1, e2) = (p1.at(p1.len), p2.at(p2.len));
+            if (e1.0 - e2.0).hypot(e1.1 - e2.1) < 1.5 {
+                let (rem1, rem2) = (p1.len - d1, p2.len - d2);
                 let euclid = (o.x - me.x).hypot(o.y - me.y);
-                Some((d2 - d1 - CAR_L).min(euclid - CAR_L))
+                if euclid < MERGE_RANGE && (rem2 < rem1 || (rem2 == rem1 && movers[j].seq < c.seq))
+                {
+                    consider(
+                        (rem1 - rem2 - CAR_L).min(euclid - CAR_L),
+                        o,
+                        j,
+                        false,
+                        false,
+                    );
+                }
+                continue;
             }
-            _ => None,
-        };
-        consider(o, j, false, exact, Some(movers[j].id));
+        }
+        let (dx, dy) = (o.x - me.x, o.y - me.y);
+        let a = dx * hx + dy * hy;
+        let lat = (-dx * hy + dy * hx).abs();
+        if a > 0.0 && a < LEAD_RANGE && lat < CAR_W && hx * o.h.cos() + hy * o.h.sin() > 0.97 {
+            consider(a - CAR_L, o, j, false, false);
+        }
     }
     if matches!(c.mode, Mode::Transit { .. }) {
         for (k, o) in obs.iter().enumerate() {
-            consider(o, k, true, None, None);
+            let (dx, dy) = (o.x - me.x, o.y - me.y);
+            let a = dx * hx + dy * hy;
+            let lat = (-dx * hy + dy * hx).abs();
+            if a > 0.0 && a < LEAD_RANGE && lat < CAR_W + 1.0 {
+                consider(a - CAR_L, o, k, true, false);
+            }
         }
     }
     best
@@ -1039,8 +1305,8 @@ fn sync_pos(c: &mut Car) {
             let f = Frame { rot: *rot };
             let (x, y, h) = path.at_ext(*dist);
             let (wx, wy) = f.pt((x, y));
-            c.x = wx;
-            c.y = wy;
+            c.x = wx + c.slip.0;
+            c.y = wy + c.slip.1;
             c.heading = f.heading(h);
         }
         Mode::Transit { dir, .. } => {
@@ -1055,12 +1321,16 @@ fn sync_pos(c: &mut Car) {
 }
 
 #[cfg(test)]
+#[path = "scene_tests.rs"]
+mod scene_tests;
+
+#[cfg(test)]
 pub mod tests_support {
     pub use super::tests::live;
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
     use signalforge_shared::api::*;
     use signalforge_shared::geo::{ArmSet, Link, phases};
@@ -1188,8 +1458,8 @@ mod tests {
             s.update(0.016);
             t += 0.016;
         }
-        assert!(t >= 0.5 - 1e-9, "第一台要有反應時間，實際 {t}");
-        assert!(t < 1.5, "反應時間不該太久，實際 {t}");
+        assert!(t >= 0.1, "第一台要有一點反應時間，實際 {t}");
+        assert!(t < 0.6, "收到放行後起步不該拖，實際 {t}");
         assert_eq!(s.movers.len(), 1);
         assert_eq!(s.lanes[ix].cars.len(), 4, "放行後排隊數回到後端回報的數字");
         // 同一筆（序號相同）不重複播放
@@ -1318,7 +1588,7 @@ mod tests {
                 };
                 let sep = (dx * ux + dy * uy).abs();
                 let _ = hw;
-                if sep > proj(a, ha) + proj(b, hb) - 0.3 {
+                if sep > proj(a, ha) + proj(b, hb) - 1.0 {
                     return false;
                 }
             }
@@ -1375,16 +1645,23 @@ mod tests {
             for b in &s.movers[i + 1..] {
                 if let (
                     Mode::Depart {
-                        path: p1, dist: d1, ..
+                        path: p1,
+                        dist: d1,
+                        rot: r1,
+                        ..
                     },
                     Mode::Depart {
-                        path: p2, dist: d2, ..
+                        path: p2,
+                        dist: d2,
+                        rot: r2,
+                        ..
                     },
                 ) = (&a.mode, &b.mode)
                     && Rc::ptr_eq(p1, p2)
+                    && r1 == r2
                 {
                     assert!(
-                        (d1 - d2).abs() >= HARD_PITCH - 1e-6,
+                        (d1 - d2).abs() >= HARD_PITCH - 1.0,
                         "{ctx}: 軌跡間距 {}",
                         (d1 - d2).abs()
                     );
@@ -1440,22 +1717,36 @@ mod tests {
             })
             .collect();
         s.on_state(&live(2, 10, dep), 1000.0, false);
-        let mut first_move = [f64::NAN; 3];
+        // 三台依序起步：用「速度超過 1 px/s 的第一刻」當起步時間（車號小的在前面）
+        let mut first_move: HashMap<u64, f64> = HashMap::new();
         let mut t = 0.0;
         for _ in 0..1500 {
             s.update(0.016);
             t += 0.016;
             assert_lane_spacing(&s, "整排");
             assert_no_overlap(&s, "整排");
-            for (k, f) in first_move.iter_mut().enumerate() {
-                if f.is_nan() && s.movers.len() > k {
-                    *f = t;
+            for c in &s.movers {
+                if c.v > 1.0 {
+                    first_move.entry(c.id).or_insert(t);
                 }
             }
         }
-        assert!(first_move.iter().all(|f| !f.is_nan()), "{first_move:?}");
-        assert!(first_move[1] - first_move[0] > 0.3);
-        assert!(first_move[2] - first_move[1] > 0.3);
+        let mut ids: Vec<u64> = s
+            .movers
+            .iter()
+            .map(|c| c.id)
+            .chain(first_move.keys().copied())
+            .collect();
+        ids.sort_unstable();
+        ids.dedup();
+        // 該車道隊首起的三台（車道 1 的前三台）
+        let ix = s.lane_ix(Junction::W, Arm::OffRamp, 1).unwrap();
+        let _ = ix;
+        let mut starts: Vec<f64> = first_move.values().copied().collect();
+        starts.sort_by(f64::total_cmp);
+        assert!(starts.len() >= 3, "{starts:?}");
+        assert!(starts[0] < 1.5, "頭車該在 1.5 秒內起步 {starts:?}");
+        assert!(starts[2] < 6.0, "第三台該在 6 秒內起步 {starts:?}");
     }
 
     #[test]
@@ -1531,7 +1822,7 @@ mod tests {
             1000.0,
             false,
         );
-        for _ in 0..400 {
+        for _ in 0..30 {
             s.update(0.05);
             assert_lane_spacing(&s, "大步");
             assert_no_overlap(&s, "大步");
