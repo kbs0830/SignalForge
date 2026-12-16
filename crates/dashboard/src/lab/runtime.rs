@@ -10,13 +10,15 @@ use leptos::html;
 use leptos::prelude::*;
 use signalforge_shared::lab::LabSim;
 use signalforge_shared::lab::map::VehicleKind;
-use signalforge_shared::lab::micro::LabFrame;
+use signalforge_shared::lab::micro::{LabFrame, VehFrame};
+use signalforge_shared::lab::params::DT;
 
 use super::form::SpecForm;
 use super::gap::Tally;
+use super::motion::{DrawVeh, Motion, NodeGeo};
 use super::pairs::{self, DEFAULT_PRESET, Focus, LIVE_SEED, Peak, Side};
 use super::raf;
-use super::render::{FLASH_MS, Flash, Present, RScene, conflict_spot};
+use super::render::{Dynamic, FLASH_MS, Flash, Present, RScene, conflict_spot};
 use crate::anim::perf_now;
 use crate::gesture::{self, ViewSig};
 use crate::gfx::{context_2d, fit_canvas};
@@ -31,9 +33,17 @@ const LIVE_EVERY_MS: f64 = 400.0;
 struct One {
     sim: LabSim,
     scene: RScene,
+    /// 最新一步的快照；`prev` 是它前一步（0.1 模擬秒前）的車，補間用。
     frame: Option<LabFrame>,
-    last_conflicts: u32,
+    prev: Vec<VehFrame>,
+    /// 到目前為止要求模擬前進的總時間；與模擬時間的差就是還沒湊滿一步的餘數。
+    req_t: f64,
+    motion: Motion,
+    nodes: Vec<NodeGeo>,
     flashes: Vec<Flash>,
+    last_conflicts: u32,
+    /// 這一幀的時間戳（毫秒），衝突標記的出生時間用。
+    now_ms: f64,
 }
 
 pub struct LabRt {
@@ -68,6 +78,60 @@ impl LabRt {
         self.draw_ms = FrameStats::default();
         self.fps.restart();
         self.last_live = 0.0;
+    }
+}
+
+impl One {
+    /// 模擬前進 `adv` 秒。步內分兩段，是為了在「最後一步」之前留一張快照給補間用；
+    /// 總前進量不變（`LabSim::step` 只看累計時間），模擬結果與一次 `step(adv)` 完全相同。
+    fn advance(&mut self, adv: f64) {
+        let t0 = self.sim.time();
+        let ticks = ((self.req_t + adv - t0 + 1e-9) / DT).floor();
+        self.req_t += adv;
+        let mut mid: Option<Vec<VehFrame>> = None;
+        if ticks >= 2.0 {
+            self.sim.step(adv - DT);
+            mid = Some(self.sim.snapshot().vehicles);
+            self.sim.step(DT);
+        } else {
+            self.sim.step(adv);
+        }
+        if self.sim.time() > t0 + 1e-9 {
+            let old = self.frame.take().map(|f| f.vehicles);
+            self.prev = mid.or(old).unwrap_or_default();
+            self.take_frame();
+        }
+    }
+
+    /// 取最新快照；衝突次數增加時標出那一刻最像衝突的一對車。
+    fn take_frame(&mut self) {
+        let fr = self.sim.snapshot();
+        if fr.conflicts > self.last_conflicts
+            && let Some((x, y)) = conflict_spot(&fr.vehicles)
+        {
+            self.flashes.push(Flash {
+                x,
+                y,
+                born_ms: self.now_ms,
+            });
+        }
+        self.last_conflicts = fr.conflicts;
+        self.frame = Some(fr);
+    }
+
+    /// 這一幀要畫的車：兩步之間補間。
+    fn draw_vehicles(&mut self) -> Vec<DrawVeh> {
+        let Some(fr) = self.frame.as_ref() else {
+            return Vec::new();
+        };
+        let frac = ((self.req_t - self.sim.time()) / DT).clamp(0.0, 1.0);
+        let prev: &[VehFrame] = if self.prev.is_empty() {
+            &fr.vehicles
+        } else {
+            &self.prev
+        };
+        self.motion
+            .blend(prev, &fr.vehicles, fr.t, frac, &self.nodes)
     }
 }
 
@@ -231,14 +295,20 @@ impl SimCtl {
                 match LabSim::new(&def.map, &demand, LIVE_SEED) {
                     Ok(sim) => {
                         let scene = RScene::new(&demand, sim.layout());
+                        let scene_nodes = scene.node_geos();
                         titles.names[i].clone_from(&def.label);
                         titles.present[i] = scene.present;
                         r.sides[i] = Some(One {
                             sim,
                             scene,
                             frame: None,
-                            last_conflicts: 0,
+                            prev: Vec::new(),
+                            req_t: 0.0,
+                            motion: Motion::default(),
+                            nodes: scene_nodes,
                             flashes: Vec::new(),
+                            last_conflicts: 0,
+                            now_ms: 0.0,
                         });
                     }
                     Err(e) => err = Some(e.0),
@@ -291,30 +361,32 @@ impl SimCtl {
             let s0 = perf_now();
             if !paused {
                 for one in r.sides.iter_mut().flatten() {
-                    one.sim.step(dt * speed);
+                    one.now_ms = ts;
+                    one.advance(dt * speed);
                 }
             }
             let s1 = perf_now();
             for one in r.sides.iter_mut().flatten() {
-                if !paused || one.frame.is_none() {
-                    let fr = one.sim.snapshot();
-                    // 衝突次數增加：標出那一刻最像衝突的一對車
-                    if fr.conflicts > one.last_conflicts
-                        && let Some((x, y)) = conflict_spot(&fr.vehicles)
-                    {
-                        one.flashes.push(Flash { x, y, born_ms: ts });
-                    }
-                    one.last_conflicts = fr.conflicts;
-                    one.frame = Some(fr);
+                // 還沒有快照（剛載入、或暫停時才載入）先取一張
+                if one.frame.is_none() {
+                    one.take_frame();
                 }
                 one.flashes.retain(|f| ts - f.born_ms < FLASH_MS);
             }
-            for (one, canvas) in r.sides.iter().zip(&canvases) {
-                if let (Some(one), Some(c)) = (one.as_ref(), canvas.as_ref())
-                    && let Some(fr) = one.frame.as_ref()
+            for (one, canvas) in r.sides.iter_mut().zip(&canvases) {
+                if let (Some(one), Some(c)) = (one.as_mut(), canvas.as_ref())
                     && let (Some(ctx), Some(fit)) = (context_2d(c), fit_canvas(c))
                 {
-                    one.scene.draw(&ctx, fit, uv, fr, &one.flashes, ts);
+                    let vehs = one.draw_vehicles();
+                    if let Some(fr) = one.frame.as_ref() {
+                        let dynamic = Dynamic {
+                            frame: fr,
+                            vehs: &vehs,
+                            flashes: &one.flashes,
+                            now_ms: ts,
+                        };
+                        one.scene.draw(&ctx, fit, uv, &dynamic);
+                    }
                 }
             }
             let s2 = perf_now();
@@ -407,6 +479,49 @@ mod tests {
         };
         let (off, peak) = (run(Peak::Off.factor()), run(Peak::Rush.factor()));
         assert!(peak > off, "尖峰 {peak} 離峰 {off}");
+    }
+
+    /// 補間用的分段前進不能改變模擬：同樣的前進量序列，`One::advance` 與直接 `LabSim::step` 的結果完全一樣。
+    #[test]
+    fn 分段前進與直接前進的模擬結果完全相同() {
+        for id in ["left_lane", "moto", "chongzheng"] {
+            let (a, _) = build_preset(id).unwrap();
+            let sim = LabSim::new(&a.map, &a.demand, LIVE_SEED).unwrap();
+            let scene = RScene::new(&a.demand, sim.layout());
+            let nodes = scene.node_geos();
+            let mut one = One {
+                sim,
+                scene,
+                frame: None,
+                prev: Vec::new(),
+                req_t: 0.0,
+                motion: Motion::default(),
+                nodes,
+                flashes: Vec::new(),
+                last_conflicts: 0,
+                now_ms: 0.0,
+            };
+            let mut plain = LabSim::new(&a.map, &a.demand, LIVE_SEED).unwrap();
+            // 各種每幀前進量：1×、4×、16×，加上不整除 0.1 的零頭
+            let advs = [
+                0.016, 0.0167, 0.064, 0.0671, 0.27, 0.2713, 0.0999, 0.1, 0.35,
+            ];
+            for k in 0..4000 {
+                let adv = advs[k % advs.len()];
+                one.advance(adv);
+                plain.step(adv);
+                assert!(
+                    (one.sim.time() - plain.time()).abs() < 1e-12,
+                    "{id} 第 {k} 幀"
+                );
+                if k % 400 == 399 {
+                    assert_eq!(one.sim.snapshot(), plain.snapshot(), "{id} 第 {k} 幀");
+                    assert_eq!(one.sim.metrics(), plain.metrics(), "{id} 第 {k} 幀");
+                }
+            }
+            let frac = (one.req_t - one.sim.time()) / DT;
+            assert!((0.0..1.0 + 1e-6).contains(&frac), "{id} frac={frac}");
+        }
     }
 
     #[test]

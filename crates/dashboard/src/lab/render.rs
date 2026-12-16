@@ -15,6 +15,7 @@ use signalforge_shared::lab::map::{Demand, VehicleKind};
 use signalforge_shared::lab::micro::{LabFrame, VehFrame};
 use web_sys::{CanvasRenderingContext2d, HtmlCanvasElement};
 
+use super::motion::{DrawVeh, NodeGeo};
 use crate::gfx::{Ctx2dExt, Fit, context_2d, make_canvas};
 use crate::viewctl::UserView;
 
@@ -36,10 +37,12 @@ const OUTLINE: &str = "#2B2F36";
 
 /// 人行道寬（公尺）：路面外圍多畫一圈淺色。
 const SIDEWALK_M: f64 = 2.4;
-/// 汽車的幾種低彩度顏色，依車輛編號輪流用。
-const CAR_COLORS: [&str; 6] = [
-    "#6F8196", "#8E7B6B", "#6B8A7E", "#8D8F96", "#A08B5B", "#56708F",
+/// 汽車車身色：與首頁地圖相同的一組（對應 `draw.rs` 的 `CAR_COLORS`），依車輛編號輪流用。
+const CAR_COLORS: [&str; 8] = [
+    "#D8DBDD", "#8E9AA6", "#5F7C99", "#B7A27D", "#A5655F", "#6E9783", "#8A78A0", "#464C55",
 ];
+/// 車身外框（對應 `draw.rs` 的 `CAR_OUTLINE`）。
+const CAR_OUTLINE: &str = "rgba(24,27,31,0.75)";
 const MOTO_COLOR: &str = "#C8651B";
 const BIKE_COLOR: &str = "#138F8A";
 
@@ -66,6 +69,15 @@ pub struct Present {
     pub bike_path: bool,
     pub stop_sign: bool,
     pub yield_sign: bool,
+}
+
+/// 每幀會變的東西：快照（燈號）、補間後的車、衝突標記、現在時間（毫秒）。
+#[derive(Clone, Copy)]
+pub struct Dynamic<'a> {
+    pub frame: &'a LabFrame,
+    pub vehs: &'a [DrawVeh],
+    pub flashes: &'a [Flash],
+    pub now_ms: f64,
 }
 
 /// 號誌燈（每個號誌進口一組；有左轉專用道時多一個左轉箭頭燈）。
@@ -207,6 +219,19 @@ impl RScene {
         }
     }
 
+    /// 路口的中心與半徑，方向燈判斷「快到路口了」用。
+    pub fn node_geos(&self) -> Vec<NodeGeo> {
+        self.layout
+            .nodes
+            .iter()
+            .map(|n| NodeGeo {
+                x: n.x,
+                y: n.y,
+                r: n.radius,
+            })
+            .collect()
+    }
+
     /// 預設鏡頭 (scale, tx, ty)：世界 (x, y) → 畫面 (x·scale + tx, −y·scale + ty)。
     pub fn base_camera(&self, css_w: f64, css_h: f64) -> (f64, f64, f64) {
         let (x0, y0, x1, y1) = self.region;
@@ -225,15 +250,13 @@ impl RScene {
         (s, css_w / 2.0 - cx * s, css_h / 2.0 + cy * s)
     }
 
-    pub fn draw(
-        &self,
-        ctx: &CanvasRenderingContext2d,
-        fit: Fit,
-        uv: UserView,
-        frame: &LabFrame,
-        flashes: &[Flash],
-        now_ms: f64,
-    ) {
+    pub fn draw(&self, ctx: &CanvasRenderingContext2d, fit: Fit, uv: UserView, dynamic: &Dynamic) {
+        let Dynamic {
+            frame,
+            vehs,
+            flashes,
+            now_ms,
+        } = *dynamic;
         let base = self.base_camera(fit.css_w, fit.css_h);
         let (s, tx, ty) = uv.compose(base, fit.css_w, fit.css_h);
         // 靜態底圖：鏡頭或尺寸變了才重畫
@@ -283,8 +306,8 @@ impl RScene {
         );
         ctx.set_line_join("round");
         self.draw_lamps(ctx, frame, s);
-        for v in &frame.vehicles {
-            draw_vehicle(ctx, v, s);
+        for v in vehs {
+            draw_vehicle(ctx, v, s, now_ms);
         }
         for f in flashes {
             draw_flash(ctx, f, now_ms, s);
@@ -725,12 +748,14 @@ fn draw_flash(ctx: &CanvasRenderingContext2d, f: &Flash, now_ms: f64, s: f64) {
     ctx.set_global_alpha(1.0);
 }
 
-/// 車輛外觀（公尺）：汽車是圓角長方形加深色外框、機車較小、自行車最小。
+/// 車輛外觀（公尺）：汽車有四種車型與車窗、機車有騎士與安全帽、自行車有兩個輪子。
 /// 縮得很小時把車寬加粗一點才看得到，但不超過車道寬。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Look {
     pub kind: VehicleKind,
     pub color: &'static str,
+    /// 汽車車型：0 小客車、1 休旅、2 箱型車、3 小貨車（與首頁地圖同一組）。
+    pub body: usize,
     pub width_m: f64,
     /// 實際畫的車長：機車與自行車有最小螢幕尺寸，縮小時也看得出是一台車與行進方向。
     pub len_m: f64,
@@ -738,6 +763,17 @@ pub struct Look {
 
 pub fn car_color(id: u32) -> &'static str {
     CAR_COLORS[(id as usize).wrapping_mul(7) % CAR_COLORS.len()]
+}
+
+/// 車型：比例以小客車為主（對應 `scene.rs` 的 `random_style`，同樣是為了畫面調整、不是統計值）。
+pub fn car_body(id: u32) -> usize {
+    let r = id.wrapping_mul(2_654_435_761) >> 16;
+    match r % 100 {
+        0..=61 => 0,
+        62..=81 => 1,
+        82..=92 => 2,
+        _ => 3,
+    }
 }
 
 pub fn vehicle_look(v: &VehFrame, scale: f64) -> Look {
@@ -758,77 +794,150 @@ pub fn vehicle_look(v: &VehFrame, scale: f64) -> Look {
     Look {
         kind: v.kind,
         color,
+        body: if v.kind == VehicleKind::Car {
+            car_body(v.id)
+        } else {
+            0
+        },
         width_m,
         len_m,
     }
 }
 
-fn draw_vehicle(ctx: &CanvasRenderingContext2d, v: &VehFrame, scale: f64) {
+fn ellipse(ctx: &CanvasRenderingContext2d, x: f64, y: f64, rx: f64, ry: f64) {
+    ctx.begin_path();
+    let _ = ctx.ellipse(x, y, rx, ry, 0.0, 0.0, std::f64::consts::TAU);
+}
+
+/// 汽車車身與車窗（局部座標：車頭朝 +x，原點在車身中心）。
+/// 對應 `draw.rs` 的 `paint_body`：那邊的尺寸單位是像素（車長 18），這裡換成公尺，
+/// 絕對尺寸一律乘 `u = 車長 / 18`，四種車型的車窗與車斗比例相同。
+fn paint_car_body(ctx: &CanvasRenderingContext2d, look: &Look, edge: f64, scale: f64) {
+    let (l, w) = (look.len_m, look.width_m);
+    let u = l / 18.0;
+    let r = (if look.body == 2 { 1.6 } else { 2.4 } * u).min(w * 0.3);
+    ctx.fill_rrect(look.color, -l / 2.0, -w / 2.0, l, w, r);
+    ctx.rrect_path(-l / 2.0, -w / 2.0, l, w, r);
+    ctx.set_stroke_style_str(CAR_OUTLINE);
+    ctx.set_line_width(edge);
+    ctx.stroke();
+    if scale < 3.5 {
+        return;
+    }
+    let glass = "rgba(20,26,34,0.62)";
+    let glass_back = "rgba(20,26,34,0.4)";
+    let roof = "rgba(255,255,255,0.22)";
+    let (gy, gh) = (-w / 2.0 + 1.2 * u, w - 2.4 * u);
+    match look.body {
+        1 => {
+            ctx.fill_rect_c(glass, l * 0.12, gy, l * 0.2, gh);
+            ctx.fill_rect_c(roof, -l * 0.3, gy, l * 0.42, gh);
+            ctx.fill_rect_c(glass_back, -l * 0.42, gy + 0.2 * u, l * 0.1, gh - 0.4 * u);
+        }
+        2 => {
+            ctx.fill_rect_c(glass, l * 0.24, gy, l * 0.17, gh);
+            ctx.fill_rect_c(roof, -l * 0.46, -w / 2.0 + 0.9 * u, l * 0.68, w - 1.8 * u);
+            ctx.fill_rect_c(
+                "rgba(24,27,31,0.28)",
+                -l * 0.1,
+                -w / 2.0 + 0.9 * u,
+                0.7 * u,
+                w - 1.8 * u,
+            );
+        }
+        3 => {
+            ctx.fill_rect_c(glass, l * 0.1, gy, l * 0.22, gh);
+            ctx.fill_rect_c(roof, -l * 0.06, gy, l * 0.14, gh);
+            ctx.fill_rect_c(
+                "rgba(24,27,31,0.55)",
+                -l * 0.46,
+                -w / 2.0 + 1.1 * u,
+                l * 0.36,
+                w - 2.2 * u,
+            );
+        }
+        _ => {
+            ctx.fill_rect_c(glass, l * 0.06, gy, l * 0.26, gh);
+            ctx.fill_rect_c(glass_back, -l * 0.34, gy + 0.2 * u, l * 0.2, gh - 0.4 * u);
+        }
+    }
+}
+
+/// 煞車燈、頭燈、方向燈（對應 `draw.rs` 的 `paint_car`）。局部座標同 `paint_car_body`。
+fn paint_car_lights(ctx: &CanvasRenderingContext2d, look: &Look, v: &DrawVeh, now_ms: f64) {
+    let (l, w) = (look.len_m, look.width_m);
+    let u = l / 18.0;
+    let (tail, tw) = if v.brake {
+        ("#FF3B3B", 2.2 * u)
+    } else {
+        ("#8E2A30", 1.6 * u)
+    };
+    for sy in [-w / 2.0 + 0.6 * u, w / 2.0 - 2.6 * u] {
+        ctx.fill_rect_c(tail, -l / 2.0, sy, tw, 2.0 * u);
+        ctx.fill_rect_c("#FFF3B0", l / 2.0 - 1.4 * u, sy, 1.4 * u, 2.0 * u);
+    }
+    if v.blink != 0 && (now_ms / 1000.0 * 2.6) % 1.0 < 0.5 {
+        // 世界座標 y 向上：車的左手邊是 +y
+        let sy = f64::from(v.blink) * (w / 2.0 - 1.2 * u);
+        ctx.fill_circle("#FFA51F", l / 2.0 - 1.0 * u, sy, 1.9 * u);
+        ctx.fill_circle("#FFA51F", -l / 2.0 + 1.0 * u, sy, 1.5 * u);
+    }
+}
+
+fn draw_vehicle(ctx: &CanvasRenderingContext2d, dv: &DrawVeh, scale: f64, now_ms: f64) {
+    let v = &dv.v;
     let look = vehicle_look(v, scale);
-    let l = look.len_m;
-    let w = look.width_m;
+    let (l, w) = (look.len_m, look.width_m);
     let edge = (1.0 / scale).max(0.1);
     ctx.save();
+    if dv.alpha < 1.0 {
+        ctx.set_global_alpha(dv.alpha);
+    }
+    // (x, y) 是車頭位置，車身往後；下面改用車身中心當原點
     let _ = ctx.translate(v.x, v.y);
     let _ = ctx.rotate(v.heading_deg.to_radians());
-    // (x, y) 是車頭位置，車身往後
+    let _ = ctx.translate(-l / 2.0, 0.0);
     match look.kind {
         VehicleKind::Car => {
-            ctx.rrect_path(-l, -w / 2.0, l, w, w * 0.22);
-            ctx.set_fill_style_str(look.color);
-            ctx.fill();
-            ctx.set_stroke_style_str(OUTLINE);
-            ctx.set_line_width(edge);
-            ctx.stroke();
-            if scale >= 6.0 {
-                // 擋風玻璃
-                ctx.fill_rect_c(
-                    "rgba(36,39,43,0.55)",
-                    -l * 0.38,
-                    -w * 0.38,
-                    l * 0.2,
-                    w * 0.76,
-                );
-            }
-            if v.accel < -1.0 {
-                ctx.fill_rect_c(LAMP_RED, -l, -w / 2.0, l * 0.1, w);
-            }
+            paint_car_body(ctx, &look, edge, scale);
+            paint_car_lights(ctx, &look, dv, now_ms);
         }
         VehicleKind::Motorcycle => {
-            ctx.rrect_path(-l, -w / 2.0, l, w, w / 2.0);
+            // 車身窄、騎士肩膀比車身寬，白色安全帽在中段，車頭一盞黃燈、車尾一盞紅燈
+            ctx.rrect_path(-l / 2.0, -w * 0.2, l, w * 0.4, w * 0.2);
             ctx.set_fill_style_str(look.color);
             ctx.fill();
-            ctx.set_stroke_style_str(OUTLINE);
-            ctx.set_line_width(edge * 1.3);
-            ctx.stroke();
-            // 騎士（白色安全帽）在車身中段，車頭那端有一個深色三角表示行進方向
-            ctx.fill_circle("#FFFFFF", -l * 0.45, 0.0, w * 0.33);
-            ctx.set_fill_style_str(OUTLINE);
-            ctx.begin_path();
-            ctx.move_to(0.0, 0.0);
-            ctx.line_to(-l * 0.28, -w * 0.28);
-            ctx.line_to(-l * 0.28, w * 0.28);
-            ctx.close_path();
-            ctx.fill();
-            if v.accel < -1.0 {
-                ctx.fill_circle(LAMP_RED, -l + w * 0.2, 0.0, w * 0.2);
-            }
-        }
-        VehicleKind::Bicycle => {
-            ctx.rrect_path(-l, -w * 0.35, l, w * 0.7, w * 0.35);
-            ctx.set_fill_style_str(look.color);
-            ctx.fill();
-            ctx.set_stroke_style_str(OUTLINE);
+            ctx.set_stroke_style_str(CAR_OUTLINE);
             ctx.set_line_width(edge * 1.2);
             ctx.stroke();
-            ctx.fill_circle("#FFFFFF", -l * 0.5, 0.0, w * 0.3);
-            ctx.set_fill_style_str(OUTLINE);
-            ctx.begin_path();
-            ctx.move_to(0.0, 0.0);
-            ctx.line_to(-l * 0.25, -w * 0.25);
-            ctx.line_to(-l * 0.25, w * 0.25);
-            ctx.close_path();
+            ctx.fill_rect_c(CAR_OUTLINE, l * 0.14, -w * 0.46, w * 0.12, w * 0.92);
+            ellipse(ctx, -l * 0.05, 0.0, l * 0.16, w * 0.42);
+            ctx.set_fill_style_str("#2B2F36");
             ctx.fill();
+            ctx.fill_circle("#FFFFFF", -l * 0.03, 0.0, w * 0.26);
+            ctx.fill_circle("#FFF3B0", l / 2.0 - w * 0.1, 0.0, w * 0.14);
+            ctx.fill_circle(
+                if dv.brake { "#FF3B3B" } else { "#8E2A30" },
+                -l / 2.0 + w * 0.1,
+                0.0,
+                w * 0.16,
+            );
+        }
+        VehicleKind::Bicycle => {
+            // 兩個細輪子、一根車架、青色外套的騎士與白色安全帽
+            let wl = l * 0.3;
+            for x in [-l / 2.0, l / 2.0 - wl] {
+                ctx.fill_rrect(CAR_OUTLINE, x, -w * 0.12, wl, w * 0.24, w * 0.12);
+            }
+            ctx.fill_rect_c("#5A5F66", -l * 0.2, -w * 0.04, l * 0.4, w * 0.08);
+            ctx.fill_rect_c(CAR_OUTLINE, l * 0.2, -w * 0.4, w * 0.1, w * 0.8);
+            ellipse(ctx, -l * 0.05, 0.0, l * 0.14, w * 0.36);
+            ctx.set_fill_style_str(look.color);
+            ctx.fill();
+            ctx.set_stroke_style_str(CAR_OUTLINE);
+            ctx.set_line_width(edge);
+            ctx.stroke();
+            ctx.fill_circle("#FFFFFF", -l * 0.02, 0.0, w * 0.24);
         }
     }
     ctx.restore();
