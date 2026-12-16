@@ -373,7 +373,7 @@ pub fn KpiBand() -> impl IntoView {
         _ => "同一秒兩個來向各有一台交織動線的車駛離計一次",
     });
     view! {
-        <section class="blk mt-12" aria-label="即時數據">
+        <section class="blk mt-8" aria-label="即時數據">
             <dl class="grid grid-cols-2 gap-x-6 gap-y-5 pt-2 lg:grid-cols-[repeat(5,minmax(0,1fr))_15rem]">
                 <Kpi label="西側排隊" value=q(0) unit="輛" tip="西側路口各進入車道的排隊車輛總數" />
                 <Kpi label="東側排隊" value=q(1) unit="輛" tip="東側路口各進入車道的排隊車輛總數" />
@@ -811,7 +811,8 @@ pub fn EventsPanel() -> impl IntoView {
             >
                 <ul class="mt-1 border-t border-kerb">
                     {move || {
-                        events.with(|v| v.iter().take(4).cloned().map(event_row).collect_view())
+                        // 只列 2 筆：桌機上這一欄不能比地圖高，否則事件一多就把下面的數字帶擠出第一屏
+                        events.with(|v| v.iter().take(2).cloned().map(event_row).collect_view())
                     }}
                 </ul>
                 <details class="fold">

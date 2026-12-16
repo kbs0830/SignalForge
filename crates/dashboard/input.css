@@ -428,6 +428,11 @@
     aspect-ratio: 1 / 1;
   }
   @media (min-width: 1024px) {
+    /* 桌機：地圖高度讓出頁首與下方數字帶的位置，視窗較矮時地圖縮一點，排隊與等待的數字仍留在第一屏。
+       下限 34rem：再矮就是右邊控制欄比地圖高，地圖縮了數字帶也上不來，不必白縮 */
+    .map-wrap {
+      max-height: max(calc(100svh - 17.5rem), 34rem);
+    }
     .map-wrap.map-zoom {
       aspect-ratio: 5 / 3;
     }
