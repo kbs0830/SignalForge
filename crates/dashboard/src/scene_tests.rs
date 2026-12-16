@@ -56,6 +56,9 @@ impl Backend {
         let out = self.sim.tick(&signals);
         self.seq += 1;
         let mut st = live(self.seq, 0, vec![]);
+        for j in Junction::ALL {
+            st.intersections[j.index()].release = Self::release(t, j);
+        }
         st.server_ms = u64::from(self.seq) * 1000;
         for j in Junction::ALL {
             let queues = self.sim.lane_queues(j);
@@ -211,12 +214,16 @@ fn run_scaled(seed: u64, scenario: Scenario, secs: u32, k: f64) -> (Scene, Backe
                 }
                 overlap_since = now_pairs;
             }
-            // ---- 隊首不得越過停止線（沒有待放行時）
+            // ---- 沒有待放行時，隊首最遠只能預先爬到斑馬線遠端（車頭不超過斑馬線）
             for l in &s.lanes {
                 if l.pending.is_empty()
                     && let Some(c) = l.cars.front()
                 {
-                    assert!(c.s >= SLOT0 - 2.1, "t={now:.1}: 隊首越線 s={:.1}", c.s);
+                    assert!(
+                        c.s >= PRESTART_FLOOR - 4.0,
+                        "t={now:.1}: 隊首越過斑馬線 s={:.1} {:?}.{:?}L{} v={:.1} amb={} total={} owed={} cars={}",
+                        c.s, l.j, l.own_arm, l.lane, c.v, c.amb, l.total, l.owed, l.cars.len()
+                    );
                 }
             }
             // ---- 逐車：不倒退、不瞬移、路口內不滯留
@@ -444,7 +451,7 @@ fn 畫面通過的車數追得上後端_累計差距有界() {
     );
     // 長時間累計：已演出 ＋ 積壓 ＝ 後端回報
     assert_eq!(
-        s.stats.started + s.stats.backlog(),
+        s.stats.started - s.stats.through + s.stats.backlog(),
         s.stats.reported,
         "{:?}",
         s.stats
@@ -649,7 +656,7 @@ fn 長跑檢查(seed: u64, scenario: Scenario, secs: u32, k: f64) {
     assert_eq!(s.stats.ttl_killed, 0, "{:?}", s.stats);
     // 收掉的車只能是少數（連接段上後端不再欠到達的車）
     assert!(
-        s.stats.orphaned * 100 <= s.stats.transit_in.max(1) * 12,
+        s.stats.orphaned * 100 <= s.stats.transit_in.max(1) * 5,
         "收掉太多：{:?}",
         s.stats
     );
@@ -678,4 +685,48 @@ fn 四倍速_同樣的性質成立() {
 #[test]
 fn 八倍速_同樣的性質成立() {
     長跑檢查(22, Scenario::Surge, 300, 8.0);
+}
+
+/// 預先起步：綠燈亮後 1 模擬秒內，隊首就開始往前爬。
+/// 沒有放行回報時，車頭最遠爬到斑馬線遠端，不進路口。
+#[test]
+fn 預先起步_轉綠後一秒內隊首有位移_沒有回報不越過斑馬線() {
+    for k in [1.0_f64, 4.0, 8.0] {
+        let mut s = Scene::new();
+        s.on_state(&live(1, 4, vec![]), 0.0, true);
+        let mut st = live(2, 4, vec![]);
+        st.intersections[0].release = ArmSet::from_arms(&Arm::ALL);
+        s.on_state(&st, 1000.0, false);
+        // 1 模擬秒（倍速 k 時真實時間是 1/k 秒）
+        let frames = (60.0 / k).round() as usize;
+        for _ in 0..frames {
+            s.advance(1.0 / 60.0, k);
+        }
+        for l in s.lanes.iter().filter(|l| l.j == Junction::W) {
+            let head = l.cars.front().expect("有排隊");
+            assert!(
+                head.s < SLOT0 - 1.0,
+                "k={k} {:?}.{:?} 隊首沒動 s={:.1}",
+                l.j,
+                l.arm,
+                head.s
+            );
+        }
+        // 再等 10 模擬秒都沒有放行回報
+        for _ in 0..(600.0 / k).round() as usize {
+            s.advance(1.0 / 60.0, k);
+        }
+        assert!(s.movers.is_empty(), "沒有回報不該有車進路口");
+        for l in s.lanes.iter().filter(|l| l.j == Junction::W) {
+            let head = l.cars.front().unwrap();
+            // 車頭（中心往前半個車長）不超過斑馬線遠端
+            assert!(
+                head.s - CAR_L / 2.0 >= -world::XWALK - 0.5,
+                "k={k} {:?}.{:?} 車頭越過斑馬線 s={:.1}",
+                l.j,
+                l.arm,
+                head.s
+            );
+        }
+    }
 }
