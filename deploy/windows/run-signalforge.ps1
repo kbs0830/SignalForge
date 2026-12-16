@@ -31,9 +31,29 @@ $JaegerExe = if ($env:SF_JAEGER_EXE) { $env:SF_JAEGER_EXE } else {
 }
 New-Item -ItemType Directory -Force $LogDir | Out-Null
 
+# 三個工作排程（controller、jaeger、tunnel）共用 run.log，開機時會同時寫。
+# Windows PowerShell 5.1 的 Add-Content 遇到別的行程正在寫同一個檔會丟例外，
+# 在 $ErrorActionPreference = 'Stop' 之下整支腳本就結束，程式根本沒被啟動
+# （2026-12-16 重開機後 controller 就是這樣沒起來）。
+# 所以：寫不進去就等一下重試；重試完還是失敗，只是少一行紀錄，不可以讓腳本停下來。
+$RunLogEncoding = New-Object System.Text.UTF8Encoding($true)  # 新檔才寫 BOM，附加時不會重複
 function Write-RunLog([string]$Text) {
     $line = '{0} [{1}] {2}' -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $Component, $Text
-    Add-Content -Path (Join-Path $LogDir 'run.log') -Value $line -Encoding UTF8
+    $path = Join-Path $LogDir 'run.log'
+    for ($try = 0; $try -lt 40; $try++) {
+        try {
+            [System.IO.File]::AppendAllText($path, $line + "`r`n", $RunLogEncoding)
+            return
+        } catch {
+            Start-Sleep -Milliseconds (Get-Random -Minimum 20 -Maximum 120)
+        }
+    }
+}
+
+# 沒預期到的錯誤先留一行紀錄再結束，不然工作排程只會顯示結果 0x1，查不到原因。
+trap {
+    Write-RunLog ('腳本錯誤，結束：{0}' -f $_.Exception.Message)
+    exit 1
 }
 
 if ($Component -eq 'controller') {
