@@ -81,18 +81,87 @@ pub fn total_vph(d: &Demand) -> f64 {
     d.flows.iter().map(|f| f.veh_per_hour).sum()
 }
 
+/// 這一組主要看哪一類車的數字。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Focus {
+    /// 全部車輛。
+    #[default]
+    All,
+    /// 機車：數字列與差距句只算機車（機車平均延滯、涉及機車的衝突）。
+    Moto,
+}
+
+/// 一個預設的比較組。
+#[derive(Debug, Clone, Copy)]
+pub struct Preset {
+    pub id: &'static str,
+    /// 按鈕上的字。
+    pub label: &'static str,
+    /// 兩張圖上方的白話說明：這一組在看什麼。
+    pub blurb: &'static str,
+    pub focus: Focus,
+    /// 差距句說「看不出差別」時補上的原因（只寫 docs/LAB-MODEL.md 有寫的說法）；沒有就留空。
+    pub why_flat: &'static str,
+}
+
 /// 預設的比較組。第一個是預設。
-pub const PRESETS: &[(&str, &str)] = &[
-    ("moto", "機車左轉：兩段式待轉 對 左轉專用道"),
-    ("left_lane", "左轉車道：直左共用 對 左轉專用道"),
-    ("phasing", "左轉時相：許可式 對 保護式"),
-    ("timing", "號誌怎麼開：固定配時 對 感應配時"),
-    ("stop_signal", "要不要號誌：兩向停車 對 號誌路口"),
-    ("chongzheng", "中正路交流道：現況 對 分流時相"),
-    ("custom", "自己選"),
+pub const PRESETS: &[Preset] = &[
+    Preset {
+        id: "left_lane",
+        label: "左轉車道：直左共用 對 左轉專用道",
+        blurb: "左轉車和直行車擠在同一條車道，對比另外畫出左轉專用道。看每輛車平均要等多久。",
+        focus: Focus::All,
+        why_flat: "",
+    },
+    Preset {
+        id: "moto",
+        label: "機車左轉：兩段式待轉 對 直接左轉",
+        blurb: "機車要左轉，可以先騎進待轉區、等下一個綠燈再過（兩段式），也可以直接左轉。這一組只看機車：機車的平均等待，和涉及機車的衝突。",
+        focus: Focus::Moto,
+        why_flat: "模型的結果本來就是這樣：兩段式左轉在本模型下沒有顯示出衝突改善（docs/LAB-MODEL.md §10：5 個種子平均，涉機車衝突的次數很小、未做檢定，分不出差別），代價是機車多等約 1 秒。模型假設機車在次車道並行、不被汽車擋住。",
+    },
+    Preset {
+        id: "phasing",
+        label: "左轉時相：許可式 對 保護式",
+        blurb: "許可式：左轉車看空檔穿越對向直行車。保護式：左轉車有自己的綠燈。看等待與衝突各差多少。",
+        focus: Focus::All,
+        why_flat: "",
+    },
+    Preset {
+        id: "timing",
+        label: "號誌怎麼開：固定配時 對 感應配時",
+        blurb: "固定配時：綠燈秒數照表走。感應配時：依車流偵測延長或縮短。這裡的車流是對稱的，感應式不一定比較好。",
+        focus: Focus::All,
+        why_flat: "",
+    },
+    Preset {
+        id: "stop_signal",
+        label: "要不要號誌：兩向停車 對 號誌路口",
+        blurb: "沒有號誌、靠停車標誌讓行，對比裝上號誌。看衝突少了多少、等待多了多少。",
+        focus: Focus::All,
+        why_flat: "",
+    },
+    Preset {
+        id: "chongzheng",
+        label: "中正路交流道：現況 對 分流時相",
+        blurb: "中正路兩個相鄰的路口，現況的號誌時相，對比把車流分開放行的分流時相。",
+        focus: Focus::All,
+        why_flat: "",
+    },
+    Preset {
+        id: "custom",
+        label: "自己選",
+        blurb: "自己挑兩個路口模板並排比。各模板的車流不一定相同，兩邊車流不同時數字不能直接比。",
+        focus: Focus::All,
+        why_flat: "",
+    },
 ];
 
-pub const DEFAULT_PRESET: &str = "moto";
+pub const DEFAULT_PRESET: &str = "left_lane";
+
+pub fn preset(id: &str) -> Option<&'static Preset> {
+    PRESETS.iter().find(|p| p.id == id)
+}
 
 /// 模板選單的分組：沒列到的 id 歸到「其他」。
 pub const TPL_GROUPS: &[(&str, &[&str])] = &[
@@ -240,7 +309,7 @@ mod tests {
 
     #[test]
     fn 每個預設組的兩邊都存在而且能開跑() {
-        for (id, _) in PRESETS.iter().filter(|(id, _)| *id != "custom") {
+        for id in PRESETS.iter().map(|p| p.id).filter(|id| *id != "custom") {
             let (a, b) = build_preset(id).unwrap_or_else(|e| panic!("{id}: {e}"));
             for s in [&a, &b] {
                 let mut sim = LabSim::new(&s.map, &s.demand, LIVE_SEED)
@@ -256,7 +325,8 @@ mod tests {
                 total_vph(&b.demand)
             );
         }
-        assert_eq!(PRESETS[0].0, DEFAULT_PRESET);
+        assert_eq!(PRESETS[0].id, DEFAULT_PRESET);
+        assert!(preset("moto").is_some_and(|p| p.focus == Focus::Moto));
         assert!(build_preset("nope").is_err());
     }
 

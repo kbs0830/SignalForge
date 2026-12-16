@@ -468,11 +468,16 @@ impl RScene {
                         })
                 })
             };
-            if let Some(st) = lane_state(lamp.main_lane) {
+            let main = lane_state(lamp.main_lane);
+            let bay = lane_state(lamp.bay_lane);
+            if let Some(st) = main {
                 draw_lamp(ctx, lamp.p, lamp.d, st, false, s);
             }
-            if let Some(st) = lane_state(lamp.bay_lane) {
-                let p = [lamp.p[0] + lamp.d[0] * 3.8, lamp.p[1] + lamp.d[1] * 3.8];
+            // 左轉燈與直行燈同色時只畫一顆；不同色才另畫左轉箭頭燈
+            if let Some(st) = bay
+                && main.is_none_or(|m| m.0 != st.0)
+            {
+                let p = [lamp.p[0] + lamp.d[0] * 2.8, lamp.p[1] + lamp.d[1] * 2.8];
                 draw_lamp(ctx, p, lamp.d, st, true, s);
             }
         }
@@ -656,10 +661,10 @@ fn draw_lamp(
     let _ = ctx.rotate(d[1].atan2(d[0]));
     if s < 7.0 {
         // 遠看：一顆大亮點，外圍深色環
-        ctx.fill_circle(OUTLINE, 0.0, 0.0, 1.45);
-        ctx.fill_circle(color, 0.0, 0.0, 1.0);
+        ctx.fill_circle(OUTLINE, 0.0, 0.0, 0.95);
+        ctx.fill_circle(color, 0.0, 0.0, 0.65);
     } else {
-        ctx.fill_rrect(OUTLINE, -1.7, -0.75, 3.4, 1.5, 0.45);
+        ctx.fill_rrect(OUTLINE, -1.4, -0.6, 2.8, 1.2, 0.4);
         // 沿路方向：離路口最遠的是紅，最近的是綠
         for (i, (a, c)) in [
             (Aspect::Green, LAMP_GREEN),
@@ -669,13 +674,13 @@ fn draw_lamp(
         .into_iter()
         .enumerate()
         {
-            let x = -1.0 + i as f64;
+            let x = -0.85 + 0.85 * i as f64;
             let lit = a == aspect;
-            ctx.fill_circle(if lit { c } else { "#5D6168" }, x, 0.0, 0.4);
+            ctx.fill_circle(if lit { c } else { "#5D6168" }, x, 0.0, 0.32);
             if lit && permissive && a == Aspect::Green {
                 ctx.set_stroke_style_str("#FFFFFF");
                 ctx.set_line_width(0.1);
-                ctx.circle_path(x, 0.0, 0.5);
+                ctx.circle_path(x, 0.0, 0.4);
                 ctx.stroke();
             }
         }
@@ -692,13 +697,13 @@ fn small_arrow(ctx: &CanvasRenderingContext2d) {
     ctx.set_fill_style_str("#FFFFFF");
     ctx.set_line_width(0.2);
     ctx.begin_path();
-    ctx.move_to(0.9, -1.1);
-    ctx.line_to(0.9, -2.0);
+    ctx.move_to(0.0, -0.9);
+    ctx.line_to(0.0, -1.6);
     ctx.stroke();
     ctx.begin_path();
-    ctx.move_to(0.9, -2.6);
-    ctx.line_to(0.4, -1.9);
-    ctx.line_to(1.4, -1.9);
+    ctx.move_to(0.0, -2.1);
+    ctx.line_to(-0.45, -1.5);
+    ctx.line_to(0.45, -1.5);
     ctx.close_path();
     ctx.fill();
 }
@@ -727,6 +732,8 @@ pub struct Look {
     pub kind: VehicleKind,
     pub color: &'static str,
     pub width_m: f64,
+    /// 實際畫的車長：機車與自行車有最小螢幕尺寸，縮小時也看得出是一台車與行進方向。
+    pub len_m: f64,
 }
 
 pub fn car_color(id: u32) -> &'static str {
@@ -734,21 +741,31 @@ pub fn car_color(id: u32) -> &'static str {
 }
 
 pub fn vehicle_look(v: &VehFrame, scale: f64) -> Look {
-    let (color, width_m) = match v.kind {
-        VehicleKind::Car => (car_color(v.id), (3.0 / scale).clamp(1.8, 2.5)),
-        VehicleKind::Motorcycle => (MOTO_COLOR, (2.2 / scale).clamp(0.8, 1.3)),
-        VehicleKind::Bicycle => (BIKE_COLOR, (1.6 / scale).clamp(0.55, 0.85)),
+    // 最小螢幕尺寸（像素）：汽車寬 ≥ 3、機車 ≥ 17×8、自行車 ≥ 13×6.5
+    let (color, width_m, len_m) = match v.kind {
+        VehicleKind::Car => (car_color(v.id), (3.0 / scale).clamp(1.8, 2.5), v.len),
+        VehicleKind::Motorcycle => (
+            MOTO_COLOR,
+            (8.0 / scale).clamp(0.9, 1.7),
+            v.len.max(17.0 / scale).min(4.2),
+        ),
+        VehicleKind::Bicycle => (
+            BIKE_COLOR,
+            (6.5 / scale).clamp(0.6, 1.3),
+            v.len.max(13.0 / scale).min(3.4),
+        ),
     };
     Look {
         kind: v.kind,
         color,
         width_m,
+        len_m,
     }
 }
 
 fn draw_vehicle(ctx: &CanvasRenderingContext2d, v: &VehFrame, scale: f64) {
     let look = vehicle_look(v, scale);
-    let l = v.len;
+    let l = look.len_m;
     let w = look.width_m;
     let edge = (1.0 / scale).max(0.1);
     ctx.save();
@@ -782,21 +799,36 @@ fn draw_vehicle(ctx: &CanvasRenderingContext2d, v: &VehFrame, scale: f64) {
             ctx.set_fill_style_str(look.color);
             ctx.fill();
             ctx.set_stroke_style_str(OUTLINE);
-            ctx.set_line_width(edge);
+            ctx.set_line_width(edge * 1.3);
             ctx.stroke();
-            ctx.fill_circle(OUTLINE, -l * 0.45, 0.0, w * 0.36);
+            // 騎士（白色安全帽）在車身中段，車頭那端有一個深色三角表示行進方向
+            ctx.fill_circle("#FFFFFF", -l * 0.45, 0.0, w * 0.33);
+            ctx.set_fill_style_str(OUTLINE);
+            ctx.begin_path();
+            ctx.move_to(0.0, 0.0);
+            ctx.line_to(-l * 0.28, -w * 0.28);
+            ctx.line_to(-l * 0.28, w * 0.28);
+            ctx.close_path();
+            ctx.fill();
             if v.accel < -1.0 {
-                ctx.fill_circle(LAMP_RED, -l + w * 0.18, 0.0, w * 0.18);
+                ctx.fill_circle(LAMP_RED, -l + w * 0.2, 0.0, w * 0.2);
             }
         }
         VehicleKind::Bicycle => {
-            ctx.rrect_path(-l, -w * 0.3, l, w * 0.6, w * 0.3);
+            ctx.rrect_path(-l, -w * 0.35, l, w * 0.7, w * 0.35);
             ctx.set_fill_style_str(look.color);
             ctx.fill();
             ctx.set_stroke_style_str(OUTLINE);
-            ctx.set_line_width(edge * 0.8);
+            ctx.set_line_width(edge * 1.2);
             ctx.stroke();
-            ctx.fill_circle(OUTLINE, -l * 0.5, 0.0, w * 0.4);
+            ctx.fill_circle("#FFFFFF", -l * 0.5, 0.0, w * 0.3);
+            ctx.set_fill_style_str(OUTLINE);
+            ctx.begin_path();
+            ctx.move_to(0.0, 0.0);
+            ctx.line_to(-l * 0.25, -w * 0.25);
+            ctx.line_to(-l * 0.25, w * 0.25);
+            ctx.close_path();
+            ctx.fill();
         }
     }
     ctx.restore();
@@ -960,6 +992,23 @@ mod tests {
         );
         assert!(c.width_m > m.width_m && m.width_m > b.width_m);
         assert!(c.color != m.color && m.color != b.color && c.color != b.color);
+    }
+
+    #[test]
+    fn 機車與自行車有最小螢幕尺寸() {
+        // 預設縮放大約每公尺 5 到 6 像素：機車至少 17×8 像素、自行車至少 13×6.5 像素
+        for scale in [5.6, 8.0] {
+            let m = vehicle_look(&veh(1, 0.0, 0.0, 0.0, VehicleKind::Motorcycle), scale);
+            assert!(
+                m.len_m * scale >= 16.9 && m.width_m * scale >= 7.9,
+                "{scale}: {m:?}"
+            );
+            let b = vehicle_look(&veh(2, 0.0, 0.0, 0.0, VehicleKind::Bicycle), scale);
+            assert!(
+                b.len_m * scale >= 12.9 && b.width_m * scale >= 6.4,
+                "{scale}: {b:?}"
+            );
+        }
     }
 
     #[test]
