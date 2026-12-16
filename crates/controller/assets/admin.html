@@ -4,86 +4,129 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex, nofollow">
+<meta name="color-scheme" content="light">
+<meta name="theme-color" content="#0a6b4a">
 <title>SignalForge 後台</title>
 <style>
+/* 視覺語言「標誌標線圖」：與儀表板同一套色票。獨立一檔，不引用儀表板的樣式表。 */
 :root{
-  --bg:#07090c; --panel:#0e131a; --panel2:#121921; --line:rgba(255,255,255,.08);
-  --text:#d5dde8; --dim:#8190a3; --head:#f1f5f9;
-  --ns:#38bdf8; --ew:#fb923c; --ok:#2fd68b; --warn:#ffc93d; --bad:#ff4d4f;
-  --mono: ui-monospace,"Cascadia Mono","SFMono-Regular",Consolas,monospace;
-  --sans: "Segoe UI","PingFang TC","Microsoft JhengHei","Noto Sans TC",system-ui,sans-serif;
+  --pave:#e9ebe8;      /* 頁面底：混凝土灰 */
+  --paint:#fcfcfa;     /* 輸入與按鈕面：標線白 */
+  --asphalt:#24272b;   /* 主要文字、粗線 */
+  --asphalt2:#5a6068;  /* 次要文字 */
+  --kerb:#c9cdc8;      /* 細分隔線 */
+  --green:#0a6b4a;     /* 指示標誌綠 */
+  --blue:#114b9b;      /* 指示藍 */
+  --yellow:#f4b400;    /* 標線黃：只當底線或左邊粗線，不當文字色 */
+  --red:#c4161c;       /* 錯誤、離線、危險 */
+  --lamp-red:#ff4d4f; --lamp-yellow:#ffc93d; --lamp-green:#2fd68b; /* 燈號語意，只給連線燈與鎖定燈 */
+  /* 給 JS 畫長條與折線用的語意名稱 */
+  --ns:var(--green); --ew:var(--blue); --ok:var(--green); --warn:var(--yellow); --bad:var(--red); --dim:var(--asphalt2);
+  --num:"Bahnschrift","DIN Alternate","Roboto Condensed","Microsoft JhengHei",sans-serif;
+  --sans:"Noto Sans TC","Microsoft JhengHei","PingFang TC",system-ui,sans-serif;
 }
 *{box-sizing:border-box}
-html{color-scheme:dark}
-body{margin:0;background:var(--bg);color:var(--text);font-family:var(--sans);font-size:15px;line-height:1.55;-webkit-font-smoothing:antialiased}
+html{color-scheme:light;-webkit-text-size-adjust:100%}
+body{margin:0;background:var(--pave);color:var(--asphalt);font-family:var(--sans);font-size:15px;line-height:1.55;font-variant-numeric:tabular-nums;-webkit-font-smoothing:antialiased}
+::selection{background:rgba(244,180,0,.45)}
 button,input,select{font:inherit;color:inherit}
-header.top{position:sticky;top:0;z-index:5;display:flex;flex-wrap:wrap;align-items:center;gap:12px 20px;padding:12px 20px;background:rgba(7,9,12,.92);backdrop-filter:blur(8px);border-bottom:1px solid var(--line)}
-header.top h1{margin:0;font-size:18px;color:var(--head);letter-spacing:.02em}
-header.top h1 small{color:var(--dim);font-weight:400;font-size:12px;margin-left:8px}
-.chip{display:inline-flex;align-items:center;gap:8px;padding:4px 12px;border:1px solid var(--line);border-radius:999px;background:var(--panel);font-size:13px;color:var(--dim);white-space:nowrap}
-.chip b{color:var(--head);font-weight:600}
-.dot{width:9px;height:9px;border-radius:50%;background:var(--dim);flex:none}
-.dot.ok{background:var(--ok);box-shadow:0 0 8px var(--ok)}
-.dot.warn{background:var(--warn)}
-.dot.bad{background:var(--bad);box-shadow:0 0 8px var(--bad)}
+:focus-visible{outline:3px solid var(--yellow);outline-offset:2px}
+
+/* 頁首：路名牌＋狀態＋鎖定 */
+header.top{max-width:1600px;margin:0 auto;padding:16px 24px 0;display:flex;flex-wrap:wrap;align-items:center;gap:12px 32px}
+.roadsign{display:inline-block;max-width:100%;padding:3px;border-radius:6px;background:var(--green);color:#fff}
+.roadsign-in{border:2px solid #fff;border-radius:4px;padding:.4rem 1.1rem .5rem}
+.roadsign h1{margin:0;font-size:24px;line-height:1.3;font-weight:700;letter-spacing:.02em}
+.roadsign p{margin:0;font-family:var(--num);font-size:13px;line-height:1.4;letter-spacing:.02em}
+.status{display:flex;flex-wrap:wrap;align-items:center;gap:4px 28px}
+.st{margin:0;display:inline-flex;align-items:center;gap:8px;font-size:15px}
+.st .k{color:var(--asphalt2)}
+.st b{font-family:var(--num);font-weight:700}
+.dot{width:12px;height:12px;border-radius:50%;background:var(--asphalt2);flex:none}
+.dot.ok{background:var(--lamp-green)}
+.dot.warn{background:var(--lamp-yellow)}
+.dot.bad{background:var(--lamp-red)}
 .spacer{flex:1}
-#lockBtn{min-width:230px;padding:11px 20px;border-radius:10px;border:2px solid var(--line);background:var(--panel2);cursor:pointer;font-weight:700;font-size:15px;display:flex;align-items:center;justify-content:center;gap:10px;transition:background .15s,border-color .15s}
+#lockBtn{min-width:280px;min-height:48px;padding:.3rem 1.2rem;border-radius:4px;border:2px solid var(--asphalt);background:var(--paint);color:var(--asphalt);cursor:pointer;font-weight:700;font-size:15px;display:flex;align-items:center;justify-content:center;gap:10px}
 #lockBtn:disabled{opacity:.55;cursor:wait}
-#lockBtn.locked{background:rgba(255,77,79,.14);border-color:var(--bad);color:#ffb4b5}
-#lockBtn.unlocked{background:rgba(47,214,139,.10);border-color:var(--ok);color:#9cf0c9}
-main{max-width:1280px;margin:0 auto;padding:18px 20px 60px;display:grid;gap:16px;grid-template-columns:repeat(auto-fit,minmax(340px,1fr))}
-.card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:14px 16px 16px;min-width:0}
+#lockBtn.locked{border-color:var(--red);color:var(--red)}
+#lockBtn.unlocked{border-color:var(--green);color:var(--green)}
+
+/* 內容：區塊只有頂端一條 2px 瀝青線，沒有外框、圓角、陰影 */
+main{max-width:1600px;margin:0 auto;padding:20px 24px 64px;display:grid;gap:28px 40px;grid-template-columns:repeat(auto-fit,minmax(340px,1fr))}
+.card{border-top:2px solid var(--asphalt);padding-top:.75rem;min-width:0}
 .card.wide{grid-column:1/-1}
-.card h2{margin:0 0 10px;font-size:15px;color:var(--head);display:flex;align-items:center;gap:8px}
-.card h2 .tag{margin-left:auto;font-size:12px;font-weight:400;color:var(--dim)}
-.rows{display:grid;grid-template-columns:minmax(0,max-content) minmax(0,1fr);gap:5px 14px;margin:0}
-.rows dt{color:var(--dim);font-size:13px;white-space:nowrap}
-.rows dd{margin:0;font-family:var(--mono);font-size:13.5px;text-align:right;overflow-wrap:anywhere;color:var(--text)}
-.ok{color:var(--ok)} .warn{color:var(--warn)} .bad{color:var(--bad)} .dim{color:var(--dim)}
-.bar{height:6px;background:rgba(255,255,255,.07);border-radius:3px;overflow:hidden;margin:2px 0 6px}
-.bar>i{display:block;height:100%;background:var(--ns);transition:width .4s}
-.banner{margin:0 0 10px;padding:8px 12px;border-radius:8px;font-size:13px;border:1px solid var(--line);background:var(--panel2);color:var(--dim)}
-.banner.bad{border-color:rgba(255,77,79,.5);background:rgba(255,77,79,.1);color:#ffb4b5}
-.banner.warn{border-color:rgba(255,201,61,.45);background:rgba(255,201,61,.08);color:#ffe28a}
+.card h2{margin:0 0 8px;font-size:24px;line-height:1.3;font-weight:700;display:flex;flex-wrap:wrap;align-items:baseline;gap:0 12px}
+.card h2 .tag{margin-left:auto;font-size:13px;line-height:1.5;font-weight:400;color:var(--asphalt2)}
+.rows{display:grid;grid-template-columns:minmax(0,max-content) minmax(0,1fr);margin:0}
+.rows dt,.rows dd{padding:4px 0;border-bottom:1px solid var(--kerb)}
+.rows dt{color:var(--asphalt2);font-size:13px;line-height:1.7;white-space:nowrap;padding-right:16px}
+.rows dd{margin:0;font-family:var(--num);font-size:15px;text-align:right;overflow-wrap:anywhere}
+/* 狀態色：綠＝正常，粗體加黃底線＝注意（黃不當字色），紅粗體＝異常 */
+.ok{color:var(--green)}
+.warn{font-weight:700;text-decoration:underline 3px var(--yellow);text-underline-offset:4px}
+.bad{color:var(--red);font-weight:700}
+.dim{color:var(--asphalt2)}
+.bar{height:8px;background:var(--kerb);margin:4px 0 4px}
+.bar>i{display:block;height:100%;background:var(--green)}
+/* 提示橫條：左邊一條粗線表示輕重 */
+.banner{margin:0 0 8px;padding:.5rem .9rem;border-left:6px solid var(--yellow);background:var(--paint);font-size:15px}
+.banner.bad{border-left-color:var(--red);color:var(--asphalt);font-weight:400}
 .spark{display:block;width:100%;height:64px;margin-top:4px}
-.spark text{fill:var(--dim);font-size:10px;font-family:var(--mono)}
-.chartwrap{margin:10px 0 0}
-.chartwrap label{font-size:12px;color:var(--dim);display:flex;justify-content:space-between}
-form.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px 12px}
-label.f{display:grid;gap:3px;font-size:12.5px;color:var(--dim)}
-select,input[type=number]{width:100%;padding:8px 10px;border-radius:8px;border:1px solid var(--line);background:var(--panel2);font-family:var(--mono);font-size:14px}
-select:focus,input:focus,button:focus-visible{outline:2px solid var(--ns);outline-offset:1px}
-.btn{padding:9px 16px;border-radius:9px;border:1px solid var(--line);background:var(--panel2);cursor:pointer;font-weight:600;transition:background .15s,border-color .15s}
-.btn:hover:not(:disabled){border-color:rgba(255,255,255,.28)}
-.btn:disabled{opacity:.5;cursor:not-allowed}
-.btn.primary{background:rgba(56,189,248,.14);border-color:rgba(56,189,248,.55);color:#bfe9fc}
-.btn.danger{background:rgba(255,77,79,.12);border-color:rgba(255,77,79,.5);color:#ffb4b5}
-.btn.danger.armed{background:var(--bad);color:#fff;border-color:var(--bad)}
-.actions{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-top:12px}
-.sub{margin:18px 0 8px;padding-top:14px;border-top:1px solid var(--line);font-size:14px;color:var(--head);font-weight:600}
-.msg{font-size:13px;margin-top:8px;min-height:1.4em;font-family:var(--mono);overflow-wrap:anywhere}
-table{width:100%;border-collapse:collapse;font-family:var(--mono);font-size:13px;margin-top:8px}
-th,td{padding:5px 8px;text-align:right;border-bottom:1px solid var(--line)}
-th:first-child,td:first-child{text-align:left}
-th{color:var(--dim);font-weight:500}
-a{color:var(--ns)}
-.spin{display:inline-block;width:13px;height:13px;border:2px solid var(--dim);border-top-color:var(--ns);border-radius:50%;animation:sp .8s linear infinite;vertical-align:-2px;margin-right:6px}
+.chartwrap{margin:12px 0 0}
+.chartwrap label{font-size:13px;color:var(--asphalt2);display:flex;justify-content:space-between;gap:12px}
+.chartwrap label span:last-child{font-family:var(--num);font-size:15px}
+
+/* 管理操作 */
+.sub{margin:24px 0 10px;padding-top:12px;border-top:1px solid var(--kerb);font-size:18px;line-height:1.45;font-weight:700}
+.sub.first{margin-top:4px;padding-top:0;border-top:0}
+form.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px 20px}
+label.f{display:grid;gap:4px;font-size:13px;color:var(--asphalt2)}
+select,input[type=number]{width:100%;min-height:44px;padding:.3rem .6rem;border-radius:4px;border:1px solid var(--kerb);background:var(--paint);color:var(--asphalt);font-family:var(--num);font-size:15px}
+.btn{min-height:44px;padding:.3rem 1.1rem;border-radius:4px;border:1px solid var(--asphalt2);background:var(--paint);color:var(--asphalt);cursor:pointer;font-size:15px}
+.btn:hover:not(:disabled){background:#fff;border-color:var(--asphalt)}
+.btn:disabled{opacity:.45;cursor:not-allowed}
+.btn.primary{background:var(--green);border-color:var(--green);color:#fff;font-weight:700}
+.btn.primary:hover:not(:disabled){background:#08573c;border-color:#08573c}
+/* 有後果的操作：模擬斷線＝黃色粗底線（標線），重置＝紅框紅字；二次確認時才變紅底 */
+.btn.caution{border-bottom:4px solid var(--yellow);font-weight:700}
+.btn.danger{border:2px solid var(--red);color:var(--red);font-weight:700}
+.btn.danger:hover:not(:disabled){background:#fff;border-color:var(--red)}
+.btn.danger.armed{background:var(--red);color:#fff;border-color:var(--red)}
+.actions{display:flex;flex-wrap:wrap;gap:10px 12px;align-items:center;margin-top:14px}
+.msg{font-size:15px;min-height:1.5em;margin:8px 0 0;font-family:var(--num);overflow-wrap:anywhere}
+.actions .msg{margin:0}
+.msg.warn{text-decoration:none;font-weight:400;border-left:6px solid var(--yellow);padding-left:.7rem;background:var(--paint)}
+.msg.bad{font-weight:700}
+table{width:100%;border-collapse:collapse;font-size:15px;margin-top:10px;font-variant-numeric:tabular-nums}
+th,td{padding:.35rem .6rem;text-align:right;vertical-align:top;border-bottom:1px solid var(--kerb)}
+th:first-child,td:first-child{text-align:left;padding-left:0;white-space:nowrap}
+th{font-size:13px;font-weight:500;color:var(--asphalt2);white-space:nowrap;border-bottom:2px solid var(--asphalt)}
+td{font-family:var(--num)}
+a{color:var(--blue);text-underline-offset:3px}
+.spin{display:inline-block;width:13px;height:13px;border:2px solid var(--kerb);border-top-color:var(--green);border-radius:50%;animation:sp .8s linear infinite;vertical-align:-2px;margin-right:6px}
 @keyframes sp{to{transform:rotate(360deg)}}
 @media (max-width:640px){
-  header.top{padding:10px 12px;gap:8px 10px}
-  header.top h1 small{display:none}
-  #lockBtn{width:100%}
-  main{padding:12px 12px 48px;grid-template-columns:minmax(0,1fr);gap:12px}
-  .rows dd{font-size:13px}
+  header.top{padding:12px 16px 0;gap:10px 16px}
+  #lockBtn{width:100%;min-width:0}
+  main{padding:16px 16px 48px;grid-template-columns:minmax(0,1fr);gap:24px}
+  .roadsign-in{padding:.4rem .9rem .5rem}
+  .rows dt{white-space:normal}
+  .card h2 .tag{margin-left:0;flex-basis:100%}
 }
-@media (prefers-reduced-motion:reduce){.spin{animation-duration:3s}.bar>i{transition:none}}
+@media (prefers-reduced-motion:reduce){.spin{animation-duration:3s}}
 </style>
 </head>
 <body>
 <header class="top">
-  <h1>SignalForge 後台<small>桌機與 Raspberry Pi 的即時數值、管理操作</small></h1>
-  <span class="chip" title="登入身分"><span>登入</span><b id="who">—</b></span>
-  <span class="chip" title="與 controller 的連線"><span class="dot" id="connDot"></span><span id="connTxt">連線中…</span></span>
+  <div class="roadsign"><div class="roadsign-in">
+    <h1>SignalForge 後台</h1>
+    <p>桌機與 Raspberry Pi 的即時數值、管理操作</p>
+  </div></div>
+  <div class="status">
+    <p class="st" title="登入身分"><span class="k">登入</span><b id="who">—</b></p>
+    <p class="st" title="與 controller 的連線" role="status"><span class="dot" id="connDot"></span><span id="connTxt">連線中…</span></p>
+  </div>
   <span class="spacer"></span>
   <button id="lockBtn" type="button" aria-pressed="false" disabled><span class="dot" id="lockDot"></span><span id="lockTxt">讀取中…</span></button>
 </header>
@@ -110,7 +153,7 @@ a{color:var(--ns)}
   <section class="card wide" aria-labelledby="actH">
     <h2 id="actH">管理操作 <span class="tag">後台操作不受 20 秒冷卻，同一種操作 2 秒內不重複</span></h2>
 
-    <div class="sub" style="margin-top:4px;border:0;padding:0">配時參數（從下一個時相開始生效）</div>
+    <div class="sub first">配時參數（從下一個時相開始生效）</div>
     <form class="grid" id="timingForm" autocomplete="off">
       <label class="f">固定配時綠燈（秒）<select id="tFixed"></select></label>
       <label class="f">智慧配時最長綠燈（秒）<select id="tSmart"></select></label>
@@ -124,7 +167,7 @@ a{color:var(--ns)}
 
     <div class="sub">模擬與重置</div>
     <div class="actions">
-      <button class="btn" id="outageBtn" type="button">模擬感知層斷線</button>
+      <button class="btn caution" id="outageBtn" type="button">模擬感知層斷線</button>
       <button class="btn danger" id="resetBtn" type="button">重置展示</button>
       <span class="msg" id="opMsg" role="status"></span>
     </div>
@@ -214,7 +257,7 @@ function drawSpark(svg, data, lo, hi, color, unit) {
   const NS = "http://www.w3.org/2000/svg";
   const W = 300, H = 64, padT = 6, padB = 6;
   const mk = (t, a) => { const n = document.createElementNS(NS, t); for (const k in a) n.setAttribute(k, a[k]); return n; };
-  svg.appendChild(mk("line", { x1: 0, y1: H - padB, x2: W, y2: H - padB, stroke: "rgba(255,255,255,.1)", "stroke-width": 1, "vector-effect": "non-scaling-stroke" }));
+  svg.appendChild(mk("line", { x1: 0, y1: H - padB, x2: W, y2: H - padB, stroke: "#c9cdc8", "stroke-width": 1, "vector-effect": "non-scaling-stroke" }));
   const pts = data.filter((v) => v != null);
   if (pts.length < 2) { return; }
   const max = Math.max(hi, ...pts), min = Math.min(lo, ...pts);
