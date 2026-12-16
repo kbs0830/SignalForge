@@ -20,7 +20,7 @@ use crate::scene::{Car, Mode, Scene};
 use crate::state::View;
 use crate::viewctl::UserView;
 use crate::world::{
-    self, BOX_B, BOX_L, BOX_R, BOX_T, CAR_L, CAR_W, CX, CY, EB_STOP, Frame, GAP, LW, N_STOP,
+    self, BOX_B, BOX_L, BOX_R, BOX_T, CAR_L, CAR_W, CX, CY, EB_STOP, Frame, GAP, LW, MED, N_STOP,
     ROAD_Y, WB_STOP, WORLD_BOTTOM, WORLD_H, WORLD_TOP, WORLD_W, XW, XWALK, build_path, guide_rgb,
     lane_lat, merge_len, merge_taper_start_x, y_eb, y_wb,
 };
@@ -351,15 +351,11 @@ fn paint_markings(ctx: &CanvasRenderingContext2d, after: bool) {
             (x0 + NEAR_SOLID, x1, x0, x0 + NEAR_SOLID)
         };
         let southern: &[f64] = if west_side {
-            &[538.0, 552.0, 566.0]
+            &EB_DIVIDERS[..3]
         } else {
-            &[538.0, 552.0]
+            &EB_DIVIDERS[..2]
         };
-        let lanes: Vec<f64> = [502.0, 488.0]
-            .iter()
-            .chain(southern.iter())
-            .copied()
-            .collect();
+        let lanes: Vec<f64> = WB_DIVIDERS.iter().chain(southern.iter()).copied().collect();
         dash(ctx, 8.0, 8.0);
         for &y in &lanes {
             ctx.line_c(PAL.line_white, 1.2, d0, y, d1, y);
@@ -372,20 +368,32 @@ fn paint_markings(ctx: &CanvasRenderingContext2d, after: bool) {
             ctx.line_c(PAL.line_yellow, 1.6, x0, y, x1, y);
         }
     }
-    ctx.line_c(PAL.line_white, 1.4, 0.0, 580.0, BOX_L, 580.0);
-    ctx.line_c(PAL.line_white, 1.4, BOX_R, 566.0, CX, 566.0);
-    ctx.line_c(PAL.line_white, 1.4, BOX_R, 474.0, CX, 474.0);
+    ctx.line_c(PAL.line_white, 1.4, 0.0, EB_EDGE_WEST, BOX_L, EB_EDGE_WEST);
+    ctx.line_c(PAL.line_white, 1.4, BOX_R, EB_EDGE_LINK, CX, EB_EDGE_LINK);
+    ctx.line_c(PAL.line_white, 1.4, BOX_R, WB_EDGE, CX, WB_EDGE);
 
     // 北側各車道線：白虛線，近停止線一段改實線
     let far_end = N_STOP - NEAR_SOLID;
-    for x in [XW - 37.0, XW - 23.0, XW + 23.0, XW + 37.0] {
+    for x in [
+        FRONT_DIVIDERS[1],
+        FRONT_DIVIDERS[0],
+        OFF_DIVIDERS[0],
+        OFF_DIVIDERS[1],
+    ] {
         dash(ctx, 8.0, 8.0);
         ctx.line_c(PAL.line_white, 1.2, x, WORLD_TOP + 70.0, x, far_end);
         no_dash(ctx);
         ctx.line_c(PAL.line_white, 1.2, x, far_end, x, N_STOP);
     }
-    ctx.line_c(PAL.line_white, 1.4, XW - 51.0, WORLD_TOP, XW - 51.0, BOX_T);
-    ctx.line_c(PAL.line_white, 1.4, XW + 51.0, 230.0, XW + 51.0, BOX_T);
+    ctx.line_c(
+        PAL.line_white,
+        1.4,
+        FRONT_EDGE,
+        WORLD_TOP,
+        FRONT_EDGE,
+        BOX_T,
+    );
+    ctx.line_c(PAL.line_white, 1.4, OFF_EDGE, 230.0, OFF_EDGE, BOX_T);
     // 南側出口車道線
     dash(ctx, 8.0, 8.0);
     for x in [XW - 37.0, XW - 23.0, XW + 23.0] {
@@ -438,28 +446,13 @@ fn paint_markings(ctx: &CanvasRenderingContext2d, after: bool) {
     for arm in Arm::ALL {
         let (a, b) = lane_span(arm);
         let (p0, p1) = stop_line_ends(arm, a, b);
-        ctx.line_c(PAL.line_white, 3.2, p0.0, p0.1, p1.0, p1.1);
+        ctx.line_c(PAL.line_white, STOP_LINE_W, p0.0, p0.1, p1.0, p1.1);
     }
 
-    // 行人穿越道（斑馬線）
-    zebra(ctx, XW - 51.0, BOX_T - XWALK, 102.0, XWALK - 2.0, true);
-    zebra(ctx, XW - 51.0, BOX_B + 2.0, 102.0, XWALK - 2.0, true);
-    zebra(
-        ctx,
-        BOX_L - XWALK + 2.0,
-        BOX_T + 2.0,
-        XWALK - 4.0,
-        BOX_B - BOX_T - 4.0,
-        false,
-    );
-    zebra(
-        ctx,
-        BOX_R + 2.0,
-        BOX_T + 2.0,
-        XWALK - 4.0,
-        BOX_B - BOX_T - 4.0,
-        false,
-    );
+    // 行人穿越道（斑馬線）：近端邊緣貼齊停止線外緣
+    for (x, y, w, h, along_x) in crosswalk_rects() {
+        zebra(ctx, x, y, w, h, along_x);
+    }
 
     // 車道箭頭：改善後的平面側／下匝道由彩色導引線取代
     for arm in Arm::ALL {
@@ -551,6 +544,40 @@ fn paint_markings(ctx: &CanvasRenderingContext2d, after: bool) {
     }
     // 行人觸動按鈕的桿子（西北角）
     ctx.fill_circle(PAL.deck_edge, 262.0, BOX_T - 22.0, 2.4);
+}
+
+/// 停止線粗度。
+const STOP_LINE_W: f64 = 3.2;
+
+/// 東西向車道分隔線（y）：由車道中心線算出，兩側共用同一組數字，所以路口兩邊共線。
+/// 西行（北側）兩條、東行（南側）三條，各是相鄰兩車道中心的中點。
+const WB_DIVIDERS: [f64; 2] = [ROAD_Y - MED_HALF - LW, ROAD_Y - MED_HALF - 2.0 * LW];
+const EB_DIVIDERS: [f64; 3] = [
+    ROAD_Y + MED_HALF + LW,
+    ROAD_Y + MED_HALF + 2.0 * LW,
+    ROAD_Y + MED_HALF + 3.0 * LW,
+];
+const MED_HALF: f64 = MED / 2.0;
+/// 道路邊線。
+const WB_EDGE: f64 = ROAD_Y - MED_HALF - 3.0 * LW;
+const EB_EDGE_WEST: f64 = ROAD_Y + MED_HALF + 4.0 * LW;
+const EB_EDGE_LINK: f64 = ROAD_Y + MED_HALF + 3.0 * LW;
+/// 北側兩組車道（平面側車道、下匝道）的分隔線與邊線（x）。
+const FRONT_DIVIDERS: [f64; 2] = [XW - GAP / 2.0 - LW, XW - GAP / 2.0 - 2.0 * LW];
+const OFF_DIVIDERS: [f64; 2] = [XW + GAP / 2.0 + LW, XW + GAP / 2.0 + 2.0 * LW];
+const FRONT_EDGE: f64 = XW - GAP / 2.0 - 3.0 * LW;
+const OFF_EDGE: f64 = XW + GAP / 2.0 + 3.0 * LW;
+
+/// 四條斑馬線（x, y, 寬, 高, 條紋是否沿 x 排列）：深度 `XWALK - 2`，
+/// 近端（面向來車那邊）貼著停止線外緣、遠端離路口方框 2。
+fn crosswalk_rects() -> [(f64, f64, f64, f64, bool); 4] {
+    let d = XWALK - 2.0;
+    [
+        (XW - 51.0, BOX_T - XWALK, 102.0, d, true),
+        (XW - 51.0, BOX_B + 2.0, 102.0, d, true),
+        (BOX_L - XWALK, BOX_T + 2.0, d, BOX_B - BOX_T - 4.0, false),
+        (BOX_R + 2.0, BOX_T + 2.0, d, BOX_B - BOX_T - 4.0, false),
+    ]
 }
 
 /// 本地座標下，來向 `arm` 的停止線兩端（沿車道橫向 `a..b`）。
@@ -1486,6 +1513,60 @@ fn paint_ambulance_edge(ctx: &CanvasRenderingContext2d, scene: &Scene, fit: Fit,
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 道路對齊：同一條路在路口兩側的車道線共線、停止線貼齊斑馬線外緣、
+    /// 分隔線落在相鄰車道中心的正中間。
+    #[test]
+    fn 車道線與車道中心一致_停止線貼齊斑馬線() {
+        use crate::world::{y_eb, y_wb};
+        // 東西向：分隔線在相鄰車道中心的中點；邊線在最外側車道外緣
+        assert!((WB_DIVIDERS[0] - (y_wb(0) + y_wb(1)) / 2.0).abs() < 1e-9);
+        assert!((WB_DIVIDERS[1] - (y_wb(1) + y_wb(2)) / 2.0).abs() < 1e-9);
+        assert!((WB_EDGE - (y_wb(2) - LW / 2.0)).abs() < 1e-9);
+        for (k, d) in EB_DIVIDERS.iter().enumerate() {
+            assert!(
+                (d - (y_eb(k) + y_eb(k + 1)) / 2.0).abs() < 1e-9,
+                "東行分隔線 {k}"
+            );
+        }
+        assert!((EB_EDGE_WEST - (y_eb(3) + LW / 2.0)).abs() < 1e-9);
+        assert!((EB_EDGE_LINK - (y_eb(2) + LW / 2.0)).abs() < 1e-9);
+        // 北側
+        let f = |l: usize| lane_lat(Arm::Frontage, l);
+        let o = |l: usize| lane_lat(Arm::OffRamp, l);
+        for k in 0..2_usize {
+            let (fd, od) = (FRONT_DIVIDERS[k], OFF_DIVIDERS[k]);
+            assert!((fd - (f(k) + f(k + 1)) / 2.0).abs() < 1e-9);
+            assert!((od - (o(2 - k) + o(1 - k)) / 2.0).abs() < 1e-9);
+        }
+        // 停止線垂直車道（與行進方向正交）、內緣貼齊斑馬線外緣（誤差 0.5px 內）
+        for arm in Arm::ALL {
+            let (a, b) = lane_span(arm);
+            let (p0, p1) = stop_line_ends(arm, a, b);
+            let vertical = matches!(arm, Arm::Frontage | Arm::OffRamp);
+            if vertical {
+                assert_eq!(p0.1, p1.1, "{arm:?} 停止線應是水平線");
+            } else {
+                assert_eq!(p0.0, p1.0, "{arm:?} 停止線應是垂直線");
+            }
+            let (pos, box_edge, dir) = match arm {
+                Arm::Frontage | Arm::OffRamp => (p0.1, BOX_T, -1.0),
+                Arm::Eb => (p0.0, BOX_L, -1.0),
+                Arm::Wb => (p0.0, BOX_R, 1.0),
+            };
+            let inner = pos + dir * -(STOP_LINE_W / 2.0); // 朝路口那一側的邊
+            let xwalk_outer = box_edge + dir * XWALK;
+            assert!(
+                (inner - xwalk_outer).abs() <= 0.5,
+                "{arm:?} 停止線內緣 {inner} 與斑馬線外緣 {xwalk_outer} 差太多"
+            );
+        }
+        // 斑馬線近端邊緣與停止線同一側
+        let r = crosswalk_rects();
+        assert!((r[0].1 - (BOX_T - XWALK)).abs() < 1e-9);
+        assert!((r[2].0 - (BOX_L - XWALK)).abs() < 1e-9);
+        assert!((r[3].0 + r[3].2 - (BOX_R + XWALK)).abs() < 1e-9);
+    }
 
     #[test]
     fn 千分位格式() {

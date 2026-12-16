@@ -222,7 +222,15 @@ fn run_scaled(seed: u64, scenario: Scenario, secs: u32, k: f64) -> (Scene, Backe
                     assert!(
                         c.s >= PRESTART_FLOOR - 4.0,
                         "t={now:.1}: 隊首越過斑馬線 s={:.1} {:?}.{:?}L{} v={:.1} amb={} total={} owed={} cars={}",
-                        c.s, l.j, l.own_arm, l.lane, c.v, c.amb, l.total, l.owed, l.cars.len()
+                        c.s,
+                        l.j,
+                        l.own_arm,
+                        l.lane,
+                        c.v,
+                        c.amb,
+                        l.total,
+                        l.owed,
+                        l.cars.len()
                     );
                 }
             }
