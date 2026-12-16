@@ -42,3 +42,6 @@ captures/
 
 # 組員學號、看得到住家窗外的照片：只留本機（repo 是公開的）
 docs/presentation/private/
+
+# 部署時留的前一版前端備份
+crates/dashboard/dist.bak/
