@@ -1,4 +1,5 @@
-//! 比較區（跑批次、畫圖）、結論區、模型限制、出處與參數。
+//! 「全部比較」：把 A、B、C 三組（標誌標線、燈號控制、各國設計）全部跑完並列圖表；
+//! 另有模型限制（分組）與參考資料出處。都放在頁面下方的收合區。
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -9,80 +10,20 @@ use signalforge_shared::lab::compare::{preset_group_a, preset_group_b, preset_gr
 
 use super::charts::{figure_svg, has_light};
 use super::conclusion;
-use super::job::{DURATION_S, Job, SEEDS};
-use super::raf;
+use super::job::{DURATION_S, SEEDS};
+use super::runner::{AliveSv, Cmp, run_scenarios};
 use super::sources::{LIMITS, PARAMS, REFS};
-use crate::anim::perf_now;
-use crate::ui::Panel;
 
-#[derive(Debug, Clone, PartialEq)]
-enum Cmp {
-    Idle,
-    Running { p: f64, label: String },
-    Done { secs: f64, runs: usize },
-}
-
-type AliveSv = StoredValue<Arc<AtomicBool>, LocalStorage>;
-
-fn start_run(
-    groups: &[&str],
-    results: RwSignal<Vec<ScenarioResult>>,
-    status: RwSignal<Cmp>,
-    alive_sv: AliveSv,
-) {
-    if matches!(status.get_untracked(), Cmp::Running { .. }) {
-        return;
-    }
-    let mut scenarios = Vec::new();
+fn group_scenarios(groups: &[&str]) -> Vec<signalforge_shared::lab::Scenario> {
+    let mut v = Vec::new();
     for g in groups {
-        scenarios.extend(match *g {
+        v.extend(match *g {
             "A" => preset_group_a(),
             "B" => preset_group_b(),
             _ => preset_group_c(),
         });
     }
-    // 重跑的組別先清掉舊結果
-    results.update(|v| v.retain(|r| !groups.contains(&r.group.as_str())));
-    let total_runs = scenarios.len() * SEEDS.len();
-    let mut job = Job::new(scenarios, &SEEDS, DURATION_S);
-    let flag = Arc::new(AtomicBool::new(true));
-    alive_sv.update_value(|a| {
-        a.store(false, Ordering::Relaxed);
-        *a = flag.clone();
-    });
-    let t_start = perf_now();
-    status.set(Cmp::Running {
-        p: 0.0,
-        label: String::new(),
-    });
-    // 每幀大約跑 10 ms，其餘時間留給畫面
-    let mut chunk: u32 = 300;
-    raf::run(flag, move |_| {
-        let t = perf_now();
-        let fin = job.advance(chunk);
-        let ms = perf_now() - t;
-        chunk = if ms > 0.5 {
-            (f64::from(chunk) * (10.0 / ms)).clamp(60.0, 4000.0) as u32
-        } else {
-            (chunk * 2).min(4000)
-        };
-        if !fin.is_empty() {
-            results.update(|v| v.extend(fin));
-        }
-        if job.is_done() {
-            status.set(Cmp::Done {
-                secs: (perf_now() - t_start) / 1000.0,
-                runs: total_runs,
-            });
-            false
-        } else {
-            status.set(Cmp::Running {
-                p: job.progress(),
-                label: job.current_label().unwrap_or_default().to_string(),
-            });
-            true
-        }
-    });
+    v
 }
 
 fn group_title(g: &str) -> (&'static str, &'static str) {
@@ -161,44 +102,44 @@ pub fn ComparePanel(results: RwSignal<Vec<ScenarioResult>>) -> impl IntoView {
         view! {
             <button
                 type="button"
-                class=if primary { "btn-primary" } else { "btn-ghost" }
+                class=if primary { "go" } else { "quiet" }
                 disabled=running
-                on:click=move |_| start_run(groups, results, status, alive_sv)
+                on:click=move |_| run_scenarios(group_scenarios(groups), results, status, alive_sv)
             >
                 {label}
             </button>
         }
     };
     view! {
-        <Panel title="比較：標誌標線、燈號控制與機車、自行車設施" hint="同車流・種子 1–5・各 600 秒" class="min-w-0">
-            <p class="mb-3 text-sm leading-relaxed text-slate-300">
-                "按下去之後在這個瀏覽器分頁內把情境各跑 5 個種子（1、2、3、4、5），每個 600 秒；"
-                "同種子同結果，所以重跑會得到一樣的數字。"
+        <div class="min-w-0">
+            <p class="text-body">
+                {format!(
+                    "按下去之後在這個瀏覽器分頁內把情境各跑 {} 個種子、每個 {DURATION_S:.0} 秒；同種子同結果，所以重跑會得到一樣的數字。上面結論用到的情境已經算過，不會重算。",
+                    SEEDS.len(),
+                )}
             </p>
-            <div class="mb-3 flex flex-wrap gap-2">
+            <div class="mt-3 flex flex-wrap gap-2">
                 {run_btn("全部跑（A＋B＋C）", &["A", "B", "C"], true)}
                 {run_btn("只跑標誌標線", &["A"], false)}
                 {run_btn("只跑燈號控制", &["B"], false)}
                 {run_btn("只跑各國設計", &["C"], false)}
             </div>
             {move || match status.get() {
-                Cmp::Idle => {
-                    view! { <p class="text-xs text-slate-500">"還沒有跑。"</p> }.into_any()
-                }
-                Cmp::Running { p, label } => {
+                Cmp::Idle => view! { <p class="note mt-2">"還沒有跑。"</p> }.into_any(),
+                Cmp::Running { p, done, total } => {
                     view! {
-                        <div class="mb-2">
+                        <div class="mt-2">
                             <div
-                                class="h-2 overflow-hidden rounded-full bg-ink-700"
+                                class="h-2 bg-kerb"
                                 role="progressbar"
                                 aria-valuemin="0"
                                 aria-valuemax="100"
                                 aria-valuenow=format!("{:.0}", p * 100.0)
                             >
-                                <div class="h-full bg-sky-400" style=format!("width:{:.1}%", p * 100.0)></div>
+                                <div class="h-full bg-sign-green" style=format!("width:{:.1}%", p * 100.0)></div>
                             </div>
-                            <p class="mt-1 text-xs text-slate-400">
-                                {format!("{:.0}%", p * 100.0)} "・正在跑：" {label}
+                            <p class="note mt-1">
+                                {format!("正在算第 {} ／{} 組（{:.0}%）", done + 1, total, p * 100.0)}
                             </p>
                         </div>
                     }
@@ -206,21 +147,22 @@ pub fn ComparePanel(results: RwSignal<Vec<ScenarioResult>>) -> impl IntoView {
                 }
                 Cmp::Done { secs, runs } => {
                     view! {
-                        <p class="text-xs text-slate-400">
-                            {format!("跑完了：{runs} 次模擬（每次 {DURATION_S:.0} 秒的模擬時間），瀏覽器實際花 {secs:.1} 秒。")}
+                        <p class="note mt-2">
+                            {format!("算完了：新算 {runs} 次模擬（每次 {DURATION_S:.0} 秒的模擬時間），瀏覽器實際花 {secs:.1} 秒。")}
                         </p>
                     }
                         .into_any()
                 }
             }}
             <Legend />
+            <FullConclusion results=results />
             {["A", "B", "C"]
                 .into_iter()
                 .map(|g| {
                     view! { <GroupView results=results group=g /> }
                 })
                 .collect_view()}
-        </Panel>
+        </div>
     }
 }
 
@@ -229,20 +171,20 @@ fn Legend() -> impl IntoView {
     let chip = |color: &'static str, text: &'static str| {
         view! {
             <span class="inline-flex items-center gap-1.5">
-                <i class="inline-block h-2.5 w-4 rounded-sm" style=format!("background:{color}")></i>
+                <i class="inline-block h-3 w-4" style=format!("background:{color}")></i>
                 {text}
             </span>
         }
     };
     view! {
-        <div class="my-3 flex flex-wrap gap-x-4 gap-y-1 text-[11px] text-slate-400">
-            {chip("#38bdf8", "平均延滯（秒，白線＝5 個種子的最小到最大）")}
-            {chip("#fbbf24", "衝突（次）")}
-            {chip("#a78bfa", "危險空檔（次）")}
-            {chip("#ff4d4f", "闖紅燈（次）")}
-            {chip("#7dd3fc", "汽車延滯")}
-            {chip("#a78bfa", "機車延滯")}
-            {chip("#34d399", "自行車延滯")}
+        <div class="note my-3 flex flex-wrap gap-x-4 gap-y-1">
+            {chip("#114b9b", "平均延滯（秒，黑線＝5 個種子的最小到最大）")}
+            {chip("#b45309", "衝突（次）")}
+            {chip("#6d4aa8", "危險空檔（次）")}
+            {chip("#c4161c", "闖紅燈（次）")}
+            {chip("#56708f", "汽車延滯")}
+            {chip("#c8651b", "機車延滯")}
+            {chip("#138f8a", "自行車延滯")}
         </div>
     }
 }
@@ -274,10 +216,10 @@ fn GroupView(results: RwSignal<Vec<ScenarioResult>>, group: &'static str) -> imp
                 .collect_view();
             Some(
                 view! {
-                    <section class="mt-5">
-                        <h3 class="text-base font-semibold text-slate-100">{title}</h3>
-                        <p class="mt-1 text-xs text-slate-400">{note}</p>
-                        <div class="mt-3 grid gap-4 lg:grid-cols-2">{figs}</div>
+                    <section class="mt-6">
+                        <h3 class="text-head font-bold">{title}</h3>
+                        <p class="note mt-1">{note}</p>
+                        <div class="mt-3 grid gap-6 lg:grid-cols-2">{figs}</div>
                     </section>
                 },
             )
@@ -297,7 +239,7 @@ fn Figure(sub: String, rows: Vec<ScenarioResult>) -> impl IntoView {
             let m = &r.mean;
             view! {
                 <tr>
-                    <th scope="row" class="whitespace-nowrap pr-3 text-left font-normal text-slate-200">{r.label.clone()}</th>
+                    <th scope="row" class="whitespace-nowrap pr-3 text-left font-normal">{r.label.clone()}</th>
                     <td>{format!("{:.1}", m.mean_delay_s)}</td>
                     <td>{format!("{:.1}", r.mean_delay_sd_s)}</td>
                     <td>{format!("{:.1}", m.p95_delay_s)}</td>
@@ -326,11 +268,11 @@ fn Figure(sub: String, rows: Vec<ScenarioResult>) -> impl IntoView {
         })
         .collect_view();
     view! {
-        <figure class="min-w-0 rounded-xl border border-white/[0.07] bg-ink-900 p-3">
-            <h4 class="text-sm font-semibold text-slate-100">{title}</h4>
-            <p class="mb-2 mt-1 text-xs text-slate-400">{note}</p>
+        <figure class="min-w-0 border-t border-kerb pt-3">
+            <h4 class="text-lead font-bold">{title}</h4>
+            <p class="note mb-2 mt-1">{note}</p>
             <div inner_html=svg></div>
-            <figcaption class="mt-2 text-[11px] leading-relaxed text-slate-500">{CAPTION}</figcaption>
+            <figcaption class="note mt-2">{CAPTION}</figcaption>
             <details class="cite mt-2">
                 <summary>"看數字（5 個種子的平均）"</summary>
                 <div class="cite-body overflow-x-auto">
@@ -364,98 +306,93 @@ fn Figure(sub: String, rows: Vec<ScenarioResult>) -> impl IntoView {
                         </thead>
                         <tbody>{trs}</tbody>
                     </table>
-                    <p class="mt-1 text-slate-500">"sd＝5 個種子的平均延滯的標準差；其餘是 5 個種子的平均。"</p>
+                    <p class="mt-1">"sd＝5 個種子的平均延滯的標準差；其餘是 5 個種子的平均。"</p>
                 </div>
             </details>
         </figure>
     }
 }
 
-// ---------------------------------------------------------------- 結論
-
+/// 全部的文字結論（依跑完的數字產生；還沒跑的那一條略過）。
 #[component]
-pub fn ConclusionPanel(results: RwSignal<Vec<ScenarioResult>>) -> impl IntoView {
-    let block = |title: &'static str, lead: Option<String>, items: Vec<String>| {
+fn FullConclusion(results: RwSignal<Vec<ScenarioResult>>) -> impl IntoView {
+    let list = |title: &'static str, lead: Option<String>, items: Vec<String>| {
         view! {
             <div class="min-w-0">
-                <h3 class="text-base font-semibold text-slate-100">{title}</h3>
-                {lead.map(|l| view! { <p class="mt-2 text-sm font-medium leading-relaxed text-sky-100">{l}</p> })}
-                <ul class="mt-2 list-disc space-y-2 pl-5 text-sm leading-relaxed text-slate-300">
+                <h3 class="text-lead font-bold">{title}</h3>
+                {lead.map(|l| view! { <p class="mt-1 text-body font-bold">{l}</p> })}
+                <ul class="mt-2 list-disc space-y-2 pl-5 text-body">
                     {items.into_iter().map(|t| view! { <li>{t}</li> }).collect_view()}
                 </ul>
             </div>
         }
     };
     view! {
-        <Panel title="結論" hint="文字依上面跑出來的數字產生" class="min-w-0">
-            {move || {
-                let c = results.with(|r| conclusion::build(r));
-                let empty_a = c.marking.is_empty() && c.marking_lead.is_none();
-                let empty_b = c.signal.is_empty() && c.signal_lead.is_none();
-                let empty_c = c.light.is_empty() && c.light_lead.is_none();
-                if empty_a && empty_b && empty_c {
-                    return view! {
-                        <p class="text-sm text-slate-400">
-                            "還沒有數字。先在上面按「全部跑」，這裡的句子會用跑出來的數字寫成；數字不照預期，句子就照實說沒有優勢。"
-                        </p>
-                    }
-                        .into_any();
-                }
+        {move || {
+            let c = results.with(|r| conclusion::build(r));
+            let none = c.marking.is_empty() && c.signal.is_empty() && c.light.is_empty();
+            if none {
+                return None;
+            }
+            Some(
                 view! {
-                    <div class="grid gap-6 lg:grid-cols-2">
-                        {if empty_a {
-                            view! { <p class="text-sm text-slate-500">"標誌標線：還沒跑 A 組。"</p> }.into_any()
-                        } else {
-                            block("標誌標線的重要", c.marking_lead.clone(), c.marking.clone()).into_any()
-                        }}
-                        {if empty_b {
-                            view! { <p class="text-sm text-slate-500">"燈號控制：還沒跑 B 組。"</p> }.into_any()
-                        } else {
-                            block("燈號控制的影響", c.signal_lead.clone(), c.signal.clone()).into_any()
-                        }}
+                    <div class="mt-6 grid gap-6 lg:grid-cols-2">
+                        {list("標誌標線", c.marking_lead.clone(), c.marking.clone())}
+                        {list("燈號控制", c.signal_lead.clone(), c.signal.clone())}
+                        {(!c.light.is_empty())
+                            .then(|| list("機車與自行車設施", c.light_lead.clone(), c.light.clone()))}
                     </div>
-                    {(!empty_c)
-                        .then(|| {
-                            view! {
-                                <div class="mt-6">
-                                    {block("機車與自行車設施", c.light_lead.clone(), c.light.clone())}
-                                </div>
-                            }
-                        })}
-                }
-                    .into_any()
-            }}
-            <p class="hint">"以上是這個模型在這幾組設定下的結果，不是實地量測；適用範圍與限制見下一區。"</p>
-        </Panel>
+                },
+            )
+        }}
     }
 }
 
 // ---------------------------------------------------------------- 限制、出處
 
+/// 模型限制分四組（編號是 `LIMITS` 的順序）。
+pub const LIMIT_GROUPS: &[(&str, &[usize])] = &[
+    ("數字怎麼讀", &[13, 11, 1, 9]),
+    ("機車與自行車", &[3, 4, 5, 6]),
+    ("各國與特殊設計", &[2, 7, 8, 10, 0]),
+    ("號誌控制", &[12]),
+];
+
 #[component]
-pub fn LimitsPanel() -> impl IntoView {
+pub fn LimitsList() -> impl IntoView {
     view! {
-        <Panel title="模型限制" hint="什麼可以說、什麼不能說" class="min-w-0">
-            <ul class="list-disc space-y-2 pl-5 text-sm leading-relaxed text-slate-300">
-                {LIMITS.iter().map(|t| view! { <li>{*t}</li> }).collect_view()}
-            </ul>
-        </Panel>
+        <div class="grid gap-6 lg:grid-cols-2">
+            {LIMIT_GROUPS
+                .iter()
+                .map(|(title, idx)| {
+                    view! {
+                        <div class="min-w-0">
+                            <h3 class="text-lead font-bold">{*title}</h3>
+                            <ul class="mt-2 list-disc space-y-2 pl-5 text-body">
+                                {idx.iter().map(|&i| view! { <li>{LIMITS[i]}</li> }).collect_view()}
+                            </ul>
+                        </div>
+                    }
+                })
+                .collect_view()}
+        </div>
     }
 }
 
 #[component]
-pub fn SourcesPanel() -> impl IntoView {
+pub fn SourcesList() -> impl IntoView {
     view! {
-        <Panel title="出處與參數" hint="只列實際查到的；沒找到的寫「模型假設」" class="min-w-0">
-            <details class="cite">
+        <div class="min-w-0">
+            <p class="note">"只列實際查到的；沒找到的寫「模型假設」。"</p>
+            <details class="cite mt-2">
                 <summary>"參數表（模型用的值與出處）"</summary>
                 <div class="cite-body overflow-x-auto">
                     <table class="num-table">
                         <thead>
                             <tr>
-                                <th scope="col" class="text-left">"參數"</th>
-                                <th scope="col" class="text-left">"值"</th>
-                                <th scope="col" class="text-left">"出處／狀態"</th>
+                                <th scope="col" class="!text-left">"參數"</th>
+                                <th scope="col" class="!text-left">"值"</th>
+                                <th scope="col" class="!text-left">"出處／狀態"</th>
                             </tr>
                         </thead>
                         <tbody>
@@ -464,9 +401,9 @@ pub fn SourcesPanel() -> impl IntoView {
                                 .map(|(n, v, s)| {
                                     view! {
                                         <tr>
-                                            <th scope="row" class="pr-3 text-left font-normal text-slate-200">{*n}</th>
-                                            <td class="text-left">{*v}</td>
-                                            <td class="text-left">{*s}</td>
+                                            <th scope="row" class="!text-left pr-3 font-normal">{*n}</th>
+                                            <td class="!text-left">{*v}</td>
+                                            <td class="!text-left">{*s}</td>
                                         </tr>
                                     }
                                 })
@@ -483,25 +420,40 @@ pub fn SourcesPanel() -> impl IntoView {
                         .map(|r| {
                             view! {
                                 <li>
-                                    <span class="text-slate-500">"[" {r.n} "] "</span>
+                                    <span>"[" {r.n} "] "</span>
                                     <a
                                         href=r.url
                                         target="_blank"
                                         rel="noopener noreferrer"
-                                        class="break-words text-sky-300 underline decoration-sky-300/40 underline-offset-2"
+                                        class="break-words text-sign-blue underline underline-offset-2"
                                     >
                                         {r.title}
                                     </a>
-                                    <span class="text-slate-500">"（" {r.note} "）"</span>
+                                    <span>"（" {r.note} "）"</span>
                                 </li>
                             }
                         })
                         .collect_view()}
                 </ol>
-                <p class="cite-body text-slate-500">
+                <p class="cite-body">
                     "沒有找到、因此沒有引用：《臺灣公路容量手冊》、《交通工程手冊》、《市區道路及附屬工程設計規範》、讓路與停車標誌的設置條文、HCM 圓環原表、NCHRP 672 原文、CROW 荷蘭設計手冊、日本道路構造令、警察庁信号機設置指針、《平面交差の計画と設計》。"
                 </p>
             </details>
-        </Panel>
+        </div>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn 限制分組涵蓋每一條而且不重複() {
+        let mut all: Vec<usize> = LIMIT_GROUPS
+            .iter()
+            .flat_map(|(_, v)| v.iter().copied())
+            .collect();
+        all.sort_unstable();
+        assert_eq!(all, (0..LIMITS.len()).collect::<Vec<_>>());
     }
 }

@@ -20,20 +20,20 @@ pub struct Conclusions {
     pub light: Vec<String>,
 }
 
-fn find<'a>(rs: &'a [ScenarioResult], name: &str) -> Option<&'a ScenarioResult> {
+pub(super) fn find<'a>(rs: &'a [ScenarioResult], name: &str) -> Option<&'a ScenarioResult> {
     rs.iter()
         .find(|r| r.name == name && r.error.is_none() && !r.runs.is_empty())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Dir {
+pub(super) enum Dir {
     Down,
     Up,
     Same,
 }
 
 /// 兩個數字差多少算「有變」：相對 4% 或絕對 `abs`，取大的。
-fn dir(from: f64, to: f64, abs: f64) -> Dir {
+pub(super) fn dir(from: f64, to: f64, abs: f64) -> Dir {
     let th = (from.abs() * 0.04).max(abs);
     if to < from - th {
         Dir::Down
@@ -44,7 +44,7 @@ fn dir(from: f64, to: f64, abs: f64) -> Dir {
     }
 }
 
-fn f1(v: f64) -> String {
+pub(super) fn f1(v: f64) -> String {
     format!("{v:.1}")
 }
 
@@ -65,7 +65,7 @@ fn pct(from: f64, to: f64) -> Option<String> {
     }
 }
 
-fn delay(r: &ScenarioResult) -> f64 {
+pub(super) fn delay(r: &ScenarioResult) -> f64 {
     r.mean.mean_delay_s
 }
 
@@ -358,7 +358,7 @@ fn signal(rs: &[ScenarioResult], c: &mut Conclusions) {
 // ---------------------------------------------------------------- 機車與自行車設施
 
 /// 「差距有多大」：用兩個情境各自 5 個種子的標準差判斷，差距不到較大的標準差就說在雜訊內。
-fn within_noise(a: &ScenarioResult, b: &ScenarioResult) -> bool {
+pub(super) fn within_noise(a: &ScenarioResult, b: &ScenarioResult) -> bool {
     (delay(a) - delay(b)).abs() < a.mean_delay_sd_s.max(b.mean_delay_sd_s)
 }
 

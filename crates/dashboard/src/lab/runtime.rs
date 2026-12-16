@@ -1,20 +1,21 @@
-//! 路口實驗室的即時模擬：在瀏覽器內用 `LabSim` 跑，每個畫面幀推進、取快照、畫到畫布。
+//! 路口實驗室的即時模擬：兩側各一個 `LabSim`，同一個種子、同一組車流倍率、同步的模擬時間；
+//! 每個畫面幀推進、取快照、畫到各自的畫布。
 //!
-//! 動畫狀態放在 `StoredValue`（本機執行緒儲存），不走響應式；只有每 0.4 秒結算一次的文字數據才寫進 signal。
+//! 動畫狀態放在 `StoredValue`（本機執行緒儲存），不走響應式；只有每 0.4 秒結算一次的數字才寫進 signal。
 
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 use leptos::html;
 use leptos::prelude::*;
-use signalforge_shared::lab::control::Stage;
-use signalforge_shared::lab::map::VehicleKind;
+use signalforge_shared::lab::LabSim;
 use signalforge_shared::lab::micro::LabFrame;
-use signalforge_shared::lab::{Demand, LabMap, LabSim};
 
 use super::form::SpecForm;
+use super::gap::Tally;
+use super::pairs::{self, DEFAULT_PRESET, LIVE_SEED, Peak, Side};
 use super::raf;
-use super::render::RScene;
+use super::render::{FLASH_MS, Flash, Present, RScene, conflict_spot};
 use crate::anim::perf_now;
 use crate::gesture::{self, ViewSig};
 use crate::gfx::{context_2d, fit_canvas};
@@ -26,12 +27,18 @@ const MAX_REAL_DT: f64 = 0.1;
 /// 文字數據多久結算一次（毫秒）。
 const LIVE_EVERY_MS: f64 = 400.0;
 
-pub struct LabRt {
-    sim: Option<LabSim>,
-    map: Option<LabMap>,
-    demand: Option<Demand>,
-    scene: Option<RScene>,
+struct One {
+    sim: LabSim,
+    scene: RScene,
     frame: Option<LabFrame>,
+    last_conflicts: u32,
+    flashes: Vec<Flash>,
+}
+
+pub struct LabRt {
+    sides: [Option<One>; 2],
+    /// 未乘倍率的兩側定義；換車流倍率時用它重建。
+    defs: [Option<Side>; 2],
     frames: FrameStats,
     step_ms: FrameStats,
     draw_ms: FrameStats,
@@ -43,11 +50,8 @@ pub struct LabRt {
 impl LabRt {
     pub fn new() -> Self {
         Self {
-            sim: None,
-            map: None,
-            demand: None,
-            scene: None,
-            frame: None,
+            sides: [None, None],
+            defs: [None, None],
             frames: FrameStats::default(),
             step_ms: FrameStats::default(),
             draw_ms: FrameStats::default(),
@@ -62,7 +66,6 @@ impl LabRt {
         self.step_ms = FrameStats::default();
         self.draw_ms = FrameStats::default();
         self.fps.restart();
-        self.frame = None;
         self.last_live = 0.0;
     }
 }
@@ -75,77 +78,31 @@ impl Default for LabRt {
 
 pub type RtSv = StoredValue<LabRt, LocalStorage>;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Mode {
-    Chongzheng,
-    Template,
-    Custom,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct SigLine {
-    pub node: String,
-    pub phase: String,
-    pub stage: &'static str,
-    pub t_in: f64,
-}
-
-/// 單一車種的即時數據。
-#[derive(Debug, Clone, PartialEq)]
-pub struct KindLive {
-    pub kind: VehicleKind,
-    /// 場內車輛數與其中停等的。
-    pub on_field: usize,
-    pub stopped: usize,
-    /// 到目前為止進入系統的輛數與平均延滯（秒）。
-    pub entered: f64,
-    pub delay: f64,
-    /// 涉及這個車種的衝突次數（汽車＝汽車之間；機車＝涉及機車不含自行車；自行車＝涉及自行車）。
+/// 一側目前的數字。
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct SideLive {
+    pub passed: u32,
+    pub delay_s: f64,
+    pub queue: usize,
     pub conflicts: u32,
 }
 
-/// 依快照與指標算出三個車種的即時數據。
-pub fn kind_lines(fr: &LabFrame, m: &signalforge_shared::lab::RunMetrics) -> Vec<KindLive> {
-    let on = |k: VehicleKind| fr.vehicles.iter().filter(|v| v.kind == k).count();
-    let st = |k: VehicleKind| {
-        fr.vehicles
-            .iter()
-            .filter(|v| v.kind == k && v.speed < 0.5)
-            .count()
-    };
-    [
-        (VehicleKind::Car, m.n_car, m.delay_car_s, 0),
-        (VehicleKind::Motorcycle, m.n_moto, m.delay_moto_s, 1),
-        (VehicleKind::Bicycle, m.n_bike, m.delay_bike_s, 2),
-    ]
-    .into_iter()
-    .map(|(kind, entered, delay, i)| KindLive {
-        kind,
-        on_field: on(kind),
-        stopped: st(kind),
-        entered,
-        delay,
-        conflicts: fr.conflicts_by_kind[i],
-    })
-    .collect()
+impl SideLive {
+    pub fn tally(&self) -> Tally {
+        Tally {
+            passed: self.passed,
+            delay_s: self.delay_s,
+            conflicts: self.conflicts,
+        }
+    }
 }
 
-/// 每 0.4 秒結算一次的數據。
-#[derive(Debug, Clone, PartialEq)]
+/// 每 0.4 秒結算一次的數據（模擬時間兩邊相同）。
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Live {
     pub t: f64,
-    pub vehicles: usize,
-    pub stopped: usize,
-    pub delay: f64,
-    pub p95: f64,
-    pub throughput: f64,
-    pub queue_max: f64,
-    pub conflicts: u32,
-    pub red: u32,
-    pub risky: u32,
-    pub sigs: Vec<SigLine>,
-    /// 分車種的數據；這個路口沒有機車也沒有自行車時是空的（不顯示）。
-    pub kinds: Vec<KindLive>,
+    pub a: SideLive,
+    pub b: SideLive,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -154,111 +111,138 @@ pub struct PerfLine {
     pub frame: FrameSummary,
     pub step_p50: f64,
     pub draw_p50: f64,
+    pub speed: f64,
+}
+
+/// 兩側的名牌與是否可以直接比。
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Titles {
+    pub names: [String; 2],
+    pub same_flow: bool,
+    pub present: [Present; 2],
 }
 
 /// 頁面上所有與模擬有關的 signal 與執行期狀態（全部 `Copy`，可直接搬進閉包）。
 #[derive(Clone, Copy)]
 pub struct SimCtl {
     pub rt: RtSv,
-    pub mode: RwSignal<Mode>,
-    pub cz_id: RwSignal<&'static str>,
-    pub tpl_id: RwSignal<String>,
+    /// 目前選的比較組；`form` 表示 B 側是自己設計的路口。
+    pub preset: RwSignal<&'static str>,
+    pub pick_a: RwSignal<String>,
+    pub pick_b: RwSignal<String>,
+    pub peak: RwSignal<Peak>,
     pub form: RwSignal<SpecForm>,
-    pub seed: RwSignal<u64>,
     pub speed: RwSignal<f64>,
     pub paused: RwSignal<bool>,
     pub view: ViewSig,
-    pub canvas: NodeRef<html::Canvas>,
+    pub canvas_a: NodeRef<html::Canvas>,
+    pub canvas_b: NodeRef<html::Canvas>,
     /// 載入地圖或啟動模擬失敗的訊息。
     pub err: RwSignal<Option<String>>,
     pub live: RwSignal<Option<Live>>,
     pub perf: RwSignal<Option<PerfLine>>,
-    /// 目前畫面上是哪張地圖（標題用）。
-    pub title: RwSignal<String>,
+    pub titles: RwSignal<Titles>,
 }
 
 impl SimCtl {
     pub fn new() -> Self {
         Self {
             rt: StoredValue::new_local(LabRt::new()),
-            mode: RwSignal::new(Mode::Chongzheng),
-            cz_id: RwSignal::new("chongzheng"),
-            tpl_id: RwSignal::new("cross".to_string()),
+            preset: RwSignal::new(DEFAULT_PRESET),
+            pick_a: RwSignal::new("simple_cross".to_string()),
+            pick_b: RwSignal::new("cross".to_string()),
+            peak: RwSignal::new(Peak::Normal),
             form: RwSignal::new(SpecForm::default()),
-            seed: RwSignal::new(1),
             speed: RwSignal::new(1.0),
             paused: RwSignal::new(false),
             view: RwSignal::new(UserView::RESET),
-            canvas: NodeRef::new(),
+            canvas_a: NodeRef::new(),
+            canvas_b: NodeRef::new(),
             err: RwSignal::new(None),
             live: RwSignal::new(None),
             perf: RwSignal::new(None),
-            title: RwSignal::new(String::new()),
+            titles: RwSignal::new(Titles::default()),
         }
     }
 
-    /// 依目前的模式（現成中正路／模板／自訂）取得地圖與車流，載入並重新開始。
-    pub fn apply(self) {
-        let built: Result<(LabMap, Demand), String> = match self.mode.get_untracked() {
-            Mode::Chongzheng => LabMap::template(self.cz_id.get_untracked())
-                .map(|p| (p.map, p.demand))
-                .map_err(|e| e.0),
-            Mode::Template => LabMap::template(&self.tpl_id.get_untracked())
-                .map(|p| (p.map, p.demand))
-                .map_err(|e| e.0),
-            Mode::Custom => self.form.get_untracked().build(),
+    /// 依目前選的比較組（或自己選的兩個模板）建兩側，載入並重新開始。
+    pub fn select(self) {
+        let id = self.preset.get_untracked();
+        let built = if id == "custom" {
+            pairs::pick_side(&self.pick_a.get_untracked())
+                .and_then(|a| pairs::pick_side(&self.pick_b.get_untracked()).map(|b| (a, b)))
+        } else {
+            pairs::build_preset(id)
         };
-        let seed = self.seed.get_untracked();
-        match built.and_then(|(m, d)| self.load(m, d, seed)) {
-            Ok(()) => {
-                self.err.set(None);
-                gesture::reset(self.canvas.get_untracked(), self.view);
+        match built {
+            Ok((a, b)) => {
+                self.rt.update_value(|r| r.defs = [Some(a), Some(b)]);
+                self.reload();
             }
             Err(e) => self.err.set(Some(e)),
         }
     }
 
-    fn load(self, map: LabMap, demand: Demand, seed: u64) -> Result<(), String> {
-        let sim = LabSim::new(&map, &demand, seed).map_err(|e| e.0)?;
-        let scene = RScene::new(&map, &demand, sim.layout());
-        self.title.set(map.name.clone());
+    /// 自己設計的路口放到 B 側，A 側維持原樣。
+    pub fn apply_form(self) {
+        match self.form.get_untracked().build() {
+            Ok((mut map, demand)) => {
+                let label = "自己設計的路口".to_string();
+                map.name = label.clone();
+                let side = Side { label, map, demand };
+                self.rt.update_value(|r| r.defs[1] = Some(side));
+                self.preset.set("form");
+                self.reload();
+            }
+            Err(e) => self.err.set(Some(e)),
+        }
+    }
+
+    /// 用目前的車流倍率重建兩側的模擬（兩邊同種子、同倍率），時間歸零。
+    pub fn reload(self) {
+        let k = self.peak.get_untracked().factor();
+        let mut err: Option<String> = None;
+        let mut titles = Titles::default();
         self.rt.update_value(|r| {
-            r.sim = Some(sim);
-            r.scene = Some(scene);
-            r.map = Some(map);
-            r.demand = Some(demand);
+            let mut vph = [0.0; 2];
+            for i in 0..2 {
+                r.sides[i] = None;
+                let Some(def) = r.defs[i].as_ref() else {
+                    continue;
+                };
+                let demand = pairs::scale_demand(&def.demand, k);
+                vph[i] = pairs::total_vph(&demand);
+                match LabSim::new(&def.map, &demand, LIVE_SEED) {
+                    Ok(sim) => {
+                        let scene = RScene::new(&demand, sim.layout());
+                        titles.names[i].clone_from(&def.label);
+                        titles.present[i] = scene.present;
+                        r.sides[i] = Some(One {
+                            sim,
+                            scene,
+                            frame: None,
+                            last_conflicts: 0,
+                            flashes: Vec::new(),
+                        });
+                    }
+                    Err(e) => err = Some(e.0),
+                }
+            }
+            titles.same_flow = (vph[0] - vph[1]).abs() < 1e-6;
             r.reset_stats();
         });
+        self.err.set(err);
+        self.titles.set(titles);
         self.live.set(None);
         self.perf.set(None);
-        Ok(())
+        gesture::reset(self.canvas_a.get_untracked(), self.view);
     }
 
-    /// 同一張地圖、用目前的種子重來（不重建畫面幾何，鏡頭也不動）。
-    pub fn restart(self) {
-        let seed = self.seed.get_untracked();
-        let res = self.rt.try_update_value(|r| match (&r.map, &r.demand) {
-            (Some(m), Some(d)) => LabSim::new(m, d, seed)
-                .map(|s| {
-                    r.sim = Some(s);
-                    r.reset_stats();
-                })
-                .map_err(|e| e.0),
-            _ => Ok(()),
-        });
-        match res {
-            Some(Err(e)) => self.err.set(Some(e)),
-            _ => self.err.set(None),
-        }
-        self.live.set(None);
+    /// 速度改了，每幀耗時從頭量（不同倍速不混在一起）。
+    pub fn set_speed(self, v: f64) {
+        self.speed.set(v);
+        self.rt.update_value(LabRt::reset_stats);
         self.perf.set(None);
-    }
-
-    /// 換一個亂數種子並重來。
-    pub fn reseed(self) {
-        let s = (js_sys::Math::random() * 1_000_000.0) as u64 + 1;
-        self.seed.set(s);
-        self.restart();
     }
 
     /// 啟動畫面迴圈，直到 `alive` 變成 `false`。
@@ -274,7 +258,7 @@ impl SimCtl {
         let speed = self.speed.get_untracked();
         let paused = self.paused.get_untracked();
         let uv = self.view.get_untracked();
-        let canvas = self.canvas.get_untracked();
+        let canvases = [self.canvas_a.get_untracked(), self.canvas_b.get_untracked()];
         let mut out: Option<(Live, Option<PerfLine>)> = None;
 
         self.rt.update_value(|r| {
@@ -287,86 +271,65 @@ impl SimCtl {
             let dt = raw.clamp(0.0, MAX_REAL_DT);
 
             let s0 = perf_now();
-            if !paused && let Some(sim) = r.sim.as_mut() {
-                sim.step(dt * speed);
+            if !paused {
+                for one in r.sides.iter_mut().flatten() {
+                    one.sim.step(dt * speed);
+                }
             }
             let s1 = perf_now();
-            if let Some(sim) = r.sim.as_ref()
-                && (!paused || r.frame.is_none())
-            {
-                r.frame = Some(sim.snapshot());
+            for one in r.sides.iter_mut().flatten() {
+                if !paused || one.frame.is_none() {
+                    let fr = one.sim.snapshot();
+                    // 衝突次數增加：標出那一刻最像衝突的一對車
+                    if fr.conflicts > one.last_conflicts
+                        && let Some((x, y)) = conflict_spot(&fr.vehicles)
+                    {
+                        one.flashes.push(Flash { x, y, born_ms: ts });
+                    }
+                    one.last_conflicts = fr.conflicts;
+                    one.frame = Some(fr);
+                }
+                one.flashes.retain(|f| ts - f.born_ms < FLASH_MS);
             }
-            if let (Some(c), Some(sc), Some(fr)) =
-                (canvas.as_ref(), r.scene.as_ref(), r.frame.as_ref())
-                && let (Some(ctx), Some(fit)) = (context_2d(c), fit_canvas(c))
-            {
-                sc.draw(&ctx, fit, uv, fr);
+            for (one, canvas) in r.sides.iter().zip(&canvases) {
+                if let (Some(one), Some(c)) = (one.as_ref(), canvas.as_ref())
+                    && let Some(fr) = one.frame.as_ref()
+                    && let (Some(ctx), Some(fit)) = (context_2d(c), fit_canvas(c))
+                {
+                    one.scene.draw(&ctx, fit, uv, fr, &one.flashes, ts);
+                }
             }
             let s2 = perf_now();
 
             let fps = r.fps.frame(ts);
-            if !paused && r.sim.is_some() {
+            if !paused && r.sides.iter().any(Option::is_some) {
                 r.step_ms.push(s1 - s0);
                 r.draw_ms.push(s2 - s1);
                 r.frames.push(s2 - t0);
             }
 
             if ts - r.last_live >= LIVE_EVERY_MS
-                && let (Some(sim), Some(fr)) = (r.sim.as_ref(), r.frame.as_ref())
+                && let (Some(a), Some(b)) = (r.sides[0].as_ref(), r.sides[1].as_ref())
+                && let (Some(fa), Some(fb)) = (a.frame.as_ref(), b.frame.as_ref())
             {
                 r.last_live = ts;
-                let m = sim.metrics();
-                let has_light = r
-                    .demand
-                    .as_ref()
-                    .is_some_and(|d| d.moto_share > 0.0 || d.bike_share > 0.0);
-                let layout_phases = r.scene.as_ref().map(|s| &s.layout.phases);
-                let node_labels: Vec<String> = r
-                    .map
-                    .as_ref()
-                    .map(|m| m.nodes.iter().map(|n| n.label.clone()).collect())
-                    .unwrap_or_default();
-                let sigs = fr
-                    .signals
-                    .iter()
-                    .map(|s| SigLine {
-                        node: node_labels.get(s.node).cloned().unwrap_or_default(),
-                        phase: layout_phases
-                            .and_then(|p| p.get(s.node))
-                            .and_then(|p| p.get(s.phase))
-                            .map(|p| p.label.clone())
-                            .unwrap_or_default(),
-                        stage: match s.stage {
-                            Stage::Green => "綠燈",
-                            Stage::Yellow => "黃燈",
-                            Stage::AllRed => "全紅",
-                        },
-                        t_in: s.t_in_stage,
-                    })
-                    .collect();
-                let live = Live {
-                    t: fr.t,
-                    vehicles: fr.vehicles.len(),
-                    stopped: fr.vehicles.iter().filter(|v| v.speed < 0.5).count(),
-                    delay: m.mean_delay_s,
-                    p95: m.p95_delay_s,
-                    throughput: m.throughput_vph,
-                    queue_max: m.max_queue_veh,
+                let side = |o: &One, fr: &LabFrame| SideLive {
+                    passed: fr.finished,
+                    delay_s: o.sim.metrics().mean_delay_s,
+                    queue: fr.vehicles.iter().filter(|v| v.speed < 0.5).count(),
                     conflicts: fr.conflicts,
-                    red: fr.red_entries,
-                    risky: fr.risky_gaps,
-                    sigs,
-                    kinds: if has_light {
-                        kind_lines(fr, &m)
-                    } else {
-                        Vec::new()
-                    },
+                };
+                let live = Live {
+                    t: fa.t,
+                    a: side(a, fa),
+                    b: side(b, fb),
                 };
                 let perf = r.frames.summary().map(|frame| PerfLine {
                     fps: fps.map(|f| f.median_fps),
                     frame,
                     step_p50: r.step_ms.summary().map_or(0.0, |s| s.p50_ms),
                     draw_p50: r.draw_ms.summary().map_or(0.0, |s| s.p50_ms),
+                    speed,
                 });
                 out = Some((live, perf));
             }
@@ -390,31 +353,42 @@ impl Default for SimCtl {
 /// 離開頁面時放掉模擬（車輛與紀錄不小）。
 pub fn drop_sim(ctl: SimCtl) {
     let _ = ctl.rt.try_update_value(|r| {
-        r.sim = None;
-        r.scene = None;
-        r.frame = None;
+        r.sides = [None, None];
     });
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use signalforge_shared::lab::{LabMap, LabSim};
+    use crate::lab::pairs::{PRESETS, build_preset, scale_demand};
+
+    /// 兩邊同種子同倍率：模擬時間同步前進，快照時間一致；車流倍率會讓進場車輛變多。
+    #[test]
+    fn 兩邊同步前進而且尖峰比離峰車多() {
+        let (a, b) = build_preset("left_lane").unwrap();
+        let run = |k: f64| {
+            let mut sa = LabSim::new(&a.map, &scale_demand(&a.demand, k), LIVE_SEED).unwrap();
+            let mut sb = LabSim::new(&b.map, &scale_demand(&b.demand, k), LIVE_SEED).unwrap();
+            for _ in 0..600 {
+                sa.step(0.1);
+                sb.step(0.1);
+            }
+            assert!((sa.snapshot().t - sb.snapshot().t).abs() < 1e-9);
+            sa.metrics().spawned
+        };
+        let (off, peak) = (run(Peak::Off.factor()), run(Peak::Rush.factor()));
+        assert!(peak > off, "尖峰 {peak} 離峰 {off}");
+    }
 
     #[test]
-    fn 分車種數據加總等於總數() {
-        let p = LabMap::template("tw_moto_two_stage").unwrap();
-        let mut sim = LabSim::new(&p.map, &p.demand, 3).unwrap();
-        sim.run(120.0);
-        let (fr, m) = (sim.snapshot(), sim.metrics());
-        let ks = kind_lines(&fr, &m);
-        assert_eq!(ks.len(), 3);
-        assert_eq!(
-            ks.iter().map(|k| k.on_field).sum::<usize>(),
-            fr.vehicles.len()
-        );
-        assert_eq!(ks.iter().map(|k| k.conflicts).sum::<u32>(), fr.conflicts);
-        assert!(ks[1].on_field > 0 && ks[1].entered > 0.0, "有機車");
-        assert_eq!(ks[2].entered, 0.0, "沒有自行車");
+    fn 全部預設組跑二十秒不出錯() {
+        for (id, _) in PRESETS.iter().filter(|(i, _)| *i != "custom") {
+            let (a, b) = build_preset(id).unwrap();
+            for s in [a, b] {
+                let mut sim = LabSim::new(&s.map, &s.demand, LIVE_SEED).unwrap();
+                sim.run(20.0);
+                let _ = sim.snapshot();
+            }
+        }
     }
 }

@@ -38,6 +38,11 @@ impl Job {
         }
     }
 
+    /// 正在算第幾個情境（從 0 起算）與情境總數，畫面顯示「第 3／11 組」用。
+    pub fn scenario_index(&self) -> usize {
+        self.si.min(self.scenarios.len().saturating_sub(1))
+    }
+
     pub fn total_runs(&self) -> usize {
         self.scenarios.len() * self.seeds.len()
     }
@@ -59,10 +64,6 @@ impl Job {
 
     pub fn is_done(&self) -> bool {
         self.si >= self.scenarios.len()
-    }
-
-    pub fn current_label(&self) -> Option<&str> {
-        self.scenarios.get(self.si).map(|s| s.label.as_str())
     }
 
     /// 最多前進 `max_ticks` 步（每步 0.1 秒模擬時間），回傳這次新跑完的情境結果。
