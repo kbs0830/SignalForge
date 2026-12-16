@@ -14,6 +14,8 @@
 pub mod analysis;
 pub mod auth;
 pub mod batch;
+#[cfg(test)]
+mod overload;
 pub mod store;
 
 use std::path::{Path, PathBuf};

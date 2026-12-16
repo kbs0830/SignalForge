@@ -10,10 +10,15 @@ mod controls;
 mod draw;
 mod epoch;
 mod exp_fmt;
+mod exp_sum;
 mod experiment;
 mod follow;
 mod gesture;
+// 舊的西／東路口色（天藍、橘）新版頁面不再使用，常數留給畫布內部那邊決定去留
+#[allow(dead_code)]
 mod gfx;
+// 實驗室頁之後重做；現在頁首自己畫導覽，不再用 lab 的 NavTabs
+#[allow(unused_imports)]
 mod lab;
 mod link_fmt;
 mod net;

@@ -22,7 +22,6 @@ use signalforge_shared::types::{Direction, Mode, Scenario};
 use crate::anim::perf_now;
 use crate::net::{CtlError, post_empty, post_json};
 use crate::state::{Sig, ToastKind, toast};
-use crate::ui::Panel;
 
 const API_MODE: &str = "/api/control/mode";
 const API_SCENARIO: &str = "/api/control/scenario";
@@ -108,29 +107,32 @@ fn blocked(sig: Sig) -> bool {
 
 // ---------------------------------------------------------------- 小元件
 
+/// 一列控制：左邊名稱，右邊按鈕；冷卻中時在按鈕下面標出剩幾秒（標線黃粗底線）。
 #[component]
-fn Card(
-    title: &'static str,
+fn Row(
+    label: &'static str,
     #[prop(into, optional)] cooldown: Signal<u32>,
     children: Children,
 ) -> impl IntoView {
     view! {
-        <div class="rounded-xl border border-white/[0.07] bg-ink-900/50 p-3">
-            <div class="mb-2 flex items-center justify-between gap-2">
-                <h3 class="text-[13px] font-semibold text-slate-100">{title}</h3>
+        <div class="grid grid-cols-[3.25rem_minmax(0,1fr)] items-start gap-x-3">
+            <h3 class="pt-[0.6rem] text-body font-bold">{label}</h3>
+            <div class="min-w-0">
+                {children()}
                 {move || {
                     let c = cooldown.get();
                     (c > 0)
                         .then(|| {
                             view! {
-                                <span class="cd-chip" role="timer" aria-label=format!("冷卻剩 {c} 秒")>
-                                    "冷卻 " {c} " 秒"
-                                </span>
+                                <p class="mt-1.5">
+                                    <span class="cd" role="timer" aria-label=format!("冷卻剩 {c} 秒")>
+                                        "冷卻 " {c} " 秒"
+                                    </span>
+                                </p>
                             }
                         })
                 }}
             </div>
-            {children()}
         </div>
     }
 }
@@ -271,11 +273,13 @@ pub fn ControlPanel() -> impl IntoView {
     let seg = move |label: &'static str,
                     on: Signal<bool>,
                     disabled: Signal<bool>,
+                    tip: &'static str,
                     click: Box<dyn Fn()>| {
         view! {
             <button
                 type="button"
-                class=move || if on.get() { "seg seg-on" } else { "seg" }
+                class=move || if on.get() { "sw sw-on" } else { "sw" }
+                title=tip
                 aria-pressed=move || on.get().to_string()
                 prop:disabled=move || disabled.get()
                 on:click=move |_| click()
@@ -288,12 +292,26 @@ pub fn ControlPanel() -> impl IntoView {
     let off_cd =
         move |c: Signal<u32>| Signal::derive(move || !ready.get() || blocked(sig) || c.get() > 0);
 
+    let amb_btn = move |dir: Direction, label: &'static str, tip: &'static str| {
+        view! {
+            <button
+                type="button"
+                class="act min-w-[12rem] flex-1"
+                title=tip
+                prop:disabled=move || off_cd(cd_amb).get() || amb_active.get()
+                on:click=move |_| send_ambulance(dir)
+            >
+                {label}
+            </button>
+        }
+    };
+
     view! {
-        <Panel title="控制區" hint="觀眾共用" class="order-2 lg:order-none">
-            <p class="shared-note" role="note">
-                <span class="font-semibold text-amber-200">"所有觀眾共用同一個路口。"</span>
-                "你按下去，其他人的畫面也會跟著變；每項操作有冷卻時間，避免互相打架。"
-            </p>
+        <section class="blk" aria-labelledby="ctl-title">
+            <div class="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-0.5">
+                <h2 id="ctl-title" class="blk-title">"控制"</h2>
+                <p class="note">"所有觀眾共用同一個路口，操作有冷卻時間"</p>
+            </div>
 
             {move || {
                 sig.locked
@@ -301,128 +319,165 @@ pub fn ControlPanel() -> impl IntoView {
                     .or_else(|| server_locked(sig).then(|| "展示中，控制已鎖定".to_owned()))
                     .map(|m| {
                         view! {
-                            <div class="banner mb-3 border-sig-yellow/50 bg-sig-yellow/10 text-amber-100" role="alert">
-                                <span class="mt-1 h-2 w-2 flex-none rounded-full bg-sig-yellow"></span>
-                                <p>
-                                    <span class="font-semibold">"控制已鎖定"</span>
-                                    "：" {m}
-                                </p>
-                            </div>
+                            <p class="strip strip-red mt-3" role="alert">
+                                <span class="font-bold">"控制已鎖定"</span>
+                                "：" {m}
+                            </p>
                         }
                     })
             }}
 
-            <div class="grid gap-3">
-                <Card title="號誌模式" cooldown=cd_mode>
-                    <div class="seg-group w-full">
-                        {seg("智慧配時", Signal::derive(move || mode.get() == Some(Mode::Smart)), off, Box::new(move || send_mode(Mode::Smart)))}
-                        {seg("固定配時", Signal::derive(move || mode.get() == Some(Mode::Fixed)), off, Box::new(move || send_mode(Mode::Fixed)))}
+            <div class="mt-4 grid gap-4">
+                <Row label="號誌" cooldown=cd_mode>
+                    <div class="sw-group">
+                        {seg(
+                            "智慧配時",
+                            Signal::derive(move || mode.get() == Some(Mode::Smart)),
+                            off,
+                            "依排隊與連接段占用調整綠燈，並讓救護車優先",
+                            Box::new(move || send_mode(Mode::Smart)),
+                        )}
+                        {seg(
+                            "固定配時",
+                            Signal::derive(move || mode.get() == Some(Mode::Fixed)),
+                            off,
+                            "每個時相固定秒數，不讓路給救護車",
+                            Box::new(move || send_mode(Mode::Fixed)),
+                        )}
                     </div>
-                    <p class="hint">"智慧：依排隊、連接段占用調整綠燈並讓救護車優先；固定：每時相固定秒數、不讓路。"</p>
-                </Card>
+                </Row>
 
-                <Card title="車流情境" cooldown=cd_scn>
-                    <div class="grid gap-1.5">
+                <Row label="車流" cooldown=cd_scn>
+                    <div class="sw-group">
                         {[Scenario::PeakAsymmetric, Scenario::OffPeakBalanced, Scenario::Surge]
                             .into_iter()
                             .map(|sc| {
+                                let (name, tip) = match sc {
+                                    Scenario::PeakAsymmetric => ("尖峰", "尖峰不對稱：下匝道與平面側車道車流大"),
+                                    Scenario::OffPeakBalanced => ("離峰", "離峰均衡：各進入點車流都小"),
+                                    Scenario::Surge => ("突發壅塞", "下匝道車流暫時暴增，之後自動回尖峰"),
+                                };
                                 let on = Signal::derive(move || scenario.get() == Some(sc));
                                 let dis = off_cd(cd_scn);
-                                view! {
-                                    <button
-                                        type="button"
-                                        class=move || if on.get() { "opt opt-on" } else { "opt" }
-                                        aria-pressed=move || on.get().to_string()
-                                        prop:disabled=move || dis.get() && !on.get()
-                                        on:click=move |_| send_scenario(sc)
-                                    >
-                                        <span class="opt-dot"></span>
-                                        <span class="min-w-0 flex-1">
-                                            <span class="block">{sc.label()}</span>
-                                            <span class="block text-[11px] text-slate-500">
-                                                {match sc {
-                                                    Scenario::PeakAsymmetric => "下匝道與平面側車道車流大",
-                                                    Scenario::OffPeakBalanced => "各進入點車流都小",
-                                                    Scenario::Surge => "下匝道車流暫時暴增，之後自動回尖峰",
-                                                }}
-                                            </span>
-                                        </span>
-                                    </button>
-                                }
+                                seg(
+                                    name,
+                                    on,
+                                    Signal::derive(move || dis.get() && !on.get()),
+                                    tip,
+                                    Box::new(move || send_scenario(sc)),
+                                )
                             })
                             .collect_view()}
                     </div>
-                </Card>
+                </Row>
 
-                <Card title="道路配置" cooldown=cd_trf>
-                    <div class="seg-group w-full">
+                <Row label="道路" cooldown=cd_trf>
+                    <div class="sw-group">
                         {seg(
-                            "改善前（現況）",
+                            "改善前",
                             Signal::derive(move || desired.get().layout == Layout::Before),
                             off_cd(cd_trf),
+                            "現況：下匝道與平面側車道同一時相，右轉匯入段短、有交織",
                             Box::new(move || send_layout(Layout::Before)),
                         )}
                         {seg(
                             "改善後",
                             Signal::derive(move || desired.get().layout == Layout::After),
                             off_cd(cd_trf),
+                            "實體分隔島、分流時相、加長匯入段、行人觸動號誌；與進階設定共用冷卻",
                             Box::new(move || send_layout(Layout::After)),
                         )}
                     </div>
-                    <p class="hint">
-                        "改善後：實體分隔島＋分流時相＋加長匯入段＋行人觸動號誌。與下面的車流設定共用冷卻。"
-                    </p>
-                </Card>
+                </Row>
+            </div>
 
-                <Card title="車流設定" cooldown=cd_trf>
-                    <div class="grid gap-3.5">
-                        <Slide
-                            label="車流量"
-                            unit="%"
-                            min=VOLUME_PCT_MIN
-                            max=VOLUME_PCT_MAX
-                            step=VOLUME_PCT_STEP
-                            value=Signal::derive(move || shown.get().volume_pct)
-                            applied=Signal::derive(move || desired.get().volume_pct)
+            <div class="mt-4 flex flex-wrap gap-2">
+                {amb_btn(
+                    Direction::NorthSouth,
+                    "叫救護車：下匝道",
+                    "從下匝道直行武營路，只經過西側路口",
+                )}
+                {amb_btn(
+                    Direction::EastWest,
+                    "叫救護車：中正一路",
+                    "一路往東，經連接段通過兩個路口",
+                )}
+                <button
+                    type="button"
+                    class="act min-w-[12rem] flex-1"
+                    title="改善前：西側路口全紅讓行人過；改善後：只暫停右轉車流"
+                    prop:disabled=move || off_cd(cd_ped).get() || ped_pending.get()
+                    on:click=move |_| act(sig, CD_PEDESTRIAN, post_empty(API_PEDESTRIAN), || {})
+                >
+                    {move || if ped_pending.get() { "行人按鈕已受理" } else { "行人按鈕" }}
+                </button>
+            </div>
+            {move || {
+                (amb_active.get() || cd_amb.get() > 0)
+                    .then(|| {
+                        view! {
+                            <p class="note mt-1.5">
+                                {move || {
+                                    if amb_active.get() {
+                                        "已有救護車事件進行中，結束後才能再叫。".to_string()
+                                    } else {
+                                        format!("救護車冷卻 {} 秒", cd_amb.get())
+                                    }
+                                }}
+                            </p>
+                        }
+                    })
+            }}
+
+            <details class="fold mt-3">
+                <summary>"進階設定"</summary>
+                <div class="grid gap-3 pb-1 pt-1">
+                    <Slide
+                        label="車流量"
+                        unit="%"
+                        min=VOLUME_PCT_MIN
+                        max=VOLUME_PCT_MAX
+                        step=VOLUME_PCT_STEP
+                        value=Signal::derive(move || shown.get().volume_pct)
+                        applied=Signal::derive(move || desired.get().volume_pct)
+                        disabled=off
+                        on_input=Callback::new(move |v: u16| edit(Box::new(move |t| t.volume_pct = v)))
+                    />
+                    <Slide
+                        label="下匝道右轉中正一路"
+                        unit="%"
+                        min=0
+                        max=u16::from(DEST_PCT_MAX)
+                        step=5
+                        value=Signal::derive(move || u16::from(shown.get().offramp_right_pct))
+                        applied=Signal::derive(move || u16::from(desired.get().offramp_right_pct))
+                        disabled=off
+                        on_input=Callback::new(move |v: u16| edit(Box::new(move |t| t.offramp_right_pct = v as u8)))
+                    />
+                    <Slide
+                        label="平面側車道直行上國道"
+                        unit="%"
+                        min=0
+                        max=u16::from(DEST_PCT_MAX)
+                        step=5
+                        value=Signal::derive(move || u16::from(shown.get().frontage_onramp_pct))
+                        applied=Signal::derive(move || u16::from(desired.get().frontage_onramp_pct))
+                        disabled=off
+                        on_input=Callback::new(move |v: u16| edit(Box::new(move |t| t.frontage_onramp_pct = v as u8)))
+                    />
+                    <div class="sw-group">
+                        <Toggle
+                            label="隨機行人"
+                            on=Signal::derive(move || shown.get().random_pedestrians)
                             disabled=off
-                            on_input=Callback::new(move |v: u16| edit(Box::new(move |t| t.volume_pct = v)))
+                            click=Callback::new(move |_| edit(Box::new(|t| t.random_pedestrians = !t.random_pedestrians)))
                         />
-                        <Slide
-                            label="下匝道右轉中正一路"
-                            unit="%"
-                            min=0
-                            max=u16::from(DEST_PCT_MAX)
-                            step=5
-                            value=Signal::derive(move || u16::from(shown.get().offramp_right_pct))
-                            applied=Signal::derive(move || u16::from(desired.get().offramp_right_pct))
+                        <Toggle
+                            label="隨機救護車"
+                            on=Signal::derive(move || shown.get().random_ambulances)
                             disabled=off
-                            on_input=Callback::new(move |v: u16| edit(Box::new(move |t| t.offramp_right_pct = v as u8)))
+                            click=Callback::new(move |_| edit(Box::new(|t| t.random_ambulances = !t.random_ambulances)))
                         />
-                        <Slide
-                            label="平面側車道直行上國道"
-                            unit="%"
-                            min=0
-                            max=u16::from(DEST_PCT_MAX)
-                            step=5
-                            value=Signal::derive(move || u16::from(shown.get().frontage_onramp_pct))
-                            applied=Signal::derive(move || u16::from(desired.get().frontage_onramp_pct))
-                            disabled=off
-                            on_input=Callback::new(move |v: u16| edit(Box::new(move |t| t.frontage_onramp_pct = v as u8)))
-                        />
-                        <div class="grid gap-1.5 sm:grid-cols-2">
-                            <Toggle
-                                label="隨機行人"
-                                on=Signal::derive(move || shown.get().random_pedestrians)
-                                disabled=off
-                                click=Callback::new(move |_| edit(Box::new(|t| t.random_pedestrians = !t.random_pedestrians)))
-                            />
-                            <Toggle
-                                label="隨機救護車"
-                                on=Signal::derive(move || shown.get().random_ambulances)
-                                disabled=off
-                                click=Callback::new(move |_| edit(Box::new(|t| t.random_ambulances = !t.random_ambulances)))
-                            />
-                        </div>
                     </div>
 
                     {move || {
@@ -430,19 +485,19 @@ pub fn ControlPanel() -> impl IntoView {
                         (!d.is_empty())
                             .then(|| {
                                 view! {
-                                    <div class="diff-box" role="status">
-                                        <p class="mb-1 text-[11px] font-semibold tracking-wide text-sky-200">"尚未套用的變更"</p>
-                                        <ul class="space-y-0.5 text-xs text-slate-200">
-                                            {d.into_iter().map(|t| view! { <li class="tabular-nums">{t}</li> }).collect_view()}
+                                    <div class="strip" role="status">
+                                        <p class="note font-bold text-asphalt">"尚未套用的變更"</p>
+                                        <ul class="num mt-0.5">
+                                            {d.into_iter().map(|t| view! { <li>{t}</li> }).collect_view()}
                                         </ul>
                                     </div>
                                 }
                             })
                     }}
-                    <div class="mt-3 flex gap-2">
+                    <div class="flex flex-wrap items-center gap-2">
                         <button
                             type="button"
-                            class="btn-primary flex-1"
+                            class="go"
                             prop:disabled=move || diff.get().is_empty() || off_cd(cd_trf).get()
                             on:click=move |_| apply()
                         >
@@ -453,66 +508,16 @@ pub fn ControlPanel() -> impl IntoView {
                         </button>
                         <button
                             type="button"
-                            class="btn-ghost"
+                            class="quiet"
                             prop:disabled=move || diff.get().is_empty()
                             on:click=move |_| draft.set(None)
                         >
                             "還原"
                         </button>
                     </div>
-                </Card>
-
-                <Card title="救護車與行人" cooldown=cd_amb>
-                    <div class="grid gap-1.5">
-                        <button
-                            type="button"
-                            class="opt"
-                            prop:disabled=move || off_cd(cd_amb).get() || amb_active.get()
-                            on:click=move |_| send_ambulance(Direction::NorthSouth)
-                        >
-                            <span class="amb-dot"></span>
-                            <span class="min-w-0 flex-1">
-                                <span class="block">"叫救護車・下匝道路線"</span>
-                                <span class="block text-[11px] text-slate-500">"從下匝道直行武營路，只過西側路口"</span>
-                            </span>
-                        </button>
-                        <button
-                            type="button"
-                            class="opt"
-                            prop:disabled=move || off_cd(cd_amb).get() || amb_active.get()
-                            on:click=move |_| send_ambulance(Direction::EastWest)
-                        >
-                            <span class="amb-dot"></span>
-                            <span class="min-w-0 flex-1">
-                                <span class="block">"叫救護車・中正一路路線"</span>
-                                <span class="block text-[11px] text-slate-500">"一路往東，經連接段通過兩個路口"</span>
-                            </span>
-                        </button>
-                        {move || {
-                            amb_active
-                                .get()
-                                .then(|| view! { <p class="hint">"已有救護車事件進行中，結束後才能再叫。"</p> })
-                        }}
-                        <button
-                            type="button"
-                            class="opt mt-1"
-                            prop:disabled=move || off_cd(cd_ped).get() || ped_pending.get()
-                            on:click=move |_| act(sig, CD_PEDESTRIAN, post_empty(API_PEDESTRIAN), || {})
-                        >
-                            <span class="ped-dot"></span>
-                            <span class="min-w-0 flex-1">
-                                <span class="block">
-                                    {move || if ped_pending.get() { "行人鈕已受理，等待行人時相…" } else { "按行人鈕" }}
-                                </span>
-                                <span class="block text-[11px] text-slate-500">
-                                    "改善前：西側路口全紅讓行人過；改善後：只暫停右轉車流"
-                                </span>
-                            </span>
-                        </button>
-                    </div>
-                </Card>
-            </div>
-        </Panel>
+                </div>
+            </details>
+        </section>
     }
 }
 
@@ -531,17 +536,17 @@ fn Slide(
 ) -> impl IntoView {
     view! {
         <label class="block">
-            <span class="flex items-baseline justify-between gap-2 text-xs text-slate-300">
+            <span class="flex items-baseline justify-between gap-2 text-body">
                 <span>{label}</span>
-                <span class="tabular-nums">
+                <span class="num">
                     {move || {
                         let (v, a) = (value.get(), applied.get());
                         if v == a {
-                            view! { <span class="font-semibold text-slate-50">{v} {unit}</span> }.into_any()
+                            view! { <span class="font-bold">{v} {unit}</span> }.into_any()
                         } else {
                             view! {
-                                <span class="text-slate-500 line-through">{a} {unit}</span>
-                                <span class="ml-1.5 font-semibold text-sky-300">{v} {unit}</span>
+                                <span class="text-asphalt-2 line-through">{a} {unit}</span>
+                                <span class="ml-1.5 border-b-[3px] border-line-yellow font-bold">{v} {unit}</span>
                             }
                                 .into_any()
                         }
@@ -550,7 +555,7 @@ fn Slide(
             </span>
             <input
                 type="range"
-                class="range"
+                class="rng"
                 min=min
                 max=max
                 step=step
@@ -563,7 +568,7 @@ fn Slide(
                     }
                 }
             />
-            <span class="flex justify-between text-[10px] tabular-nums text-slate-600">
+            <span class="num flex justify-between text-note text-asphalt-2">
                 <span>{min} {unit}</span>
                 <span>{max} {unit}</span>
             </span>
@@ -583,13 +588,13 @@ fn Toggle(
             type="button"
             role="switch"
             aria-checked=move || on.get().to_string()
-            class=move || if on.get() { "opt opt-on" } else { "opt" }
+            class=move || if on.get() { "sw sw-on" } else { "sw" }
             prop:disabled=move || disabled.get()
             on:click=move |_| click.run(())
         >
-            <span class="opt-dot"></span>
-            <span class="flex-1">{label}</span>
-            <span class="text-[11px] text-slate-400">{move || on_off(on.get())}</span>
+            {label}
+            "　"
+            {move || on_off(on.get())}
         </button>
     }
 }

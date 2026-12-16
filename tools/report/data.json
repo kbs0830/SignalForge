@@ -1,0 +1,873 @@
+{
+ "_說明": "格式：鍵 -> [值, 來源, 狀態（可省略）]。狀態「待更新」代表專案還在改，定稿前要重新核對。experiments.* 由 fetch_experiments.py 從 GET /api/experiments 重新產生，不要手改。",
+ "meta.course": [
+  "智聯網系統設計與應用實務",
+  "課程名稱（使用者提供）"
+ ],
+ "meta.school": [
+  "國立高雄科技大學",
+  "學校"
+ ],
+ "meta.dept": [
+  "智慧商務系",
+  "系所"
+ ],
+ "meta.url": [
+  "https://traffic.kbs0830.com",
+  "SPEC 第 0 頁"
+ ],
+ "meta.report_date": [
+  "2026 年 12 月 22 日",
+  "現場報告日（SPEC 第 1 節、presentation/README）"
+ ],
+ "meta.doc_date": [
+  "2026 年 12 月",
+  "封面日期（假設，需核對）"
+ ],
+ "bench.rust_ms": [
+  44.0,
+  "docs/bench/results.md §1，Rust 中位數（600 秒模擬 x 2000 次）"
+ ],
+ "bench.py_ms": [
+  7949,
+  "docs/bench/results.md §1，Python 中位數"
+ ],
+ "bench.speedup": [
+  181,
+  "docs/bench/results.md §1"
+ ],
+ "bench.rust_peak_mb": [
+  3.8,
+  "docs/bench/results.md §1 峰值工作集"
+ ],
+ "bench.py_peak_mb": [
+  14.7,
+  "docs/bench/results.md §1 峰值工作集"
+ ],
+ "bench.rust_start_ms": [
+  10.9,
+  "docs/bench/results.md §1 行程啟動"
+ ],
+ "bench.py_start_ms": [
+  48.1,
+  "docs/bench/results.md §1 行程啟動"
+ ],
+ "bench.py_pass_mb": [
+  13.9,
+  "docs/bench/results.md §2"
+ ],
+ "bench.py_async_mb": [
+  24.6,
+  "docs/bench/results.md §2"
+ ],
+ "bench.pi_rss_mb": [
+  2.2,
+  "PLAN 階段 2 實機（連線中實體記憶體約 2.2 MB，docs.html 寫 2.2–2.4）"
+ ],
+ "bench.pi_cpu_pct": [
+  "0.1 至 0.4",
+  "PLAN 階段 2 與 outline 第 4 張"
+ ],
+ "bench.pi_mem_avail_mb": [
+  738,
+  "presentation/README（12/15 實測，可用記憶體）"
+ ],
+ "payload.cbor_b": [
+  188,
+  "docs/bench/results.md §3（尖峰、改善後、第 300 秒）；PLAN 9.7"
+ ],
+ "payload.json_b": [
+  981,
+  "同上"
+ ],
+ "payload.ratio": [
+  5.2,
+  "同上"
+ ],
+ "payload.sat_cbor_b": [
+  422,
+  "PLAN 9.7（26 條車道全部排 300 台以上）"
+ ],
+ "payload.sat_json_b": [
+  1765,
+  "PLAN 9.7"
+ ],
+ "payload.limit_b": [
+  1100,
+  "PLAN 定案 #28 單一訊息上限"
+ ],
+ "payload.old_cbor": [
+  "73 至 79",
+  "PLAN 階段 2（舊單隊伍模型，Pi 實機）"
+ ],
+ "payload.old_json": [
+  "375 至 381",
+  "PLAN 階段 2（舊單隊伍模型，Pi 實機）"
+ ],
+ "payload.cbor_enc": [
+  2074452,
+  "docs/bench/results.md §3，每秒次數"
+ ],
+ "payload.cbor_dec": [
+  835299,
+  "同上"
+ ],
+ "payload.sj_enc": [
+  773145,
+  "同上，serde_json"
+ ],
+ "payload.sj_dec": [
+  293688,
+  "同上"
+ ],
+ "payload.py_enc": [
+  68093,
+  "同上，Python json"
+ ],
+ "payload.py_dec": [
+  62811,
+  "同上"
+ ],
+ "export.veh_csv": [
+  105170,
+  "docs/bench/export-sizes.md（vehicles 2216 列）"
+ ],
+ "export.veh_parquet": [
+  22404,
+  "同上"
+ ],
+ "export.tick_csv": [
+  65473,
+  "同上（ticks 1200 列）"
+ ],
+ "export.tick_parquet": [
+  15756,
+  "同上"
+ ],
+ "export.duckdb_ms": [
+  669.5,
+  "同上，DuckDB 分析與匯出 5 次中位數（debug 版）"
+ ],
+ "export.sim_ms": [
+  42.9,
+  "同上，批次模擬 5 次中位數（debug 版）"
+ ],
+ "export.sqlite_ms": [
+  25.5,
+  "同上，寫入 SQLite 5 次中位數（debug 版）"
+ ],
+ "net.capture_s": [
+  29.8,
+  "PLAN 階段 2 封包擷取"
+ ],
+ "net.datagrams": [
+  48,
+  "同上"
+ ],
+ "net.plain_app": [
+  0,
+  "同上（明文應用資料紀錄）"
+ ],
+ "net.offline_s": [
+  5.8,
+  "PLAN 階段 2 Pi 實機：停服務後判定感知離線"
+ ],
+ "net.handshake_s": [
+  0.7,
+  "同上：重啟後握手完成"
+ ],
+ "net.recover_s": [
+  1.8,
+  "同上：恢復在線"
+ ],
+ "net.rtt_ms": [
+  "7 至 12",
+  "PLAN 階段 2 Pi 實機區網往返"
+ ],
+ "net.sse_local_ms": [
+  "0 至 2",
+  "PLAN 階段 1 同機推播延遲"
+ ],
+ "net.sse_ext_ms": [
+  144,
+  "PLAN 階段 6（桌機經外部網址，邊緣在海外）"
+ ],
+ "net.quic_conns": [
+  4,
+  "PLAN 階段 6（台北 2、高雄 2）"
+ ],
+ "net.limit_ok": [
+  10,
+  "PLAN 階段 6：20 個併發請求的 200 數"
+ ],
+ "net.limit_429": [
+  10,
+  "PLAN 階段 6：20 個併發請求的 429 數"
+ ],
+ "net.frames": [
+  1920,
+  "PLAN 階段 1：8 秒幀數（舊畫面，新畫面尚未重量）",
+  "待更新"
+ ],
+ "net.frame_ms": [
+  "0.5 至 0.8",
+  "PLAN 階段 1：每幀繪製與更新（舊畫面）",
+  "待更新"
+ ],
+ "net.wasm_kb": [
+  624,
+  "docs.html 圖 7：2026-12-15 現行建置 624,160 bytes（舊畫面）",
+  "待更新"
+ ],
+ "net.wasm_gz_kb": [
+  256,
+  "docs.html 圖 7（gzip -9）",
+  "待更新"
+ ],
+ "pi.temp_before": [
+  75.2,
+  "docs.html 圖 22（12/7 加散熱器前）"
+ ],
+ "pi.temp_after": [
+  55.8,
+  "docs.html 圖 22（加散熱器後）"
+ ],
+ "pi.temp_1215": [
+  52.1,
+  "presentation/README（12/15）"
+ ],
+ "pi.uptime_days": [
+  8,
+  "presentation/README（12/15）"
+ ],
+ "pi.arch_mb": [
+  2.6,
+  "PLAN 階段 2（aarch64 musl 靜態執行檔）"
+ ],
+ "pi.arch_otel_mb": [
+  4.36,
+  "PLAN 10.7（加 OpenTelemetry 與後台數值後）"
+ ],
+ "tests.total": [
+  376,
+  "PLAN 10.7 與 docs.html（shared 90、controller 173、link 92、simulator 21，不含儀表板）",
+  "待更新"
+ ],
+ "ctl.overload_old_smart_after_min": [
+  ">120",
+  "ISSUES-LOG #26：改善後智慧配時，過載 200% x 10 分鐘後 2 小時內沒退回（結束時還排 772 輛）"
+ ],
+ "ctl.overload_old_queue_end": [
+  772,
+  "ISSUES-LOG #26"
+ ],
+ "ctl.overload_new_smart_after_min": [
+  47,
+  "ISSUES-LOG #26：修正後約 47 分鐘退回平常水準"
+ ],
+ "ctl.overload_old_smart_before_min": [
+  60,
+  "ISSUES-LOG #26：現況配置，修正前 60 分鐘"
+ ],
+ "ctl.overload_new_smart_before_min": [
+  25,
+  "ISSUES-LOG #26：現況配置，修正後 25 分鐘"
+ ],
+ "ctl.stuck_hours": [
+  6.5,
+  "ISSUES-LOG #26 正式站連跑時數"
+ ],
+ "ctl.stuck_wait_s": [
+  551,
+  "ISSUES-LOG #26 平均等待"
+ ],
+ "ctl.cycle_stuck_s": [
+  42,
+  "ISSUES-LOG #26 一輪約 42 秒"
+ ],
+ "ctl.stuck_discharge": [
+  0.36,
+  "ISSUES-LOG #26 下匝道一輪最多放行約 0.36 輛每秒"
+ ],
+ "ctl.stuck_arrival": [
+  1.4,
+  "ISSUES-LOG #26 西側到達 1.40 輛每秒（通過 1.235 輛每秒）"
+ ],
+ "ctl.sat_ratio_pct": [
+  125,
+  "PLAN 9.4：流量倍率約 124 至 127% 以上結構性過飽和"
+ ],
+ "ctl.Y_before": [
+  0.74,
+  "PLAN 9.4 關鍵流量比總和（改善前）"
+ ],
+ "ctl.Y_after": [
+  0.75,
+  "PLAN 9.4 關鍵流量比總和（改善後）"
+ ],
+ "ctl.Y_limit": [
+  0.94,
+  "PLAN 9.4 最長綠週期可用的比值"
+ ],
+ "experiments_prefix": [
+  {
+   "peak_asymmetric": {
+    "before": {
+     "fixed": 24.9,
+     "smart": 20.5
+    },
+    "after": {
+     "fixed": 41.5,
+     "smart": 32.2
+    }
+   },
+   "off_peak_balanced": {
+    "before": {
+     "fixed": 14.7,
+     "smart": 11.5
+    },
+    "after": {
+     "fixed": 31.4,
+     "smart": 20.1
+    }
+   }
+  },
+  "PLAN 9.8 多種子重跑（2026-12-15，修正過載缺陷之前），平均等待秒數"
+ ],
+ "lab.lane": [
+  [
+   [
+    "共用車道（無左轉專用道）",
+    2000,
+    20.5,
+    2.8,
+    60.3,
+    1.4
+   ],
+   [
+    "左轉專用道",
+    2000,
+    13.8,
+    0.5,
+    32.5,
+    2.4
+   ],
+   [
+    "偏心式左轉專用道",
+    2000,
+    14.1,
+    0.4,
+    33.9,
+    0.2
+   ]
+  ],
+  "LAB-MODEL §6 A 組 lane_marking；欄位：情境、車流 veh/h、延滯 s、sd、p95 s、衝突",
+  "待更新"
+ ],
+ "lab.sign": [
+  [
+   [
+    "無管制（無停止線、無標誌）",
+    1200,
+    3.1,
+    0.1,
+    7.1,
+    16.4
+   ],
+   [
+    "兩向讓路標誌",
+    1200,
+    68.9,
+    44.3,
+    275.0,
+    0.2
+   ],
+   [
+    "兩向停車再開",
+    1200,
+    67.5,
+    13.4,
+    261.0,
+    0.0
+   ],
+   [
+    "全向停車再開",
+    1200,
+    30.9,
+    4.5,
+    71.3,
+    0.0
+   ],
+   [
+    "單車道圓環（讓行標線）",
+    1200,
+    19.3,
+    2.9,
+    48.8,
+    0.0
+   ]
+  ],
+  "LAB-MODEL §6 A 組 sign；模型正在改臨界間距，兩向停車與讓路的數字會變",
+  "待更新"
+ ],
+ "lab.timing": [
+  [
+   [
+    "無號誌（無管制）",
+    2000,
+    2.3,
+    0.1,
+    5.2,
+    41.4
+   ],
+   [
+    "固定配時（Webster）",
+    2000,
+    13.8,
+    0.5,
+    32.5,
+    2.4
+   ],
+   [
+    "智慧配時（感應式）",
+    2000,
+    16.3,
+    0.5,
+    45.1,
+    1.4
+   ]
+  ],
+  "LAB-MODEL §6 B 組 timing",
+  "待更新"
+ ],
+ "lab.left": [
+  [
+   [
+    "許可式左轉",
+    2000,
+    13.8,
+    0.5,
+    32.5,
+    2.4
+   ],
+   [
+    "保護式左轉",
+    2000,
+    27.4,
+    1.1,
+    57.0,
+    0.0
+   ],
+   [
+    "保護加許可左轉",
+    2000,
+    27.1,
+    1.8,
+    54.7,
+    0.0
+   ]
+  ],
+  "LAB-MODEL §6 B 組 left_phasing",
+  "待更新"
+ ],
+ "lab.cycle": [
+  [
+   [
+    "固定週期 60 秒",
+    15.9
+   ],
+   [
+    "固定週期 90 秒",
+    19.7
+   ],
+   [
+    "固定週期 120 秒",
+    23.3
+   ],
+   [
+    "Webster 自動週期 40 秒",
+    13.8
+   ]
+  ],
+  "LAB-MODEL §6 B 組 cycle 與 timing",
+  "待更新"
+ ],
+ "lab.clear": [
+  [
+   [
+    "黃燈 2 秒加全紅 0 秒",
+    11.2,
+    2.0
+   ],
+   [
+    "黃燈 3 秒加全紅 0.5 秒",
+    12.4,
+    0.0
+   ],
+   [
+    "黃燈 3 秒加全紅 1 秒",
+    13.4,
+    0.0
+   ],
+   [
+    "黃燈 4 秒加全紅 2 秒",
+    15.1,
+    0.0
+   ]
+  ],
+  "LAB-MODEL §6 B 組 clearance；欄位：情境、延滯 s、闖紅燈",
+  "待更新"
+ ],
+ "lab.bike_blind_conflicts": [
+  [
+   0,
+   14
+  ],
+  "LAB-MODEL §10.4 右轉死角實驗：護島 0 對一般路口 14（5 個種子 248 輛自行車），來自 P_BIKE_BLIND 假設",
+  "待更新"
+ ],
+ "lab.two_stage": [
+  {
+   "conf_none": 1.2,
+   "conf_two_stage": 1.2,
+   "moto_delay_none": 10.3,
+   "moto_delay_two_stage": 12.2,
+   "risky_none": 24.2,
+   "risky_two_stage": 14.4
+  },
+  "LAB-MODEL §10.5 / §10.6",
+  "待更新"
+ ],
+ "lab.seeds": [
+  "5 個連續種子（1 至 5），每組 600 秒",
+  "LAB-MODEL §6",
+  "待更新"
+ ],
+ "sumo.permissive": [
+  [
+   13.2,
+   14.0
+  ],
+  "sumo-validation §1：許可式，我們對 SUMO-IDM 延滯（秒）",
+  "待更新"
+ ],
+ "sumo.protected": [
+  [
+   26.3,
+   26.8
+  ],
+  "sumo-validation §1：保護式",
+  "待更新"
+ ],
+ "sumo.prot_perm": [
+  [
+   27.2,
+   28.0
+  ],
+  "sumo-validation §1：保護加許可",
+  "待更新"
+ ],
+ "sumo.shared_lane": [
+  [
+   19.4,
+   18.9
+  ],
+  "sumo-validation §1：無左轉專用道",
+  "待更新"
+ ],
+ "sumo.simple_cross": [
+  [
+   60.4,
+   37.2
+  ],
+  "sumo-validation §1：接近飽和的單車道路口（差很多）",
+  "待更新"
+ ],
+ "sumo.roundabout_1": [
+  [
+   31.8,
+   15.3
+  ],
+  "sumo-validation §1：單車道圓環（差很多）",
+  "待更新"
+ ],
+ "sumo.rho_high": [
+  [
+   0.57,
+   0.38
+  ],
+  "sumo-validation §1：高流量排序 Spearman（對 IDM、對 Krauss）",
+  "待更新"
+ ],
+ "sumo.rho_low": [
+  [
+   0.83,
+   0.81
+  ],
+  "sumo-validation §1：輕載排序 Spearman",
+  "待更新"
+ ],
+ "sumo.prot_ratio": [
+  [
+   2.0,
+   1.9
+  ],
+  "sumo-validation §1：保護式延滯為許可式的倍數（我們、SUMO-IDM）",
+  "待更新"
+ ],
+ "refs.count_read": [
+  17,
+  "ISSUES-LOG #19：文獻查證 17 筆實際查到"
+ ],
+ "issues.total": [
+  26,
+  "docs/ISSUES-LOG.md 筆數"
+ ],
+ "experiments": {
+  "meta": {
+   "fetched": "2026-12-16 07:23",
+   "source": "GET /api/experiments（只讀）",
+   "rule": "同一組（情境、配置、種子、時長）取 id 最大一筆，再對種子平均",
+   "groups": {
+    "off_peak_balanced/after/600": {
+     "seeds": [
+      20261222,
+      20261223,
+      20261224,
+      20261225,
+      20261226
+     ],
+     "ids": [
+      40,
+      41,
+      42,
+      43,
+      44
+     ]
+    },
+    "off_peak_balanced/before/600": {
+     "seeds": [
+      20261222,
+      20261223,
+      20261224,
+      20261225,
+      20261226
+     ],
+     "ids": [
+      35,
+      36,
+      37,
+      38,
+      39
+     ]
+    },
+    "peak_asymmetric/after/600": {
+     "seeds": [
+      20261222,
+      20261223,
+      20261224,
+      20261225,
+      20261226
+     ],
+     "ids": [
+      30,
+      31,
+      32,
+      33,
+      34
+     ]
+    },
+    "peak_asymmetric/before/600": {
+     "seeds": [
+      20261222,
+      20261223,
+      20261224,
+      20261225,
+      20261226
+     ],
+     "ids": [
+      25,
+      26,
+      27,
+      28,
+      29
+     ]
+    }
+   },
+   "tally": {
+    "smart_shorter": 20,
+    "smart_total": 20,
+    "after_longer": 20,
+    "after_pairs": 20,
+    "weave_zero": 20,
+    "weave_total": 20
+   }
+  },
+  "cells": {
+   "off_peak_balanced": {
+    "after": {
+     "fixed": {
+      "avg_wait": 31.440884504389153,
+      "avg_wait_min": 29.252354048964218,
+      "avg_wait_max": 35.216110019646365,
+      "p90": 66.2,
+      "max_wait": 89.6,
+      "unfinished": 30.8,
+      "passed": 517.0,
+      "arrived": 547.8,
+      "weaving": 0.0,
+      "weaving_min": 0,
+      "weaving_max": 0,
+      "amb_avg": 41.0,
+      "w_max_queue": 33.8,
+      "link_full": 0.0,
+      "route_frontage_on_ramp": 28.282810245310248,
+      "route_off_ramp_right": 29.831034598299,
+      "route_w_eb": 30.37440565315985
+     },
+     "smart": {
+      "avg_wait": 20.08511764551303,
+      "avg_wait_min": 19.016666666666666,
+      "avg_wait_max": 21.115456238361265,
+      "p90": 38.0,
+      "max_wait": 71.8,
+      "unfinished": 20.4,
+      "passed": 527.4,
+      "arrived": 547.8,
+      "weaving": 0.0,
+      "weaving_min": 0,
+      "weaving_max": 0,
+      "amb_avg": 2.0,
+      "w_max_queue": 26.6,
+      "link_full": 0.0,
+      "route_frontage_on_ramp": 17.225919839412477,
+      "route_off_ramp_right": 15.218131456127423,
+      "route_w_eb": 24.055611241436818
+     }
+    },
+    "before": {
+     "fixed": {
+      "avg_wait": 14.659850662570403,
+      "avg_wait_min": 13.377142857142857,
+      "avg_wait_max": 16.11275415896488,
+      "p90": 34.42,
+      "max_wait": 41.8,
+      "unfinished": 10.2,
+      "passed": 537.6,
+      "arrived": 547.8,
+      "weaving": 32.6,
+      "weaving_min": 27,
+      "weaving_max": 38,
+      "amb_avg": 12.0,
+      "w_max_queue": 20.0,
+      "link_full": 0.0,
+      "route_frontage_on_ramp": 15.406321519583432,
+      "route_off_ramp_right": 14.139505573168739,
+      "route_w_eb": 13.013621820089167
+     },
+     "smart": {
+      "avg_wait": 11.467639865626593,
+      "avg_wait_min": 10.314338235294118,
+      "avg_wait_max": 12.560229445506693,
+      "p90": 23.26,
+      "max_wait": 43.2,
+      "unfinished": 11.0,
+      "passed": 536.8,
+      "arrived": 547.8,
+      "weaving": 36.2,
+      "weaving_min": 32,
+      "weaving_max": 39,
+      "amb_avg": 2.35,
+      "w_max_queue": 17.4,
+      "link_full": 0.0,
+      "route_frontage_on_ramp": 9.811382884828891,
+      "route_off_ramp_right": 10.689482870815729,
+      "route_w_eb": 13.07076352593883
+     }
+    }
+   },
+   "peak_asymmetric": {
+    "after": {
+     "fixed": {
+      "avg_wait": 41.468506911348044,
+      "avg_wait_min": 38.425793244626405,
+      "avg_wait_max": 46.29212362911266,
+      "p90": 75.56000000000002,
+      "max_wait": 134.0,
+      "unfinished": 87.8,
+      "passed": 986.6,
+      "arrived": 1074.4,
+      "weaving": 0.0,
+      "weaving_min": 0,
+      "weaving_max": 0,
+      "amb_avg": 41.0,
+      "w_max_queue": 79.4,
+      "link_full": 56.0,
+      "route_frontage_on_ramp": 31.76342554177815,
+      "route_off_ramp_right": 37.80995985333341,
+      "route_w_eb": 41.355530840137966
+     },
+     "smart": {
+      "avg_wait": 32.03152687576286,
+      "avg_wait_min": 28.522402287893232,
+      "avg_wait_max": 36.476653696498055,
+      "p90": 62.2,
+      "max_wait": 99.0,
+      "unfinished": 66.2,
+      "passed": 1008.2,
+      "arrived": 1074.4,
+      "weaving": 0.0,
+      "weaving_min": 0,
+      "weaving_max": 0,
+      "amb_avg": 2.95,
+      "w_max_queue": 70.8,
+      "link_full": 23.0,
+      "route_frontage_on_ramp": 29.00496520907517,
+      "route_off_ramp_right": 34.475484430450535,
+      "route_w_eb": 36.74289580840087
+     }
+    },
+    "before": {
+     "fixed": {
+      "avg_wait": 24.905806568817138,
+      "avg_wait_min": 22.788761706555672,
+      "avg_wait_max": 26.23931623931624,
+      "p90": 52.520000000000024,
+      "max_wait": 110.6,
+      "unfinished": 56.2,
+      "passed": 1018.2,
+      "arrived": 1074.4,
+      "weaving": 81.0,
+      "weaving_min": 77,
+      "weaving_max": 87,
+      "amb_avg": 12.0,
+      "w_max_queue": 58.8,
+      "link_full": 0.0,
+      "route_frontage_on_ramp": 48.499346960024624,
+      "route_off_ramp_right": 45.36474803024201,
+      "route_w_eb": 16.13275627487774
+     },
+     "smart": {
+      "avg_wait": 20.518994992043826,
+      "avg_wait_min": 18.174041297935105,
+      "avg_wait_max": 23.33810888252149,
+      "p90": 42.4,
+      "max_wait": 73.4,
+      "unfinished": 48.4,
+      "passed": 1026.0,
+      "arrived": 1074.4,
+      "weaving": 86.4,
+      "weaving_min": 78,
+      "weaving_max": 91,
+      "amb_avg": 2.9,
+      "w_max_queue": 51.2,
+      "link_full": 5.4,
+      "route_frontage_on_ramp": 29.42621952815705,
+      "route_off_ramp_right": 28.90865865992219,
+      "route_w_eb": 22.07886051455271
+     }
+    }
+   }
+  }
+ }
+}

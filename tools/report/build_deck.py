@@ -1,0 +1,334 @@
+"""產生期末簡報 pptx（16:9）。數字從 data.json 讀，截圖版位從 shots.py 讀。簡報不放學號。"""
+from pptx import Presentation
+from pptx.chart.data import CategoryChartData
+from pptx.dml.color import RGBColor
+from pptx.enum.chart import XL_CHART_TYPE, XL_LEGEND_POSITION, XL_LABEL_POSITION
+from pptx.enum.shapes import MSO_SHAPE, MSO_CONNECTOR
+from pptx.enum.text import MSO_ANCHOR, PP_ALIGN
+from pptx.util import Emu, Inches, Pt
+from pptx.oxml.ns import qn
+from lxml import etree
+
+from common import FIG, ROOT, d, exp, exp_meta, read_members
+from shots import SHOTS
+
+INK, GREEN, YEL, BLUE = "24272B", "0A6B4A", "F4B400", "114B9B"
+GREY, MID, WHITE = "E9EBE8", "6B7076", "FFFFFF"
+HEAD, NUM = "Microsoft JhengHei", "Bahnschrift"
+
+
+def rgb(h):
+    return RGBColor.from_string(h)
+
+
+class Deck:
+    def __init__(self):
+        self.p = Presentation()
+        self.p.slide_width, self.p.slide_height = Inches(13.333), Inches(7.5)
+        self.blank = self.p.slide_layouts[6]
+        self.n = 0
+        self.ph = []
+
+    def slide(self, title=None, tag=None, notes=""):
+        s = self.p.slides.add_slide(self.blank)
+        self.n += 1
+        if title:
+            self.text(s, 0.6, 0.45, 12.1, 1.0, title, 30, True, INK, anchor="m")
+        if tag:
+            self.rect(s, 0.6, 0.12, 1.5, 0.34, GREEN)
+            self.text(s, 0.6, 0.12, 1.5, 0.34, tag, 14, True, WHITE, align="c", anchor="m")
+        self.text(s, 12.2, 7.05, 0.8, 0.3, str(self.n), 14, False, MID, align="r")
+        s.notes_slide.notes_text_frame.text = notes
+        return s
+
+    def text(self, s, x, y, w, h, t, size=20, bold=False, color=INK, font=HEAD, align="l", anchor="t", lines=None, space=6):
+        tb = s.shapes.add_textbox(Inches(x), Inches(y), Inches(w), Inches(h))
+        tf = tb.text_frame
+        tf.word_wrap = True
+        tf.margin_left = tf.margin_right = Inches(0.05)
+        tf.margin_top = tf.margin_bottom = Inches(0.03)
+        tf.vertical_anchor = {"t": MSO_ANCHOR.TOP, "m": MSO_ANCHOR.MIDDLE, "b": MSO_ANCHOR.BOTTOM}[anchor]
+        items = lines if lines is not None else [t]
+        for i, it in enumerate(items):
+            para = tf.paragraphs[0] if i == 0 else tf.add_paragraph()
+            para.alignment = {"l": PP_ALIGN.LEFT, "c": PP_ALIGN.CENTER, "r": PP_ALIGN.RIGHT}[align]
+            para.space_after = Pt(space)
+            r = para.add_run()
+            r.text = it
+            r.font.size, r.font.bold, r.font.name = Pt(size), bold, font
+            r.font.color.rgb = rgb(color)
+            rPr = r._r.get_or_add_rPr()
+            ea = etree.SubElement(rPr, qn("a:ea")); ea.set("typeface", font)
+        return tb
+
+    def rect(self, s, x, y, w, h, fill=None, line=None, shape=MSO_SHAPE.RECTANGLE, lw=1.5):
+        sh = s.shapes.add_shape(shape, Inches(x), Inches(y), Inches(w), Inches(h))
+        sh.shadow.inherit = False
+        if fill:
+            sh.fill.solid(); sh.fill.fore_color.rgb = rgb(fill)
+        else:
+            sh.fill.background()
+        if line:
+            sh.line.color.rgb = rgb(line); sh.line.width = Pt(lw)
+        else:
+            sh.line.fill.background()
+        return sh
+
+    def box(self, s, x, y, w, h, t, size=20, fill=GREY, color=INK, line=None, bold=False, lines=None):
+        sh = self.rect(s, x, y, w, h, fill, line)
+        tf = sh.text_frame
+        tf.word_wrap = True
+        tf.vertical_anchor = MSO_ANCHOR.MIDDLE
+        tf.margin_left = tf.margin_right = Inches(0.1)
+        items = lines if lines is not None else [t]
+        for i, it in enumerate(items):
+            para = tf.paragraphs[0] if i == 0 else tf.add_paragraph()
+            para.alignment = PP_ALIGN.CENTER
+            r = para.add_run(); r.text = it
+            r.font.size, r.font.bold, r.font.name = Pt(size), bold, HEAD
+            r.font.color.rgb = rgb(color)
+            ea = etree.SubElement(r._r.get_or_add_rPr(), qn("a:ea")); ea.set("typeface", HEAD)
+        return sh
+
+    def arrow(self, s, x1, y1, x2, y2, color=INK, w=2.5):
+        c = s.shapes.add_connector(MSO_CONNECTOR.STRAIGHT, Inches(x1), Inches(y1), Inches(x2), Inches(y2))
+        c.line.color.rgb = rgb(color); c.line.width = Pt(w)
+        ln = c.line._get_or_add_ln()
+        tail = etree.SubElement(ln, qn("a:tailEnd")); tail.set("type", "triangle")
+        return c
+
+    def big(self, s, x, y, w, num, label, color=GREEN, nsize=54):
+        self.text(s, x, y, w, 1.0, num, nsize, True, color, NUM, "l", "b")
+        self.text(s, x, y + 1.0, w, 0.8, label, 20, False, INK)
+
+    def shot(self, s, key, x, y, w, h):
+        f = FIG / f"shot_{key}.png"
+        if f.exists():
+            s.shapes.add_picture(str(f), Inches(x), Inches(y), height=Inches(h))
+            return
+        self.ph.append(key)
+        name, url, view, _ = SHOTS[key]
+        sh = self.rect(s, x, y, w, h, "F6F7F5", MID, lw=1.5)
+        sh.line.dash_style = 4
+        self.text(s, x + 0.2, y + 0.2, w - 0.4, h - 0.4, "", 18, False, MID, anchor="m", align="c", lines=[f"畫面截圖：{name}", f"網址：{url}", f"視角：{view}"])
+
+    def picture(self, s, path, x, y, w=None, h=None):
+        s.shapes.add_picture(str(path), Inches(x), Inches(y), Inches(w) if w else None, Inches(h) if h else None)
+
+    def bar_chart(self, s, x, y, w, h, cats, series, colors, fmt='0.0', legend=True, maxv=None, title=None):
+        cd = CategoryChartData(); cd.categories = cats
+        for n, v in series:
+            cd.add_series(n, v)
+        gf = s.shapes.add_chart(XL_CHART_TYPE.COLUMN_CLUSTERED, Inches(x), Inches(y), Inches(w), Inches(h), cd)
+        ch = gf.chart
+        ch.font.size = Pt(16); ch.font.name = HEAD
+        ch.has_legend = legend
+        if legend:
+            ch.legend.position = XL_LEGEND_POSITION.TOP; ch.legend.include_in_layout = False; ch.legend.font.size = Pt(16)
+        ch.has_title = bool(title)
+        if title:
+            ch.chart_title.text_frame.text = title
+            ch.chart_title.text_frame.paragraphs[0].runs[0].font.size = Pt(16)
+        va = ch.value_axis
+        va.has_major_gridlines = True
+        va.major_gridlines.format.line.color.rgb = rgb(GREY)
+        va.format.line.fill.background()
+        va.tick_labels.font.size = Pt(16)
+        if maxv:
+            va.maximum_scale = maxv
+        va.minimum_scale = 0
+        ch.category_axis.tick_labels.font.size = Pt(16)
+        pl = ch.plots[0]
+        pl.gap_width = 60; pl.overlap = -5
+        pl.has_data_labels = True
+        pl.data_labels.number_format = fmt; pl.data_labels.number_format_is_linked = False
+        pl.data_labels.font.size = Pt(16)
+        pl.data_labels.position = XL_LABEL_POSITION.OUTSIDE_END
+        for i, ser in enumerate(pl.series):
+            ser.format.fill.solid(); ser.format.fill.fore_color.rgb = rgb(colors[i])
+        return ch
+
+
+def sh(t):
+    return t.split("（")[0]
+
+
+def dd(k):
+    return str(d(k)).replace(" 至 ", "–")
+
+
+def build(out):
+    D = Deck()
+    members = [(a, b.replace('；', '、'), c, e) for a, b, c, e in read_members()]
+    tl = exp_meta()["tally"]
+    pk = lambda lay, m, f="avg_wait": exp("peak_asymmetric", lay, m, f)
+    om = lambda lay, m, f="avg_wait": exp("off_peak_balanced", lay, m, f)
+
+    # 1 標題：綠色路牌
+    s = D.p.slides.add_slide(D.blank); D.n += 1
+    D.rect(s, 0, 0, 13.333, 7.5, WHITE)
+    D.rect(s, 0.9, 0.9, 11.5, 5.7, GREEN)
+    D.rect(s, 1.1, 1.1, 11.1, 5.3, None, WHITE, lw=4)
+    D.text(s, 1.5, 1.9, 10.3, 1.3, "SignalForge 訊號鍛造場", 54, True, WHITE, anchor="m")
+    D.text(s, 1.5, 3.3, 10.3, 0.9, "邊緣運算智慧號誌系統：高雄中正路交流道", 28, False, WHITE)
+    D.text(s, 1.5, 4.9, 10.3, 0.8, "Edge-Computing Smart Traffic Signals · Rust · CoAP over DTLS 1.3", 22, False, WHITE, NUM)
+    D.text(s, 1.5, 5.5, 10.3, 0.6, "智聯網系統設計與應用實務 期末報告", 20, False, WHITE)
+    s.notes_slide.notes_text_frame.text = "大家好，我們是第 X 組，報告的題目是訊號鍛造場。這是一套從感知層到網頁全部用 Rust 寫的智慧號誌系統，場景是高雄的中正路交流道。（組別與開場請自行補）"
+
+    # 2 問題
+    s = D.slide("交流道西側路口的車流在很短的距離內互相交織", "問題",
+                "高雄交通局公開了改善構想圖，我們照它做場景。下匝道約 60% 要右轉，平面側車道約 75% 要左偏上國道，兩股車流在路口前交織。60 與 75 是公開資料的假設值，我們沒有到現場量。")
+    D.rect(s, 0.8, 4.9, 6.2, 0.9, "3A3F45")
+    D.text(s, 0.8, 4.9, 6.2, 0.9, "中正一路", 20, False, WHITE, align="c", anchor="m")
+    D.rect(s, 3.2, 1.7, 1.5, 3.2, "55595F")
+    D.rect(s, 4.9, 1.7, 1.5, 3.2, "55595F")
+    D.text(s, 3.2, 2.2, 1.5, 0.8, "平面側車道", 18, False, WHITE, align="c")
+    D.text(s, 4.9, 2.2, 1.5, 0.8, "下匝道", 18, False, WHITE, align="c")
+    D.arrow(s, 5.6, 3.6, 6.8, 5.3, YEL, 4)
+    D.arrow(s, 3.9, 3.6, 5.6, 2.0, BLUE, 4)
+    D.big(s, 7.8, 1.7, 2.6, "60%", "下匝道右轉進中正一路", GREEN)
+    D.big(s, 10.4, 1.7, 2.6, "75%", "平面側車道左偏上國道", BLUE)
+    D.text(s, 7.8, 4.3, 5.0, 1.8, "", 20, lines=["我們問三件事：", "分隔島加分流時相能不能消掉交織", "智慧配時比固定配時好多少", "能不能做成真正的 IoT 系統"])
+
+    # 3 三層架構
+    s = D.slide("三層架構與資料流以網路層為主軸", "架構",
+                "課程分感知層、網路層、應用層。Pi 每秒用 CoAP over DTLS 1.3 送排隊數，內容是 CBOR。控制器決策後，燈號放在同一筆 CoAP 回應帶回 Pi。控制器用 SSE 推給瀏覽器，經 Cloudflare Tunnel 對外，桌機不開埠。")
+    for x, c, lab in [(0.7, GREEN, "感知層"), (4.9, YEL, "網路層（主軸）"), (9.1, BLUE, "應用層")]:
+        D.box(s, x, 1.7, 3.5, 0.6, lab, 20, c, WHITE if c != YEL else INK, bold=True)
+    D.box(s, 0.7, 2.5, 3.5, 2.0, "", 20, GREY, lines=["Raspberry Pi 3B", "Rust 車流模擬器", "與 FR24 雷達共存"])
+    D.box(s, 4.9, 2.5, 3.5, 1.0, "", 20, "FFF6D6", lines=["① CoAP · DTLS 1.3 · CBOR"])
+    D.box(s, 4.9, 3.6, 3.5, 0.9, "", 20, "FFF6D6", lines=["② SSE　③ Tunnel · HTTP/3"])
+    D.box(s, 9.1, 2.5, 3.5, 2.0, "", 20, GREY, lines=["Leptos WASM 儀表板", "即時畫面與控制"])
+    D.arrow(s, 4.2, 3.0, 4.9, 3.0); D.arrow(s, 8.4, 3.0, 9.1, 3.0)
+    D.box(s, 2.5, 4.9, 8.3, 1.0, "", 20, GREY, lines=["桌機：Rust 控制器（Axum · Tokio）", "號誌狀態機 · 兩路口協調 · SQLite · DuckDB"])
+    D.arrow(s, 5.5, 3.6, 5.5, 4.9, MID, 2); D.arrow(s, 7.9, 4.9, 7.9, 3.6, MID, 2)
+    D.text(s, 0.7, 6.1, 12, 0.7, "規格禁用 WebSocket 與 MQTT：網頁用 SSE，裝置用 CoAP", 20, False, MID)
+
+    # 4 Pi
+    s = D.slide("感知層是一台 Pi 3B，要輕到不影響家裡的飛機雷達", "感知層",
+                "Pi 本來就在跑 FR24 雷達，所以程式要輕。交叉編譯成 aarch64 靜態執行檔，連線中約 2.2 MB 記憶體，CPU 0.1 到 0.4%。systemd 限制 Nice 與 CPU，部署前後雷達都是 connected。")
+    D.picture(s, ROOT / "docs" / "presentation" / "img" / "pi-case.jpg", 0.7, 1.7, h=4.9)
+    D.big(s, 6.0, 1.7, 3.2, f"{d('bench.pi_rss_mb')} MB", "連線中的實體記憶體", GREEN)
+    D.big(s, 9.4, 1.7, 3.4, f"{dd('bench.pi_cpu_pct')}%", "CPU 使用率", GREEN)
+    D.text(s, 6.0, 4.1, 6.8, 2.4, "", 20, lines=[f"執行檔約 {d('pi.arch_mb')} MB，aarch64 musl 靜態連結", "systemd 限制 Nice、CPU、位址空間", "部署前後 fr24feed 都是 connected"])
+
+    # 5 CoAP DTLS CBOR
+    s = D.slide("裝置段用 CoAP over DTLS 1.3 加 CBOR，沒有降級路徑", "網路層",
+                "DTLS 1.3 的 PSK 在我們用的函式庫只支援 1.2，所以改用 ECDSA 自簽憑證，雙方互相驗證並各自釘死對方指紋。CBOR 是 188 位元組，同一筆 JSON 是 981。")
+    for i, (a, b) in enumerate([("Pi", "握手 ClientHello"), ("控制器", "cookie 驗證"), ("雙方", "憑證加指紋釘選")]):
+        D.box(s, 0.7 + i * 2.15, 1.8, 2.0, 1.2, "", 20, GREY, lines=[a, b])
+    D.arrow(s, 2.7, 2.4, 2.85, 2.4); D.arrow(s, 4.85, 2.4, 5.0, 2.4)
+    D.text(s, 0.7, 3.3, 6.5, 2.8, "", 20, lines=["三個資源：queue、event、health", "排隊上報帶序號，晚到的丟掉", "不留明文或 JSON 路徑"])
+    ch = D.bar_chart(s, 7.4, 1.6, 5.3, 4.9, ["CBOR", "JSON"], [("位元組", (d('payload.cbor_b'), d('payload.json_b')))], [GREEN], fmt='0', legend=False, title="同一筆上報的大小（位元組）")
+    ch.plots[0].series[0].points[1].format.fill.solid(); ch.plots[0].series[0].points[1].format.fill.fore_color.rgb = rgb(MID)
+
+    # 6 封包證據
+    s = D.slide("Pi 網卡上的封包擷取證明握手之後沒有明文", "網路層",
+                f"Pi 上沒有 tcpdump，我們用 raw socket 自己寫了擷取。{d('net.capture_s')} 秒共 {d('net.datagrams')} 個 datagram，明文應用資料 0 筆。服務停掉後 {d('net.offline_s')} 秒判定離線，重啟後 {d('net.recover_s')} 秒恢復。")
+    D.big(s, 0.7, 1.7, 3.6, f"{d('net.plain_app')} 筆", f"明文應用資料（{d('net.capture_s')} 秒、{d('net.datagrams')} 個 datagram）", GREEN)
+    D.big(s, 4.8, 1.7, 3.6, f"{d('net.offline_s')} 秒", "服務停掉後判定離線", BLUE)
+    D.big(s, 8.9, 1.7, 3.8, f"{d('net.recover_s')} 秒", "重啟後恢復在線", BLUE)
+    D.text(s, 0.7, 4.2, 12, 2.4, "", 20, lines=["supported_versions 提供與選定的都只有 DTLS 1.3", "握手後全是密文，搜 sensors、queue、event 出現 0 次", "還沒做的：實際拔 Pi 網路線，目前用停服務與丟封包模擬"])
+
+    # 7 SSE Tunnel
+    s = D.slide("網頁段用 SSE 推播，對外用 Cloudflare Tunnel 且桌機不開埠", "網路層",
+                "瀏覽器只需要單向推播，SSE 是普通 HTTP，內建重連。對外用 Tunnel，cloudflared 從桌機主動往外建 QUIC，瀏覽器看到 h3。同機延遲與外部網址延遲要分開講，外部偏高是邊緣節點在海外。")
+    D.big(s, 0.7, 1.7, 3.6, f"{dd('net.sse_local_ms')} ms", "同機推播延遲", GREEN)
+    D.big(s, 4.8, 1.7, 3.6, f"{d('net.sse_ext_ms')} ms", "經外部網址（邊緣節點在海外）", BLUE)
+    D.big(s, 8.9, 1.7, 3.8, "0", "桌機對外開放的埠", GREEN)
+    D.text(s, 0.7, 4.2, 12, 2.4, "", 20, lines=[f"{d('net.quic_conns')} 條 QUIC 連線，瀏覽器看到的協定是 h3", "我們沒有量過 WebSocket 或 MQTT，所以不比較它們"])
+
+    # 8 技術選型
+    s = D.slide("每項技術選型都有實測數字支持", "技術選型",
+                f"同樣的演算法，Rust 比 Python 快 {d('bench.speedup')} 倍。CBOR 比 JSON 小 {d('payload.ratio')} 倍。Parquet 比 CSV 小約 {d('export.veh_csv')/d('export.veh_parquet'):.1f} 倍。這些是簡化微基準，桌機上還有別的服務，數字有雜訊。")
+    for i, (num, lab, c) in enumerate([(f"{d('bench.speedup')}×", "Rust 比 Python 快", GREEN), (f"{d('payload.ratio')}×", "JSON 是 CBOR 的倍數", BLUE),
+                                       (f"{d('export.veh_csv')/d('export.veh_parquet'):.1f}×", "Parquet 比 CSV 小", GREEN), ("0", "對外開放的埠", BLUE)]):
+        D.big(s, 0.7 + i * 3.1, 2.0, 2.9, num, lab, c, 60)
+    D.text(s, 0.7, 4.8, 12, 1.8, "", 20, lines=["Rust 600 秒模擬中位數 44 ms，Python 7,949 ms（簡化單一路口）", "Pi 與 Python 的記憶體是不同機器量的，只能比量級"])
+
+    # 9 控制邏輯
+    s = D.slide("智慧配時依各來向最長車道的排隊決定綠燈秒數", "號誌控制",
+                "固定配時每時相 30 秒。智慧配時綠燈等於 10 加排隊乘 2，限制在 10 到上限之間，需求為 0 的時相跳過。另外有回堵感知、連接段優先與公平保護。救護車優先時先黃燈再全紅，再給綠燈。")
+    D.box(s, 0.7, 1.8, 6.0, 1.4, "", 22, GREY, lines=["綠燈秒數 = 10 + 關鍵車道排隊 × 2", "限制在 10 到上限 60 秒"], bold=True)
+    D.text(s, 0.7, 3.5, 6.0, 3.0, "", 20, lines=["需求為 0 的時相直接跳過", "連接段滿了就不放車進去", "被跳過的時相下一輪補上"])
+    D.box(s, 7.2, 1.8, 2.7, 1.4, "", 20, GREY, lines=["改善前", "2 時相 · 68 秒"])
+    D.box(s, 10.1, 1.8, 2.7, 1.4, "", 20, GREY, lines=["改善後", "3 時相 · 102 秒"])
+    D.text(s, 7.2, 3.5, 5.6, 3.0, "", 20, lines=["救護車：黃燈 3 秒、全紅 1 秒，再給綠燈", "離線時改固定秒數輪轉"])
+
+    # 10 儀表板
+    s = D.slide("儀表板即時顯示兩個路口的狀態與排隊", "應用層", "儀表板是 Leptos 編成 WASM，畫面全部用 Canvas 畫，經 SSE 即時更新。新版畫面還在改，截圖待補。")
+    D.shot(s, "dash_desktop", 0.7, 1.7, 7.4, 4.9)
+    D.shot(s, "dash_mobile", 8.5, 1.7, 4.2, 4.9)
+
+    # 11 影片
+    s = D.slide("示範影片展示一次完整的操作", "展示", "影片 12 月 21 日前寄給老師，這頁播放。")
+    D.shot(s, "demo_video", 1.5, 1.7, 10.3, 4.9)
+
+    # 12 實驗結果
+    s = D.slide("智慧配時在四種情境都比固定配時等得短", "實驗",
+                f"2 情境、2 配置、5 個事先固定的種子，每次 600 秒。智慧在 {tl['smart_total']} 次比較裡有 {tl['smart_shorter']} 次較短。改善後整體等待反而變長，{tl['after_pairs']} 次裡有 {tl['after_longer']} 次，原因我們推測是週期從 68 秒變 102 秒，沒有另外驗證。這個結果我們如實報告。")
+    cats = ["尖峰 改善前", "尖峰 改善後", "離峰 改善前", "離峰 改善後"]
+    fx = [pk("before", "fixed"), pk("after", "fixed"), om("before", "fixed"), om("after", "fixed")]
+    sm = [pk("before", "smart"), pk("after", "smart"), om("before", "smart"), om("after", "smart")]
+    D.bar_chart(s, 0.6, 1.6, 8.2, 5.1, cats, [("固定配時", [round(v, 1) for v in fx]), ("智慧配時", [round(v, 1) for v in sm])], [MID, GREEN], title="平均等待（秒，5 種子平均）")
+    D.text(s, 9.2, 1.8, 3.8, 4.8, "", 20, lines=[f"智慧較短：{tl['smart_shorter']}／{tl['smart_total']}", f"交織衝突歸零：{tl['weave_zero']}／{tl['weave_total']}", f"改善後整體較長：{tl['after_longer']}／{tl['after_pairs']}", "救護車通過約 2 到 3 秒，固定是 12 或 41 秒"])
+
+    # 13 標誌標線
+    lane, sign = d("lab.lane"), d("lab.sign")
+    s = D.slide("左轉專用道讓延滯明顯下降，標誌是用延滯換衝突", "路口實驗室",
+                "這是通用的微觀模型，用 IDM 跟車。左轉專用道降低延滯，這組最清楚。標誌是用延滯換掉衝突。偏心式左轉與荷蘭護島的好處來自沒有出處的假設值，不能當成設計有效的證據，我們分開標示。")
+    D.bar_chart(s, 0.6, 1.6, 6.4, 5.1, [sh(r[0]) for r in lane], [("平均延滯（秒）", [r[2] for r in lane])], [BLUE], legend=False, title="左轉車道設計：平均延滯（秒）")
+    D.bar_chart(s, 7.2, 1.6, 5.6, 5.1, [sh(r[0]) for r in sign], [("衝突（次）", [r[5] for r in sign])], [YEL], legend=False, title="標誌類型：衝突（次，600 秒）")
+
+    # 14 燈號
+    tm, lf = d("lab.timing"), d("lab.left")
+    s = D.slide("保護式左轉的延滯約是許可式的兩倍，換來衝突歸零", "路口實驗室",
+                "沒有號誌衝突最多，固定配時少約一個數量級。保護式左轉衝突與危險空檔為 0，但延滯約兩倍。感應式在對稱流量下沒有優勢，優勢要在不對稱需求。我們的 SUMO 對照在保護與許可的比值上一致，不過兩個單車道情境差很多。")
+    D.bar_chart(s, 0.6, 1.6, 6.4, 5.1, [sh(r[0]) for r in tm], [("平均延滯（秒）", [r[2] for r in tm])], [BLUE], legend=False, title="控制方式：平均延滯（秒）")
+    D.bar_chart(s, 7.2, 1.6, 5.6, 5.1, [sh(r[0]) for r in lf], [("平均延滯（秒）", [r[2] for r in lf])], [GREEN], legend=False, title="左轉時相：平均延滯（秒）")
+
+    # 15 過載
+    s = D.slide("過載之後智慧配時退不回來的缺陷，在報告前一天修掉", "困難",
+                "正式站跑 6.5 小時後發現佇列只增不減。原因是兩個時相都擠時，每個時相只拿最短綠燈，剛好等於到達量。修法是只有本時相不擠才提前切換。600 秒實驗從空路口開始，所以看不到。")
+    ch = D.bar_chart(s, 0.6, 1.6, 6.6, 5.1, ["現況配置", "改善後配置"],
+                     [("修正前", [d('ctl.overload_old_smart_before_min'), 120]), ("修正後", [d('ctl.overload_new_smart_before_min'), d('ctl.overload_new_smart_after_min')])],
+                     [MID, GREEN], fmt='0', title="退回平常水準所需分鐘（120 表示超過）")
+    D.text(s, 7.5, 1.8, 5.3, 4.8, "", 20, lines=["現象：佇列只增不減，下匝道排到 1,261 輛", "原因：每個時相只拿最短綠燈 10 秒", "修法：本時相不擠才提前切換", "600 秒實驗從空路口開始，看不到"])
+
+    # 16 困難
+    s = D.slide("開發中最痛的三個問題都靠先量再改解掉", "困難", "挑三個講。完整 26 筆在文件附錄。")
+    for i, (a, b, c) in enumerate([("開發建置蓋掉正式站首頁", "共用同一個輸出資料夾", "改成專用資料夾，先建暫存再搬"),
+                                   ("DTLS 洪水測試好時壞", "debug 密碼運算太慢，握手先過期", "release 全過，CI 開最佳化，只對它允許重跑"),
+                                   ("Pi 重連後連線細節空白", "握手事件在訂閱之前就發出", "bind 時先預訂接收端，寫了重現測試")]):
+        y = 1.7 + i * 1.7
+        D.box(s, 0.7, y, 3.6, 1.4, a, 20, GREY, bold=True)
+        D.box(s, 4.5, y, 4.0, 1.4, b, 20, "F6F7F5", line=GREY)
+        D.box(s, 8.7, y, 4.0, 1.4, c, 20, "E4F0EA")
+    D.text(s, 0.7, 1.35, 3.6, 0.35, "現象", 14, True, MID); D.text(s, 4.5, 1.35, 4.0, 0.35, "原因", 14, True, MID); D.text(s, 8.7, 1.35, 4.0, 0.35, "處理", 14, True, MID)
+
+    # 17 結論
+    s = D.slide("結論：網路層可以全程加密，但改善方案是有代價的", "結論",
+                "總結。限制要說：車流是模擬、種子只有 5 個、實驗室參數多是假設、Pi 拔線與手機行動網路沒測。後續有 YOLO 偵測、綠波、AI 預測配時、夜間閃黃燈、V2X。")
+    D.text(s, 0.7, 1.7, 6.0, 4.9, "", 20, lines=["做到的", "CoAP over DTLS 1.3 加 CBOR，擷取證實無明文", "桌機不開埠，Tunnel 對外", f"智慧配時 {tl['smart_shorter']}／{tl['smart_total']} 次等待較短", "分隔島消除交織衝突"])
+    D.text(s, 7.0, 1.7, 5.8, 4.9, "", 20, lines=["限制與後續", "車流是模擬，5 個種子，沒做檢定", "改善後整體等待變長", "實驗室參數多為假設", "延伸：YOLO、綠波、AI 預測、V2X"])
+
+    # 18 分工
+    s = D.slide("五位組員各負責一段，實驗與報告兩人共同", "分工", "介紹組員與分工。")
+    for i, m in enumerate(members):
+        y = 1.6 + i * 1.0
+        D.box(s, 0.7, y, 0.9, 0.8, m[0], 22, GREEN, WHITE, bold=True)
+        D.box(s, 1.7, y, 2.3, 0.8, m[2], 22, GREY, bold=True)
+        D.box(s, 4.1, y, 8.6, 0.8, m[1], 20, "F6F7F5", line=GREY)
+
+    # 19 Q&A
+    s = D.slide("Q&A　歡迎提問", "Q&A", "答題備查。我們沒量 WebSocket 或 MQTT。改善後整體等待變長是真的，原因推測是週期變長。實驗室參數多為假設。公開網址 traffic.kbs0830.com。")
+    D.text(s, 0.7, 2.2, 12, 1.2, "公開展示網址", 28, False, MID)
+    D.text(s, 0.7, 3.2, 12, 1.4, d("meta.url"), 48, True, GREEN, NUM)
+
+    D.p.save(out)
+    return D.ph
+
+
+if __name__ == "__main__":
+    import sys
+    build(sys.argv[1])

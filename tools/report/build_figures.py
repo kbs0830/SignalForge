@@ -1,0 +1,217 @@
+"""依 data.json 重畫報告用的圖，輸出到 docs/presentation/private/figures/。新風格色票。"""
+import matplotlib
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+from matplotlib.patches import FancyBboxPatch, FancyArrowPatch
+
+from common import FIG, d, exp, raw
+
+C_GREEN, C_YELLOW, C_BLUE, C_GREY, C_INK, C_BG = "#0A6B4A", "#F4B400", "#114B9B", "#8A8F94", "#24272B", "#E9EBE8"
+plt.rcParams.update({
+    "font.family": ["Microsoft JhengHei", "DejaVu Sans"],
+    "axes.unicode_minus": False,
+    "font.size": 11,
+    "axes.edgecolor": C_INK, "axes.labelcolor": C_INK, "text.color": C_INK,
+    "xtick.color": C_INK, "ytick.color": C_INK,
+    "axes.spines.top": False, "axes.spines.right": False,
+    "figure.facecolor": "white", "axes.facecolor": "white",
+})
+FIG.mkdir(parents=True, exist_ok=True)
+
+
+def save(fig, name):
+    fig.savefig(FIG / name, dpi=200, bbox_inches="tight", facecolor="white")
+    plt.close(fig)
+
+
+def box(ax, x, y, w, h, text, fc, ec=None, tc="white", fs=10.5, bold=False):
+    ax.add_patch(FancyBboxPatch((x, y), w, h, boxstyle="round,pad=0.02,rounding_size=0.08", fc=fc, ec=ec or fc, lw=1.4))
+    ax.text(x + w / 2, y + h / 2, text, ha="center", va="center", color=tc, fontsize=fs, fontweight="bold" if bold else "normal", linespacing=1.5)
+
+
+def arrow(ax, p, q, label=None, color=C_INK, dy=0.12):
+    ax.add_patch(FancyArrowPatch(p, q, arrowstyle="-|>", mutation_scale=16, lw=1.8, color=color))
+    if label:
+        ax.text((p[0] + q[0]) / 2, (p[1] + q[1]) / 2 + dy, label, ha="center", va="bottom", fontsize=9.5, color=color)
+
+
+def fig_arch():
+    fig, ax = plt.subplots(figsize=(10.5, 4.6))
+    ax.set_xlim(0, 10.5); ax.set_ylim(0, 4.6); ax.axis("off")
+    # 三層標題
+    for x, w, t, c in [(0.1, 2.5, "感知層", C_GREEN), (3.2, 4.1, "網路層（主軸）", C_YELLOW), (7.9, 2.5, "應用層", C_BLUE)]:
+        ax.add_patch(FancyBboxPatch((x, 4.05), w, 0.42, boxstyle="round,pad=0.01,rounding_size=0.06", fc=c, ec=c))
+        ax.text(x + w / 2, 4.26, t, ha="center", va="center", color="white" if c != C_YELLOW else C_INK, fontsize=12, fontweight="bold")
+    box(ax, 0.1, 1.55, 2.5, 1.9, "Raspberry Pi 3B\nRust 車流模擬器\n（與 FR24 雷達共存）", "white", C_GREEN, C_INK)
+    box(ax, 3.2, 2.75, 1.8, 0.95, "① CoAP\nDTLS 1.3 加 CBOR\nUDP 5684", "white", C_YELLOW, C_INK, 9.5)
+    box(ax, 5.5, 2.75, 1.8, 0.95, "③ Cloudflare Tunnel\nQUIC 與 HTTP/3", "white", C_YELLOW, C_INK, 9.5)
+    box(ax, 3.2, 0.75, 4.1, 1.55, "邊緣控制器（桌機，Rust）\n號誌狀態機、兩路口協調配時\n實驗引擎、SQLite、DuckDB", "white", C_INK, C_INK, 9.8)
+    box(ax, 5.5, 0.15, 1.8, 0.45, "② HTTP 控制與 SSE 推播", "white", C_YELLOW, C_INK, 8.8)
+    box(ax, 7.9, 1.55, 2.5, 1.9, "瀏覽器（Leptos WASM）\nCanvas 路口動畫\n倒數、排隊、控制、圖表", "white", C_BLUE, C_INK)
+    arrow(ax, (2.6, 2.5), (3.2, 3.1), color=C_INK)
+    arrow(ax, (4.1, 2.75), (4.1, 2.3), color=C_INK)
+    arrow(ax, (6.4, 2.3), (6.4, 2.75), color=C_INK)
+    arrow(ax, (7.3, 3.1), (7.9, 2.7), color=C_INK)
+    ax.text(0.1, 0.95, "資料流：Pi 每秒上報排隊，控制器在同一筆回應\n帶回燈號與指令，結果經 Tunnel 以 SSE 推到\n瀏覽器。連線永遠由 Pi 主動發起。", fontsize=9.5, va="center", color=C_INK)
+    save(fig, "fig_arch.png")
+
+
+def hbar(ax, labels, vals, colors, fmtf="{:,.1f}", xmax=None, pad=0.02):
+    y = range(len(labels))
+    ax.barh(list(y), vals, color=colors, height=0.55)
+    ax.set_yticks(list(y)); ax.set_yticklabels(labels); ax.invert_yaxis()
+    m = xmax or max(vals) * 1.25
+    ax.set_xlim(0, m)
+    for i, v in enumerate(vals):
+        ax.text(v + m * pad, i, fmtf.format(v), va="center", fontsize=10)
+
+
+def fig_bench():
+    fig, axs = plt.subplots(1, 3, figsize=(10.5, 2.6))
+    items = [("同演算法耗時（毫秒）", d("bench.rust_ms"), d("bench.py_ms"), "{:,.0f}"),
+             ("峰值記憶體（MB）", d("bench.rust_peak_mb"), d("bench.py_peak_mb"), "{:,.1f}"),
+             ("行程啟動（毫秒）", d("bench.rust_start_ms"), d("bench.py_start_ms"), "{:,.1f}")]
+    for ax, (t, r, p, f) in zip(axs, items):
+        hbar(ax, ["Rust", "Python"], [r, p], [C_GREEN, C_GREY], f, pad=0.03)
+        ax.set_title(t, fontsize=11)
+    fig.tight_layout(w_pad=2.0)
+    save(fig, "fig_bench.png")
+
+
+def fig_payload():
+    fig, ax = plt.subplots(figsize=(7.2, 3.6))
+    groups = ["一般（尖峰、第 300 秒）", "飽和（26 條車道全排滿）"]
+    cb = [d("payload.cbor_b"), d("payload.sat_cbor_b")]
+    js = [d("payload.json_b"), d("payload.sat_json_b")]
+    x = [0, 1]
+    w = 0.34
+    b1 = ax.bar([i - w / 2 for i in x], cb, w, color=C_GREEN, label="CBOR")
+    b2 = ax.bar([i + w / 2 for i in x], js, w, color=C_GREY, label="JSON")
+    for b in list(b1) + list(b2):
+        ax.text(b.get_x() + b.get_width() / 2, b.get_height() + 25, f"{int(b.get_height()):,}", ha="center", fontsize=10)
+    ax.axhline(d("payload.limit_b"), color=C_YELLOW, lw=2, ls="--")
+    ax.text(-0.55, d("payload.limit_b") + 40, f"單一訊息上限 {d('payload.limit_b'):,} B", ha="left", fontsize=9.5)
+    ax.set_xticks(x); ax.set_xticklabels(groups); ax.set_ylabel("位元組"); ax.set_ylim(0, 2100); ax.set_xlim(-0.6, 1.6)
+    ax.legend(frameon=False, loc="upper left")
+    save(fig, "fig_payload.png")
+
+
+def fig_export():
+    fig, ax = plt.subplots(figsize=(7.2, 3.4))
+    cats = ["逐台車輛表\n（2,216 列）", "每秒時序表\n（1,200 列）"]
+    csv = [d("export.veh_csv"), d("export.tick_csv")]
+    pq = [d("export.veh_parquet"), d("export.tick_parquet")]
+    w = 0.34
+    b1 = ax.bar([-w / 2, 1 - w / 2], csv, w, color=C_GREY, label="CSV")
+    b2 = ax.bar([w / 2, 1 + w / 2], pq, w, color=C_BLUE, label="Parquet")
+    for b in list(b1) + list(b2):
+        ax.text(b.get_x() + b.get_width() / 2, b.get_height() + 1500, f"{int(b.get_height()):,}", ha="center", fontsize=10)
+    ax.set_xticks([0, 1]); ax.set_xticklabels(cats); ax.set_ylabel("位元組"); ax.set_ylim(0, 125000)
+    ax.legend(frameon=False)
+    save(fig, "fig_export.png")
+
+
+def fig_wait():
+    fig, axs = plt.subplots(1, 2, figsize=(10.5, 3.8), sharey=True)
+    for ax, sc, title in zip(axs, ["peak_asymmetric", "off_peak_balanced"], ["尖峰不對稱", "離峰均衡"]):
+        labels, k = [], 0
+        for lay, ln in [("before", "改善前"), ("after", "改善後")]:
+            for j, (mode, col, mn) in enumerate([("fixed", C_GREY, "固定"), ("smart", C_GREEN, "智慧")]):
+                c = exp(sc, lay, mode, "avg_wait")
+                lo, hi = exp(sc, lay, mode, "avg_wait_min"), exp(sc, lay, mode, "avg_wait_max")
+                xx = k + (j - 0.5) * 0.36
+                ax.bar(xx, c, 0.34, color=col, label=mn if k == 0 else None)
+                ax.errorbar(xx, c, yerr=[[c - lo], [hi - c]], color=C_INK, capsize=3, lw=1)
+                ax.text(xx, hi + 1.2, f"{c:.1f}", ha="center", fontsize=9.5)
+            k += 1
+        ax.set_xticks([0, 1]); ax.set_xticklabels(["改善前", "改善後"]); ax.set_title(title, fontsize=11.5)
+    axs[0].set_ylabel("平均等待（秒）"); axs[0].legend(frameon=False, loc="upper left")
+    axs[0].set_ylim(0, 60)
+    fig.tight_layout()
+    save(fig, "fig_wait.png")
+
+
+def fig_conflict_amb():
+    fig, axs = plt.subplots(1, 2, figsize=(10.5, 3.6))
+    ax = axs[0]
+    cats = [("peak_asymmetric", "before"), ("peak_asymmetric", "after"), ("off_peak_balanced", "before"), ("off_peak_balanced", "after")]
+    names = ["尖峰\n改善前", "尖峰\n改善後", "離峰\n改善前", "離峰\n改善後"]
+    for j, (mode, col, mn) in enumerate([("fixed", C_GREY, "固定"), ("smart", C_GREEN, "智慧")]):
+        vals = [exp(s, l, mode, "weaving") for s, l in cats]
+        xs = [i + (j - 0.5) * 0.36 for i in range(4)]
+        ax.bar(xs, vals, 0.34, color=col, label=mn)
+        for x, v in zip(xs, vals):
+            ax.text(x, v + 1.5, f"{v:.1f}", ha="center", fontsize=9)
+    ax.set_xticks(range(4)); ax.set_xticklabels(names); ax.set_ylabel("交織衝突（次，600 秒）")
+    ax.set_title("交織衝突次數", fontsize=11.5); ax.legend(frameon=False); ax.set_ylim(0, 105)
+    ax = axs[1]
+    for j, (mode, col, mn) in enumerate([("fixed", C_GREY, "固定"), ("smart", C_GREEN, "智慧")]):
+        vals = [exp(s, l, mode, "amb_avg") for s, l in cats]
+        xs = [i + (j - 0.5) * 0.36 for i in range(4)]
+        ax.bar(xs, vals, 0.34, color=col, label=mn)
+        for x, v in zip(xs, vals):
+            ax.text(x, v + 0.8, f"{v:.1f}", ha="center", fontsize=9)
+    ax.set_xticks(range(4)); ax.set_xticklabels(names); ax.set_ylabel("救護車平均通過（秒）")
+    ax.set_title("救護車平均通過秒數", fontsize=11.5); ax.set_ylim(0, 50)
+    fig.tight_layout(w_pad=2.5)
+    save(fig, "fig_conflict_amb.png")
+
+
+def fig_overload():
+    fig, ax = plt.subplots(figsize=(7.2, 3.5))
+    cats = ["現況配置", "改善後配置"]
+    old = [d("ctl.overload_old_smart_before_min"), 120]
+    new = [d("ctl.overload_new_smart_before_min"), d("ctl.overload_new_smart_after_min")]
+    w = 0.34
+    b1 = ax.bar([-w / 2, 1 - w / 2], old, w, color=C_GREY, label="修正前")
+    b2 = ax.bar([w / 2, 1 + w / 2], new, w, color=C_GREEN, label="修正後")
+    ax.text(0 - w / 2, old[0] + 2, f"{old[0]}", ha="center", fontsize=10)
+    ax.text(1 - w / 2, 123, "大於 120（2 小時內沒退回）", ha="center", fontsize=9, color=C_INK)
+    for b in b2:
+        ax.text(b.get_x() + b.get_width() / 2, b.get_height() + 2, f"{int(b.get_height())}", ha="center", fontsize=10)
+    ax.set_xticks([0, 1]); ax.set_xticklabels(cats); ax.set_ylabel("退回平常水準所需分鐘")
+    ax.set_ylim(0, 145); ax.legend(frameon=False, loc="upper left")
+    save(fig, "fig_overload.png")
+
+
+def delay_bars(ax, rows, colors, title, xmax=None):
+    labels = [r[0].replace("（", "\n（") if len(r[0]) > 9 else r[0] for r in rows]
+    vals = [r[2] for r in rows]
+    y = list(range(len(rows)))
+    ax.barh(y, vals, color=colors, height=0.55)
+    ax.set_yticks(y); ax.set_yticklabels(labels, fontsize=9.5); ax.invert_yaxis()
+    m = xmax or max(vals) * 1.55
+    ax.set_xlim(0, m)
+    for i, r in enumerate(rows):
+        ax.text(r[2] + m * 0.02, i, f"{r[2]:.1f} 秒　衝突 {r[5]:g}", va="center", fontsize=9.5)
+    ax.set_title(title, fontsize=11)
+    ax.set_xlabel("平均延滯（秒）")
+
+
+def fig_lab_a():
+    fig, axs = plt.subplots(1, 2, figsize=(10.5, 3.6), gridspec_kw={"width_ratios": [1, 1.15]})
+    delay_bars(axs[0], d("lab.lane"), [C_GREY, C_GREEN, C_BLUE], "車道標線：左轉怎麼分（2000 veh/h）", 40)
+    delay_bars(axs[1], d("lab.sign"), [C_YELLOW, C_GREY, C_GREY, C_GREY, C_BLUE], "標誌與路口形式（1200 veh/h）", 130)
+    fig.tight_layout(w_pad=2)
+    save(fig, "fig_lab_a.png")
+
+
+def fig_lab_b():
+    fig, axs = plt.subplots(1, 3, figsize=(10.5, 3.4), gridspec_kw={"width_ratios": [1.1, 1.1, 1]})
+    delay_bars(axs[0], d("lab.timing"), [C_YELLOW, C_GREEN, C_GREY], "號誌有無與配時", 36)
+    delay_bars(axs[1], d("lab.left"), [C_GREEN, C_GREY, C_BLUE], "左轉時相", 55)
+    ax = axs[2]
+    rows = d("lab.cycle")
+    ax.bar(range(len(rows)), [r[1] for r in rows], color=[C_GREY, C_GREY, C_GREY, C_GREEN], width=0.6)
+    for i, r in enumerate(rows):
+        ax.text(i, r[1] + 0.4, f"{r[1]:.1f}", ha="center", fontsize=9.5)
+    ax.set_xticks(range(len(rows))); ax.set_xticklabels(["60", "90", "120", "Webster\n40"]); ax.set_xlabel("週期（秒）")
+    ax.set_ylabel("平均延滯（秒）"); ax.set_ylim(0, 30); ax.set_title("週期長度", fontsize=11)
+    fig.tight_layout(w_pad=1.6)
+    save(fig, "fig_lab_b.png")
+
+
+if __name__ == "__main__":
+    for f in (fig_arch, fig_bench, fig_payload, fig_export, fig_wait, fig_conflict_amb, fig_overload, fig_lab_a, fig_lab_b):
+        f()
+    print("figures ->", FIG)

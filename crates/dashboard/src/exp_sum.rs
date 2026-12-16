@@ -1,0 +1,450 @@
+//! 實驗結果的「結論」：把實驗清單依（情境 × 配置）平均，再用數字產生結論句。
+//!
+//! 全部是純函式，不碰瀏覽器 API，在主機上就能測。句子裡的每個數字都從實驗資料算出來；
+//! 變差、取捨也照實寫，不只挑好的講。
+
+use signalforge_shared::api::{ExperimentList, ExperimentSummary, MODEL_INTERCHANGE};
+use signalforge_shared::geo::Layout;
+use signalforge_shared::traffic::TrafficSettings;
+use signalforge_shared::types::Scenario;
+
+use crate::exp_fmt::{fmt_duration, interchange_only};
+
+pub const SCENARIOS: [Scenario; 2] = [Scenario::PeakAsymmetric, Scenario::OffPeakBalanced];
+pub const LAYOUTS: [Layout; 2] = [Layout::Before, Layout::After];
+
+pub const fn scenario_short(s: Scenario) -> &'static str {
+    match s {
+        Scenario::PeakAsymmetric => "尖峰",
+        Scenario::OffPeakBalanced => "離峰",
+        Scenario::Surge => "突發壅塞",
+    }
+}
+
+pub const fn layout_short(l: Layout) -> &'static str {
+    match l {
+        Layout::Before => "改善前",
+        Layout::After => "改善後",
+    }
+}
+
+/// 一次實驗拿來平均的數字。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Obs {
+    pub scenario: Scenario,
+    pub layout: Layout,
+    pub seed: u64,
+    pub duration_s: u32,
+    pub fixed_wait: f64,
+    pub smart_wait: f64,
+    pub fixed_conflicts: u64,
+    pub smart_conflicts: u64,
+}
+
+/// 只收新模型、標準車流設定（流量 100%、預設去向比例、沒開隨機事件）、兩個模式都有平均等待的實驗；
+/// 手動調過車流的實驗不混進平均。
+pub fn observe(e: &ExperimentSummary) -> Option<Obs> {
+    if e.model != MODEL_INTERCHANGE {
+        return None;
+    }
+    let layout = e.layout?;
+    if !SCENARIOS.contains(&e.scenario) {
+        return None;
+    }
+    let (t, d) = (e.traffic?, TrafficSettings::default());
+    if t.volume_pct != d.volume_pct
+        || t.offramp_right_pct != d.offramp_right_pct
+        || t.frontage_onramp_pct != d.frontage_onramp_pct
+        || t.random_pedestrians
+        || t.random_ambulances
+    {
+        return None;
+    }
+    Some(Obs {
+        scenario: e.scenario,
+        layout,
+        seed: e.seed,
+        duration_s: e.duration_s,
+        fixed_wait: e.fixed.avg_wait_s?,
+        smart_wait: e.smart.avg_wait_s?,
+        fixed_conflicts: e.fixed.weaving_conflicts,
+        smart_conflicts: e.smart.weaving_conflicts,
+    })
+}
+
+/// 同一組設定（情境、配置、種子、時長）重跑過就只留最新的一次：
+/// 控制邏輯改版後重跑的結果，不跟舊版的結果混著平均。
+pub fn observations(list: &ExperimentList) -> Vec<Obs> {
+    let mut latest: Vec<(u64, Obs)> = Vec::new();
+    for e in interchange_only(list) {
+        let Some(o) = observe(e) else { continue };
+        let same = |p: &Obs| {
+            (p.scenario, p.layout, p.seed, p.duration_s)
+                == (o.scenario, o.layout, o.seed, o.duration_s)
+        };
+        match latest.iter_mut().find(|(_, p)| same(p)) {
+            Some(slot) if e.id > slot.0 => *slot = (e.id, o),
+            Some(_) => {}
+            None => latest.push((e.id, o)),
+        }
+    }
+    latest.into_iter().map(|(_, o)| o).collect()
+}
+
+/// 一組（情境 × 配置）的平均。
+#[derive(Debug, Clone, PartialEq)]
+pub struct Group {
+    pub scenario: Scenario,
+    pub layout: Layout,
+    /// 幾次實驗、幾個不同種子。
+    pub n: usize,
+    pub seeds: usize,
+    pub fixed_wait: f64,
+    pub smart_wait: f64,
+    pub fixed_conflicts: f64,
+    pub smart_conflicts: f64,
+}
+
+impl Group {
+    /// 智慧相對固定的平均等待變化（%，負的是變短）。
+    pub fn change_pct(&self) -> f64 {
+        (self.smart_wait - self.fixed_wait) / self.fixed_wait * 100.0
+    }
+
+    pub fn label(&self) -> String {
+        format!(
+            "{}、{}",
+            scenario_short(self.scenario),
+            layout_short(self.layout)
+        )
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Summary {
+    pub groups: Vec<Group>,
+    /// 平均所用的實驗時長（取最多次實驗用的那種）。
+    pub duration_s: u32,
+    pub total: usize,
+}
+
+pub fn summarize(obs: &[Obs]) -> Option<Summary> {
+    // 實驗時長不一樣不能混著平均：取最多次實驗用的時長，一樣多取長的
+    let mut counts: Vec<(u32, usize)> = Vec::new();
+    for o in obs {
+        match counts.iter_mut().find(|c| c.0 == o.duration_s) {
+            Some(c) => c.1 += 1,
+            None => counts.push((o.duration_s, 1)),
+        }
+    }
+    let duration_s = counts.iter().max_by_key(|c| (c.1, c.0))?.0;
+
+    let mut groups = Vec::new();
+    for scenario in SCENARIOS {
+        for layout in LAYOUTS {
+            let sel: Vec<&Obs> = obs
+                .iter()
+                .filter(|o| {
+                    o.scenario == scenario && o.layout == layout && o.duration_s == duration_s
+                })
+                .collect();
+            if sel.is_empty() {
+                continue;
+            }
+            let n = sel.len();
+            let mean = |f: fn(&Obs) -> f64| sel.iter().map(|o| f(o)).sum::<f64>() / n as f64;
+            let mut seeds: Vec<u64> = sel.iter().map(|o| o.seed).collect();
+            seeds.sort_unstable();
+            seeds.dedup();
+            groups.push(Group {
+                scenario,
+                layout,
+                n,
+                seeds: seeds.len(),
+                fixed_wait: mean(|o| o.fixed_wait),
+                smart_wait: mean(|o| o.smart_wait),
+                fixed_conflicts: mean(|o| o.fixed_conflicts as f64),
+                smart_conflicts: mean(|o| o.smart_conflicts as f64),
+            });
+        }
+    }
+    let total = groups.iter().map(|g| g.n).sum();
+    (!groups.is_empty()).then_some(Summary {
+        groups,
+        duration_s,
+        total,
+    })
+}
+
+/// 結論：一句標題、幾行補充（取捨照實寫）、資料基礎，加上一個大數字。
+#[derive(Debug, Clone, PartialEq)]
+pub struct Conclusion {
+    pub headline: String,
+    /// 大數字（例如「−31%」）與它的說明；沒有任何一組變短就是 `None`。
+    pub hero: Option<(String, String)>,
+    pub lines: Vec<String>,
+    pub basis: String,
+}
+
+fn signed_pct(p: f64) -> String {
+    let r = p.round();
+    if r < 0.0 {
+        format!("−{}%", -r)
+    } else if r > 0.0 {
+        format!("+{r}%")
+    } else {
+        "0%".to_string()
+    }
+}
+
+pub fn conclude(s: &Summary) -> Conclusion {
+    let improved: Vec<&Group> = s
+        .groups
+        .iter()
+        .filter(|g| g.smart_wait < g.fixed_wait)
+        .collect();
+    let worse: Vec<&Group> = s
+        .groups
+        .iter()
+        .filter(|g| g.smart_wait >= g.fixed_wait)
+        .collect();
+    let best = improved
+        .iter()
+        .max_by(|a, b| (a.fixed_wait - a.smart_wait).total_cmp(&(b.fixed_wait - b.smart_wait)))
+        .copied();
+
+    let headline = match (improved.len(), s.groups.len()) {
+        (0, _) => "智慧配時在這些情況下，平均等待都沒有比固定配時短。".to_string(),
+        (k, total) if k == total => {
+            let b = best.expect("k > 0");
+            format!(
+                "智慧配時在 {k} 種情況下，平均等待都比固定配時短，最多少等 {:.1} 秒（{}）。",
+                b.fixed_wait - b.smart_wait,
+                b.label()
+            )
+        }
+        (k, total) => format!(
+            "智慧配時在 {total} 種情況中有 {k} 種平均等待較短；{} 反而較長。",
+            worse
+                .iter()
+                .map(|g| format!("{}（{}）", g.label(), signed_pct(g.change_pct())))
+                .collect::<Vec<_>>()
+                .join("、")
+        ),
+    };
+    let hero = best.map(|b| {
+        (
+            signed_pct(b.change_pct()),
+            format!("{}的平均等待，智慧配時相對固定配時", b.label()),
+        )
+    });
+
+    // 改善前 vs 改善後（看智慧配時）：等待與交織衝突往哪個方向
+    let mut lines = Vec::new();
+    for scenario in SCENARIOS {
+        let find = |l: Layout| {
+            s.groups
+                .iter()
+                .find(|g| g.scenario == scenario && g.layout == l)
+        };
+        let (Some(b), Some(a)) = (find(Layout::Before), find(Layout::After)) else {
+            continue;
+        };
+        let name = scenario_short(scenario);
+        let (cb, ca) = (b.smart_conflicts.round(), a.smart_conflicts.round());
+        let wait_up = a.smart_wait > b.smart_wait + 0.05;
+        let line = if wait_up && ca < cb {
+            format!(
+                "{name}：改善後的道路把交織衝突從平均 {cb:.0} 次降到 {ca:.0} 次，但智慧配時的平均等待由 {:.1} 秒增加為 {:.1} 秒，是用等待時間換較少交織衝突的取捨。",
+                b.smart_wait, a.smart_wait
+            )
+        } else if !wait_up && ca < cb {
+            format!(
+                "{name}：改善後的道路平均等待（{:.1} 秒對 {:.1} 秒）與交織衝突（平均 {ca:.0} 次對 {cb:.0} 次）都比改善前少。",
+                a.smart_wait, b.smart_wait
+            )
+        } else {
+            format!(
+                "{name}：改善後相對改善前，智慧配時的平均等待 {:.1} 秒對 {:.1} 秒，交織衝突平均 {ca:.0} 次對 {cb:.0} 次，沒有看到交織衝突減少。",
+                a.smart_wait, b.smart_wait
+            )
+        };
+        lines.push(line);
+    }
+    // 智慧配時沒有減少交織衝突的情況也照實寫
+    let weave: Vec<String> = s
+        .groups
+        .iter()
+        .filter(|g| {
+            g.layout == Layout::Before && g.smart_conflicts.round() > g.fixed_conflicts.round()
+        })
+        .map(|g| {
+            format!(
+                "{}智慧配時平均 {:.0} 次、固定配時 {:.0} 次",
+                scenario_short(g.scenario),
+                g.smart_conflicts,
+                g.fixed_conflicts
+            )
+        })
+        .collect();
+    if !weave.is_empty() {
+        lines.push(format!(
+            "改善前的道路上，智慧配時並沒有減少交織衝突（{}）。",
+            weave.join("；")
+        ));
+    }
+
+    let (nmin, nmax) = s
+        .groups
+        .iter()
+        .fold((usize::MAX, 0), |(lo, hi), g| (lo.min(g.n), hi.max(g.n)));
+    let per = if nmin == nmax {
+        format!("每組 {nmin} 次")
+    } else {
+        format!("每組 {nmin} 到 {nmax} 次")
+    };
+    let seeds = s.groups.iter().map(|g| g.seeds).max().unwrap_or(0);
+    let basis = format!(
+        "{} 次實驗平均（{} 組，{per}，最多 {seeds} 個不同種子，每次模擬 {}）。固定與智慧用同一組種子，數字照實驗結果，沒有挑選。",
+        s.total,
+        s.groups.len(),
+        fmt_duration(s.duration_s)
+    );
+
+    Conclusion {
+        headline,
+        hero,
+        lines,
+        basis,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn obs(sc: Scenario, l: Layout, seed: u64, fw: f64, sw: f64, fc: u64, scn: u64) -> Obs {
+        Obs {
+            scenario: sc,
+            layout: l,
+            seed,
+            duration_s: 600,
+            fixed_wait: fw,
+            smart_wait: sw,
+            fixed_conflicts: fc,
+            smart_conflicts: scn,
+        }
+    }
+
+    fn sample() -> Vec<Obs> {
+        let mut v = Vec::new();
+        for seed in 1..=2 {
+            v.push(obs(
+                Scenario::PeakAsymmetric,
+                Layout::Before,
+                seed,
+                25.0,
+                20.0,
+                80,
+                85,
+            ));
+            v.push(obs(
+                Scenario::PeakAsymmetric,
+                Layout::After,
+                seed,
+                40.0,
+                30.0,
+                0,
+                0,
+            ));
+            v.push(obs(
+                Scenario::OffPeakBalanced,
+                Layout::Before,
+                seed,
+                15.0,
+                11.0,
+                30,
+                35,
+            ));
+            v.push(obs(
+                Scenario::OffPeakBalanced,
+                Layout::After,
+                seed,
+                30.0,
+                22.0,
+                0,
+                0,
+            ));
+        }
+        v
+    }
+
+    #[test]
+    fn 依情境與配置平均() {
+        let s = summarize(&sample()).unwrap();
+        assert_eq!(s.groups.len(), 4);
+        assert_eq!(s.total, 8);
+        let g = &s.groups[1];
+        assert_eq!(
+            (g.scenario, g.layout),
+            (Scenario::PeakAsymmetric, Layout::After)
+        );
+        assert_eq!((g.n, g.seeds), (2, 2));
+        assert!((g.fixed_wait - 40.0).abs() < 1e-9);
+        assert!((g.change_pct() + 25.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn 沒有資料就沒有結論() {
+        assert!(summarize(&[]).is_none());
+    }
+
+    #[test]
+    fn 時長不同只平均最多的那種() {
+        let mut v = sample();
+        v.push(Obs {
+            duration_s: 60,
+            ..v[0]
+        });
+        let s = summarize(&v).unwrap();
+        assert_eq!(s.duration_s, 600);
+        assert_eq!(s.total, 8);
+    }
+
+    #[test]
+    fn 結論照實寫取捨() {
+        let c = conclude(&summarize(&sample()).unwrap());
+        assert!(c.headline.contains("4 種情況"), "{}", c.headline);
+        assert!(c.headline.contains("10.0 秒"), "{}", c.headline);
+        // 最大差是尖峰改善後少 10 秒（−25%）
+        assert_eq!(c.hero.as_ref().unwrap().0, "−25%");
+        assert!(c.lines[0].contains("取捨"), "{}", c.lines[0]);
+        assert!(c.lines[0].contains("85 次降到 0 次"), "{}", c.lines[0]);
+        // 改善前智慧的交織衝突比固定多，要照實寫
+        assert!(c.lines.last().unwrap().contains("沒有減少交織衝突"));
+        assert!(c.basis.contains("8 次實驗平均"));
+    }
+
+    #[test]
+    fn 智慧較長時不說變短() {
+        let v = vec![obs(
+            Scenario::PeakAsymmetric,
+            Layout::Before,
+            1,
+            10.0,
+            12.0,
+            5,
+            5,
+        )];
+        let c = conclude(&summarize(&v).unwrap());
+        assert!(c.headline.contains("沒有比固定配時短"));
+        assert!(c.hero.is_none());
+    }
+
+    #[test]
+    fn 百分比符號() {
+        assert_eq!(signed_pct(-31.4), "−31%");
+        assert_eq!(signed_pct(4.6), "+5%");
+        assert_eq!(signed_pct(0.2), "0%");
+    }
+}

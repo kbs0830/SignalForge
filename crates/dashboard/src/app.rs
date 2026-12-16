@@ -19,8 +19,7 @@ use crate::net::{
 use crate::scene::RESUME_GAP_S;
 use crate::state::{Refs, Rt, RtRef, Sig};
 use crate::ui::{
-    Banners, ChartPanel, DocsFooter, EventsPanel, Header, HealthPanel, PerfPanel, ScenePanel,
-    StatsPanel, Toasts,
+    Banners, EventsPanel, FlowStrip, Header, KpiBand, ScenePanel, SystemDetails, Toasts,
 };
 
 /// 超過這麼久沒收到 `state`（正常每秒一筆）就當作連線卡死，主動重連。
@@ -65,26 +64,25 @@ pub fn App() -> impl IntoView {
     });
 
     view! {
-        {move || (route.get() == Route::Lab).then(|| view! { <LabPage /> })}
+        {move || {
+            (route.get() == Route::Lab)
+                .then(|| view! { <div class="legacy-dark"><LabPage /></div> })
+        }}
         <div class=move || if route.get() == Route::Lab { "hidden" } else { "min-h-dvh" }>
             <Header />
-            <main class="mx-auto flex max-w-[1520px] flex-col gap-3 px-3 pb-12 pt-3 sm:px-5 lg:gap-4">
+            <main class="mx-auto max-w-[1600px] px-4 pb-16 pt-2 sm:px-6">
                 <Banners />
-                <div class="flex flex-col gap-3 lg:grid lg:grid-cols-[minmax(0,1fr)_minmax(360px,420px)] lg:items-stretch lg:gap-4">
-                    <div class="contents min-w-0 lg:flex lg:flex-col lg:gap-4">
-                        <ScenePanel />
-                        <StatsPanel />
-                        <ChartPanel />
-                    </div>
-                    <div class="contents min-w-0 lg:flex lg:flex-col lg:gap-4">
+                <div class="mt-4 grid gap-x-8 gap-y-8 lg:grid-cols-[minmax(0,2fr)_minmax(340px,1fr)] lg:items-start">
+                    <ScenePanel />
+                    <div class="min-w-0">
                         <ControlPanel />
-                        <PerfPanel />
-                        <HealthPanel />
                         <EventsPanel />
                     </div>
                 </div>
+                <KpiBand />
+                <FlowStrip />
+                <SystemDetails />
                 <ExperimentPanel />
-                <DocsFooter />
             </main>
             <Toasts />
         </div>
