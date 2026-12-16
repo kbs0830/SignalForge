@@ -226,7 +226,7 @@
 <div class="col gap24" style="width:500px">
   <div class="stat"><div class="n" style="color:var(--sense)">76~81<small>%</small></div><div class="t">CBOR 比 JSON 省下的位元組</div></div>
   <div class="say" style="font-size:36px"><b>CBOR</b>：二進位版的 JSON，欄位用整數編號。</div>
-  <p class="xs">線上沒有 JSON 路徑，JSON 只出現在這個比較裡。交流道版是本機測試量到的，Pi 實機的新數字 <span class="todo">待填</span></p>
+  <p class="xs">線上沒有 JSON 路徑，JSON 只出現在這個比較裡。交流道版是本機測試量到的；正式站 Pi 實機取樣 19 筆（2026-12-16）：CBOR 平均 189 B、等效 JSON 941 B，約 5.0 倍</p>
 </div></div><div class="src">資料：專案進度紀錄 CBOR 實測表、技術文件頁。比例 = 1 - CBOR 除以 JSON</div></div>
   <div class="ft"><span>SignalForge 訊號鍛造場</span><span class="spk">講者 甘博允<span class="pg"></span></span></div>
   <aside class="notes"><ul><li>同一筆排隊上報：交流道版一般情況 CBOR 188 B，JSON 981 B</li><li>飽和情況（26 條車道全排 300 台以上）CBOR 422 B，JSON 1765 B，仍遠小於單一 UDP 訊息上限 1100 B 的設計值</li><li>早期單隊伍模型 Pi 實機 73 到 79 B 對 375 到 381 B，約省八成</li><li>交流道版是測試量到的，不是 Pi 實機。Pi 還沒更新新版 simulator</li></ul></aside>
