@@ -100,7 +100,8 @@ pub fn accel(p: &Idm, v: f64, v0: f64, lead: Option<(f64, f64)>) -> f64 {
     (p.a * (free - inter)).max(-B_MAX)
 }
 
-/// 一步積分：回傳 (新速度, 這一步前進的距離)。速度不倒退。
+/// 一步積分：回傳 (新速度, 這一步前進的距離)。速度不倒退。畫面用 [`step_smooth`]，這個只給測試對照。
+#[cfg(test)]
 pub fn step(p: &Idm, v: f64, v0: f64, lead: Option<(f64, f64)>, dt: f64) -> (f64, f64) {
     let a = accel(p, v, v0, lead);
     let nv = (v + a * dt).max(0.0);

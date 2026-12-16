@@ -1465,49 +1465,67 @@ fn paint_overlay(ctx: &CanvasRenderingContext2d, scene: &Scene, now_ms: f64, sca
                 .map(|a| arm_lamp(j, st.layout, inter, a.arm))
                 .find(|l| *l != Lamp::Red)
                 .unwrap_or(Lamp::Red);
-            let name = j.label();
             let cap = is_cap(st, inter);
             let num = format!("{} 秒", rem.ceil() as i64);
+            // 智慧配時提早換燈：小牌也要寫出來（跟單一路口視角的牌子同一句話）
+            let early = scene.early[j.index()].is_some()
+                && matches!(
+                    inter.signal,
+                    SignalState::Yellow { .. } | SignalState::AllRed { .. }
+                );
             // 「最多」比數字小、同一條基線，寫在數字左邊；字以螢幕 13 px 為下限，所以數字放大一點
             let (pre, pfs, nfs) = if cap {
                 ("最多 ", fs, fs * 1.2)
             } else {
                 ("", fs, fs)
             };
-            let (nw, mw, pw) = (
-                ctx.text_width(name, fs, "700"),
+            let (mw, pw) = (
                 ctx.text_width(&num, nfs, "700"),
                 ctx.text_width(pre, pfs, "700"),
             );
-            let (w, h) = (nw + mw + pw + fs * 2.6, fs * 1.9);
-            // 手機全景左右各裁掉 100 px，牌子也往裡縮
-            let m = 108.0;
+            // 手機全景左右各裁掉 100 px，牌子在裁切線與高架橋面（x 540–660）之間：
+            // 放不下就把「路口」兩個字拿掉（西側／東側），不壓到橋面
+            let (m, deck_gap) = (104.0, 8.0);
+            let avail = 540.0 - deck_gap - m;
+            let full = j.label();
+            let short = full.trim_end_matches("路口");
+            // 「最多 N 秒」那一行最寬，一律用短名，不讓路名隨秒數位數忽長忽短
+            let mut name = if cap { short } else { full };
+            let mut nw = ctx.text_width(name, fs, "700");
+            if nw + mw + pw + fs * 2.6 > avail {
+                name = short;
+                nw = ctx.text_width(name, fs, "700");
+            }
+            let w = nw + mw + pw + fs * 2.6;
+            // 提早換燈多一行小字；牌子底邊不動、往上長，不往路口的車道上蓋
+            let h0 = fs * 1.9;
+            let h = if early { h0 + fs * 1.2 } else { h0 };
             let (x, y) = match j {
-                Junction::W => (m, 340.0),
-                Junction::E => (2.0 * CX - m - w, 2.0 * CY - 340.0 - h),
+                Junction::W => (m, 340.0 + h0 - h),
+                Junction::E => (2.0 * CX - m - w, 2.0 * CY - 340.0 - h0),
             };
             ctx.fill_rrect(CARD_BG, x, y, w, h, fs * 0.5);
-            ctx.fill_circle(
-                &rgba(lamp_rgb(lamp), 1.0),
-                x + fs * 0.8,
-                y + h / 2.0,
-                fs * 0.32,
-            );
-            ctx.text_at(name, x + fs * 1.4, y + h / 2.0, fs, "700", PAL.text, "left");
-            ctx.text_at(
-                &num,
-                x + w - fs * 0.5,
-                y + h / 2.0,
-                nfs,
-                "700",
-                PAL.text,
-                "right",
-            );
+            // 第一行的垂直中心（提早換燈時牌子多一行，第一行在上半）
+            let cy = y + h0 / 2.0;
+            ctx.fill_circle(&rgba(lamp_rgb(lamp), 1.0), x + fs * 0.8, cy, fs * 0.32);
+            ctx.text_at(name, x + fs * 1.4, cy, fs, "700", PAL.text, "left");
+            ctx.text_at(&num, x + w - fs * 0.5, cy, nfs, "700", PAL.text, "right");
+            if early {
+                ctx.text_at(
+                    "提早換燈",
+                    x + fs * 1.4,
+                    y + h0 + fs * 0.45,
+                    fs,
+                    "500",
+                    TEXT_SUB,
+                    "left",
+                );
+            }
             if cap {
                 ctx.text_at(
                     pre.trim_end(),
                     x + w - fs * 0.5 - mw - fs * 0.25,
-                    y + h / 2.0,
+                    cy,
                     pfs,
                     "700",
                     TEXT_SUB,
