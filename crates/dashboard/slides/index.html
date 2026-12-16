@@ -379,11 +379,11 @@
 <ul class="list sm" style="font-size:34px">
   <li>關鍵車道：該時相裡排最長的那條</li>
   <li>沒有需求的時相整個跳過（例如沒人左轉）</li>
+  <li>車走完就提早換燈，倒數寫「最多」</li>
   <li>連接段快塞滿，就不再放車進去</li>
-  <li>東路口比西路口晚 10 秒，約是車開過連接段的時間</li>
 </ul></div></div><div class="src">資料：專案進度紀錄第 9.3 節（多時相與兩路口協調）</div></div>
   <div class="ft"><span>SignalForge 訊號鍛造場</span><span class="spk">講者 游騰毅<span class="pg"></span></span></div>
-  <aside class="notes"><ul><li>號誌狀態是 Rust enum 加 match，少寫任何一種狀態就編譯不過</li><li>狀態機由單一 Tokio task 擁有，外面的指令用 channel 送進來</li><li>配時：綠燈 = 10 + 關鍵車道排隊台數 × 2，夾在 10 到上限 60 秒（實驗用設定值）</li><li>兩個路口各一台狀態機，放行單位是動線（來向到去向）：改善前 3 時相（含左轉專用），改善後 4 時相。需求為 0 的時相整個跳過，例如沒人要左轉就不給左轉專用時相。連接段容量 27 台，占用滿了回堵感知</li><li>型別放在 shared crate，Pi、桌機、瀏覽器 WASM 共用，欄位改了三邊一起編譯失敗</li><li>安全測試：多時相版隨機亂按 1 萬秒，沒有出現衝突綠燈（舊單路口版是 20 萬秒）</li></ul></aside>
+  <aside class="notes"><ul><li>號誌狀態是 Rust enum 加 match，少寫任何一種狀態就編譯不過</li><li>狀態機由單一 Tokio task 擁有，外面的指令用 channel 送進來</li><li>配時：綠燈 = 10 + 關鍵車道排隊台數 × 2，夾在 10 到上限 60 秒（實驗用設定值）</li><li>兩個路口各一台狀態機，放行單位是動線（來向到去向）：改善前 3 時相（含左轉專用），改善後 4 時相。需求為 0 的時相整個跳過，例如沒人要左轉就不給左轉專用時相。連接段容量 27 台，占用滿了回堵感知</li><li>型別放在 shared crate，Pi、桌機、瀏覽器 WASM 共用，欄位改了三邊一起編譯失敗</li><li>安全測試：多時相版隨機亂按 1 萬秒，沒有出現衝突綠燈（舊單路口版是 20 萬秒）</li><li>固定配時下東路口比西路口晚 10 秒，約是車開過連接段的時間</li><li>智慧配時滿最短綠燈 10 秒後，本時相的車走完就提早換燈，所以畫面上的倒數寫「最多幾秒」</li></ul></aside>
 </section>
 <section class="slide L-app">
   <div class="hd"><div class="chip"><i class="s"></i><i class="n"></i><i class="a on"></i><b>應用層</b></div><h1>交流道模型：改善前與改善後</h1></div>
