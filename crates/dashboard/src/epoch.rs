@@ -76,7 +76,7 @@ impl Epoch {
         st.weaving_conflicts.saturating_sub(self.conflicts0)
     }
 
-    /// 從切換到現在經過幾秒（後端每秒一個 tick）。
+    /// 從切換到現在經過幾個 tick（每個 tick 是模擬的 1 秒，不論倍速）。
     pub fn secs(&self, st: &LiveState) -> u64 {
         st.tick.saturating_sub(self.tick0)
     }

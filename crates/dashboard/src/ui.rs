@@ -348,6 +348,8 @@ pub fn KpiBand() -> impl IntoView {
     let sig = expect_context::<Sig>();
     let refs = expect_context::<Refs>();
     let (epoch, live) = (sig.epoch, sig.live);
+    // 走勢圖的 x 軸是模擬秒，內插「現在」要知道倍速
+    Effect::new(move |_| crate::chart::set_speed(sig.speed()));
     let q = |i: usize| {
         Signal::derive(move || {
             live.with(|l| {
@@ -399,7 +401,7 @@ pub fn KpiBand() -> impl IntoView {
                     label="平均等待"
                     value=avg
                     unit="秒"
-                    tip="兩個路口通過車輛的平均等待；切換情境後從切換那一刻重新累計"
+                    tip="兩個路口通過車輛的平均等待（模擬秒，不受倍速影響）；切換情境後從切換那一刻重新累計"
                 />
                 <Kpi
                     label="連接段"
@@ -415,7 +417,7 @@ pub fn KpiBand() -> impl IntoView {
                 </div>
                 <div class="kpi col-span-2 lg:col-span-1">
                     <dt class="kpi-label flex flex-wrap items-center justify-between gap-x-3">
-                        <span>"排隊走勢，近 3 分鐘"</span>
+                        <span>"排隊走勢，模擬近 3 分鐘"</span>
                         <span class="inline-flex items-center gap-3">
                             <span class="inline-flex items-center gap-1">
                                 <span class="inline-block h-[3px] w-4" style="background:#114b9b"></span>
@@ -432,7 +434,7 @@ pub fn KpiBand() -> impl IntoView {
                             node_ref=refs.chart
                             class="block h-14 w-full"
                             role="img"
-                            aria-label="兩個路口總排隊台數的走勢小圖，最近三分鐘"
+                            aria-label="兩個路口總排隊台數的走勢小圖，模擬時間最近三分鐘"
                         ></canvas>
                     </dd>
                 </div>
@@ -614,7 +616,7 @@ pub fn SystemDetails() -> impl IntoView {
     let online = live_map(sig, |s| s.sensor.online);
     let scope = Signal::derive(move || match (sig.epoch.get(), sig.live.get()) {
         (Some(e), Some(s)) => format!(
-            "統計範圍：本情境「{}」累計 {} 秒，切換情境時重新起算。",
+            "統計範圍：本情境「{}」累計模擬時間 {} 秒，切換情境時重新起算。",
             e.scenario.label(),
             e.secs(&s)
         ),

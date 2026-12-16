@@ -11,6 +11,8 @@
 //! 版本不是 2（含沒有這個欄位的舊格式，視為版本 0）就回 [`WireError::UnsupportedVersion`]，
 //! 不會把舊格式或未來格式解成錯誤的資料。
 //!
+//! 倍速欄位 `ReportAck.speed` 也是同版本內往後加（編號 5）：舊版回應沒有它就解成 1，非法值一律當 1。
+//!
 //! 後台功能加的兩個選用欄位（`QueueReport.traceparent`、`HealthReport.pi`）是**同版本內往後加編號**：
 //! 缺值時 CBOR 不編碼，舊版收得下新封包、新版也解得開舊封包，所以協定版本維持 2。
 //!
@@ -25,7 +27,7 @@ use serde::{Deserialize, Serialize};
 use crate::geo::{Arm, Dest, Junction, Layout, Link, lane_count};
 use crate::pi::PiHealth;
 use crate::traffic::TrafficSettings;
-use crate::types::{Direction, JunctionSignal, Scenario};
+use crate::types::{Direction, JunctionSignal, Scenario, normalize_speed};
 
 /// 協定版本。不相容改版時加一。
 pub const PROTO_VER: u8 = 2;
@@ -372,6 +374,11 @@ pub struct ReportAck {
     pub signals: [JunctionSignal; 2],
     #[n(4)]
     pub commands: Vec<DownCommand>,
+    /// 目前要的倍速（1、2、4、8）。每筆回應都帶，感知層重連後自然對齊。
+    /// 同版本內往後加的欄位：舊版回應沒有它，解碼時補成 1；非法值也當 1（見 [`decode_ack`]）。
+    #[n(5)]
+    #[cbor(default)]
+    pub speed: u8,
     #[n(23)]
     pub proto_ver: u8,
 }
@@ -469,7 +476,9 @@ pub fn decode_report(bytes: &[u8]) -> Result<QueueReport, WireError> {
 
 /// 解碼 controller 的回應（先驗版本）。
 pub fn decode_ack(bytes: &[u8]) -> Result<ReportAck, WireError> {
-    decode_checked(bytes)
+    let mut ack: ReportAck = decode_checked(bytes)?;
+    ack.speed = normalize_speed(ack.speed);
+    Ok(ack)
 }
 
 /// 解碼即時事件（先驗版本）。
@@ -525,6 +534,7 @@ mod tests {
     use crate::node::SensorNode;
     use crate::sim::SimConfig;
     use crate::types::SignalState;
+    use std::time::Duration;
 
     fn roundtrip<T>(value: &T)
     where
@@ -606,6 +616,7 @@ mod tests {
                 id: 5,
                 kind: CommandKind::SetScenario(Scenario::Surge),
             }],
+            speed: 4,
             proto_ver: PROTO_VER,
         }
     }
@@ -728,6 +739,71 @@ mod tests {
         server_ms: u64,
         #[n(4)]
         commands: Vec<DownCommand>,
+    }
+
+    /// 倍速欄位加進來之前的回應（同樣是協定版本 2，只是沒有編號 5）。
+    #[derive(Encode)]
+    #[cbor(map)]
+    struct AckWithoutSpeed {
+        #[n(0)]
+        controller_boot_id: u32,
+        #[n(1)]
+        ack_seq: u32,
+        #[n(2)]
+        server_ms: u64,
+        #[n(3)]
+        signals: [JunctionSignal; 2],
+        #[n(4)]
+        commands: Vec<DownCommand>,
+        #[n(23)]
+        proto_ver: u8,
+    }
+
+    #[test]
+    fn 倍速欄位_四種合法值編解碼來回一致() {
+        for k in crate::types::SPEEDS {
+            let mut ack = sample_ack();
+            ack.speed = k;
+            let back = decode_ack(&to_vec(&ack)).unwrap();
+            assert_eq!(back.speed, k);
+            assert_eq!(back, ack);
+        }
+    }
+
+    #[test]
+    fn 倍速欄位_舊格式沒有該欄位解成一倍() {
+        let base = sample_ack();
+        let old = to_vec(&AckWithoutSpeed {
+            controller_boot_id: base.controller_boot_id,
+            ack_seq: base.ack_seq,
+            server_ms: base.server_ms,
+            signals: base.signals,
+            commands: base.commands.clone(),
+            proto_ver: PROTO_VER,
+        });
+        let ack = decode_ack(&old).expect("版本相同、只是少一個欄位，要能解");
+        assert_eq!(ack.speed, 1);
+        assert_eq!(ack.commands, base.commands);
+    }
+
+    #[test]
+    fn 倍速欄位_非法值一律當一倍() {
+        for bad in [0u8, 3, 5, 6, 7, 9, 16, 100, 255] {
+            let mut ack = sample_ack();
+            ack.speed = bad;
+            assert_eq!(decode_ack(&to_vec(&ack)).unwrap().speed, 1, "收到 {bad}");
+        }
+    }
+
+    #[test]
+    fn 倍速的節拍間隔是千分之一秒除以倍速() {
+        use crate::types::{normalize_speed, speed_period};
+        assert_eq!(speed_period(1), Duration::from_millis(1000));
+        assert_eq!(speed_period(2), Duration::from_millis(500));
+        assert_eq!(speed_period(4), Duration::from_millis(250));
+        assert_eq!(speed_period(8), Duration::from_millis(125));
+        assert_eq!(speed_period(3), Duration::from_millis(1000), "非法值當 1×");
+        assert_eq!(normalize_speed(0), 1);
     }
 
     #[test]
@@ -890,6 +966,7 @@ mod tests {
                 server_ms: 0,
                 signals: sigs,
                 commands: vec![],
+                speed: 1,
                 proto_ver: PROTO_VER,
             });
             reports.push(rep);

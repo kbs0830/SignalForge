@@ -48,6 +48,26 @@ impl Default for ChartData {
     }
 }
 
+thread_local! {
+    /// 目前的倍速，由畫面（`ui.rs`）依 `LiveState.speed` 更新。圖的 x 軸是模擬秒，
+    /// 「現在」的內插要用它換算現實經過的時間。
+    static SPEED: std::cell::Cell<f64> = const { std::cell::Cell::new(1.0) };
+}
+
+/// 設定圖表內插用的倍速。
+pub fn set_speed(speed: f64) {
+    SPEED.with(|s| s.set(speed.max(1.0)));
+}
+
+fn current_speed() -> f64 {
+    SPEED.with(std::cell::Cell::get)
+}
+
+/// 收到最後一筆資料後，現實過了 `real_ms` 毫秒，折合模擬的幾步（最多 1.2 步，避免斷線時圖一直往前捲）。
+fn elapsed_steps(real_ms: f64, speed: f64) -> f64 {
+    (real_ms / 1000.0 * speed).clamp(0.0, 1.2)
+}
+
 /// 把資料範圍 `[lo, hi]` 外擴成圖上要顯示的 y 軸範圍：至少 [`MIN_SPAN`]，上下各留一點邊。
 pub fn y_range(lo: f64, hi: f64) -> (f64, f64) {
     let span = (hi - lo).max(MIN_SPAN);
@@ -187,9 +207,9 @@ impl ChartData {
             return;
         };
 
-        // 「現在」的連續時間：最後一筆的 tick ＋ 收到後經過的秒數（最多多算 1.2 秒，斷線時就停住）
-        let since = ((now_ms - self.recv_ms) / 1000.0).clamp(0.0, 1.2);
-        let now_tick = last.tick as f64 + since;
+        // 「現在」的連續時間：最後一筆的 tick ＋ 收到後經過的模擬秒數（最多多算 1.2 步，斷線時就停住）。
+        // 倍速 k 下現實 1 秒走 k 步，所以經過的現實秒數要乘上 k
+        let now_tick = last.tick as f64 + elapsed_steps(now_ms - self.recv_ms, current_speed());
         let x_of = |tick: f64| px1 - pw * ((now_tick - tick) / WINDOW_S);
 
         ctx.save();
@@ -243,6 +263,16 @@ impl ChartData {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn 倍速下圖的現在內插以模擬步數計() {
+        // 1×：現實 0.5 秒 ＝ 0.5 步；8×：現實 0.125 秒 ＝ 1 步
+        assert!((elapsed_steps(500.0, 1.0) - 0.5).abs() < 1e-9);
+        assert!((elapsed_steps(125.0, 8.0) - 1.0).abs() < 1e-9);
+        // 斷線太久最多多算 1.2 步；時鐘倒退不會是負的
+        assert!((elapsed_steps(60_000.0, 8.0) - 1.2).abs() < 1e-9);
+        assert_eq!(elapsed_steps(-5.0, 4.0), 0.0);
+    }
 
     #[test]
     fn y軸縮放到資料範圍而不是從零開始() {

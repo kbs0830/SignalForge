@@ -107,6 +107,29 @@ impl Sig {
     }
 }
 
+impl Sig {
+    /// 目前的倍速（1、2、4、8，轉成 `f64`）；還沒收到狀態就是 1。
+    /// 倍速 k：每一步仍是模擬的 1 秒，只是現實時間每 1000/k 毫秒走一步。
+    /// 動畫與「每秒」這類以現實時間推進的東西，要把模擬秒換算成現實秒時用它（現實秒 ＝ 模擬秒 ÷ k）。
+    /// 會追蹤（在 Effect、Memo、視圖裡讀會隨倍速重算）。
+    pub fn speed(&self) -> f64 {
+        self.live
+            .with(|l| l.as_ref().map_or(1.0, |s| speed_of(s.speed)))
+    }
+
+    /// 同 [`Sig::speed`]，但不追蹤：每幀的 requestAnimationFrame 迴圈裡讀這個。
+    #[allow(dead_code, reason = "給地圖動畫的每幀迴圈用，由負責動畫的人接上")]
+    pub fn speed_untracked(&self) -> f64 {
+        self.live
+            .with_untracked(|l| l.as_ref().map_or(1.0, |s| speed_of(s.speed)))
+    }
+}
+
+/// 後端的倍速欄位轉成 `f64`；非法值當 1（與後端、感知層一致）。
+pub fn speed_of(raw: u8) -> f64 {
+    f64::from(signalforge_shared::types::normalize_speed(raw))
+}
+
 impl Default for Sig {
     fn default() -> Self {
         Self::new()
@@ -206,4 +229,19 @@ pub fn toast(sig: Sig, kind: ToastKind, text: impl Into<String>) {
         move || sig.toasts.update(|v| v.retain(|t| t.id != id)),
         Duration::from_millis(ms),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn 倍速轉成浮點數_非法值當一倍() {
+        for (raw, want) in [(1u8, 1.0), (2, 2.0), (4, 4.0), (8, 8.0)] {
+            assert!((speed_of(raw) - want).abs() < f64::EPSILON);
+        }
+        for bad in [0u8, 3, 5, 16, 255] {
+            assert!((speed_of(bad) - 1.0).abs() < f64::EPSILON, "{bad}");
+        }
+    }
 }

@@ -11,6 +11,10 @@
 //! 4. 連續 5 秒沒有成功的排隊回應，或送出時回連線層錯誤，就丟掉連線、重新握手
 //!    （重試間隔 1 → 2 → 4 秒、上限 5 秒）。斷線期間節點照常 tick；`SensorNode` 自己會在 5 秒後
 //!    停止放行（規格要求），連上後以 controller 的回應為準。啟動時 controller 還沒開也走同一套重試。
+//!
+//! 倍速：controller 的每筆回應都帶目前要的倍速 k（1、2、4、8）；每一步仍是模擬的 1 秒，只是節拍改成每
+//! 1000/k 毫秒一步，排隊上報的期限跟著縮成 `min(900 毫秒, 節拍 × 0.9)`。重連、退避、健康回報、Pi 主機取樣
+//! 這些以現實時間計的常數不動；斷線後在收到第一筆回應前回到 1×。
 
 pub mod config;
 pub mod pi_metrics;
@@ -26,6 +30,7 @@ use signalforge_link::coap::{
 use signalforge_link::dtls::DtlsConfig;
 use signalforge_shared::node::SensorNode;
 use signalforge_shared::pi::PiHealth;
+use signalforge_shared::types::speed_period;
 use signalforge_shared::wire::{
     EventReport, PROTO_VER, QueueReport, ReportAck, WireError, cbor, decode_ack,
 };
@@ -35,16 +40,30 @@ use tokio::time::MissedTickBehavior;
 
 pub use config::SimulatorConfig;
 
-/// 排隊上報只送一次，這麼久沒回就算這一筆失敗（小於 1 秒，不拖到下一個 tick）。
+/// 1× 時排隊上報只送一次，這麼久沒回就算這一筆失敗（小於 1 秒，不拖到下一個 tick）；倍速下見 [`report_deadline`]。
 const REPORT_DEADLINE: Duration = Duration::from_millis(900);
 /// 連續這麼久沒有成功的排隊回應就重新握手。
 const RECONNECT_AFTER: Duration = Duration::from_secs(5);
-/// 每幾個 tick 送一次健康回報（第 1 個 tick 先送一次）。
-const HEALTH_EVERY_TICKS: u64 = 10;
+/// 健康回報的間隔（現實時間；第 1 個 tick 先送一次）。倍速下不跟著變快。
+const HEALTH_EVERY: Duration = Duration::from_secs(10);
 /// Pi 主機數值的取樣間隔。
 const PI_SAMPLE_EVERY: Duration = Duration::from_secs(10);
 const BACKOFF_START: Duration = Duration::from_secs(1);
 const BACKOFF_MAX: Duration = Duration::from_secs(5);
+
+/// 倍速 `speed` 下，排隊上報的期限：`min(900 毫秒, 節拍 × 0.9)`，永遠小於一個節拍。
+pub fn report_deadline(speed: u8) -> Duration {
+    REPORT_DEADLINE.min(speed_period(speed).mul_f64(0.9))
+}
+
+/// 以倍速 `speed` 的節拍建立 tick 計時器：第一個 tick 在一個完整間隔之後；晚到的 tick 不補跑，
+/// 也不順延後面的格線（`Skip`），這樣在計時器解析度粗的平台上長期平均仍是準確的 k 步／秒。
+fn step_interval(speed: u8) -> tokio::time::Interval {
+    let period = speed_period(speed);
+    let mut interval = tokio::time::interval_at(tokio::time::Instant::now() + period, period);
+    interval.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    interval
+}
 
 pub fn now_ms() -> u64 {
     SystemTime::now()
@@ -97,6 +116,8 @@ pub async fn run(cfg: &SimulatorConfig, dtls: DtlsConfig, shutdown: impl Future<
         boot_id,
         started: Instant::now(),
         ticks: 0,
+        speed: 1,
+        last_health: None,
         client: None,
         client_tx,
         event_tx,
@@ -110,8 +131,8 @@ pub async fn run(cfg: &SimulatorConfig, dtls: DtlsConfig, shutdown: impl Future<
     };
     uplink.maybe_start_connect();
 
-    let mut interval = tokio::time::interval(Duration::from_secs(1));
-    interval.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    let mut running_speed = uplink.speed;
+    let mut interval = step_interval(running_speed);
     tokio::pin!(shutdown);
 
     loop {
@@ -127,6 +148,12 @@ pub async fn run(cfg: &SimulatorConfig, dtls: DtlsConfig, shutdown: impl Future<
                 uplink.on_connect_result(joined);
             }
             _ = interval.tick() => uplink.on_tick().await,
+        }
+        // 倍速變了（controller 回應帶來新值，或斷線退回 1×）：換成新節拍
+        if uplink.speed != running_speed {
+            running_speed = uplink.speed;
+            tracing::info!(speed = running_speed, "倍速改為 {running_speed}×");
+            interval = step_interval(running_speed);
         }
     }
 
@@ -147,6 +174,10 @@ struct Uplink {
     boot_id: u32,
     started: Instant,
     ticks: u64,
+    /// 目前的倍速（1、2、4、8）；controller 每筆回應都帶，斷線後在收到第一筆回應前是 1。
+    speed: u8,
+    /// 上一次送健康回報的時間（現實時間）。
+    last_health: Option<Instant>,
 
     client: Option<CoapClient>,
     /// 通知背景 task 目前的連線（`None` 表示斷線）。
@@ -222,6 +253,8 @@ impl Uplink {
         self.backoff = BACKOFF_START;
         self.retry_at = Instant::now();
         self.last_rtt_us = None;
+        // 失聯就不再信任舊的倍速：退回 1×，連上後以第一筆回應為準
+        self.speed = 1;
     }
 
     /// 把一筆最新的健康回報交給背景 task 送出（只留最新一筆）。
@@ -231,6 +264,7 @@ impl Uplink {
             self.started.elapsed().as_secs(),
             env!("CARGO_PKG_VERSION"),
         );
+        self.last_health = Some(Instant::now());
         health.pi = self.pi_rx.borrow().clone();
         self.health_tx.send_replace(Some(cbor::to_vec(&health)));
     }
@@ -252,7 +286,10 @@ impl Uplink {
             };
             let _ = self.event_tx.send(cbor::to_vec(&report));
         }
-        if self.ticks % HEALTH_EVERY_TICKS == 1 {
+        if self
+            .last_health
+            .is_none_or(|at| at.elapsed() >= HEALTH_EVERY)
+        {
             self.queue_health(now);
         }
 
@@ -277,7 +314,11 @@ impl Uplink {
         let known = (report.controller_boot_id, report.applied_command_id);
         let payload = cbor::to_vec(&report);
         let result = client
-            .post(PATH_QUEUE, &payload, Retransmit::single(REPORT_DEADLINE))
+            .post(
+                PATH_QUEUE,
+                &payload,
+                Retransmit::single(report_deadline(self.speed)),
+            )
             .await;
 
         let failure = match result {
@@ -287,6 +328,7 @@ impl Uplink {
                     self.last_ok = Instant::now();
                     log_commands(&ack, known);
                     self.node.apply_ack(&ack);
+                    self.speed = ack.speed;
                     tracing::debug!(
                         seq,
                         rtt_us = ?self.last_rtt_us,
@@ -434,6 +476,44 @@ async fn health_worker(
             Some(Ok(_)) => tracing::debug!(bytes = payload.len(), "健康回報已送達"),
             Some(Err(e)) => tracing::warn!(error = %e, "健康回報送出失敗"),
             None => tracing::debug!("健康回報送到一半連線換了，略過這一筆"),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn 上報期限是九百毫秒與節拍九成的較小者() {
+        // 1× 節拍 1000 ms：九成是 900 ms，與原本的常數相同
+        assert_eq!(report_deadline(1), Duration::from_millis(900));
+        assert_eq!(report_deadline(2), Duration::from_millis(450));
+        assert_eq!(report_deadline(4), Duration::from_micros(225_000));
+        assert_eq!(report_deadline(8), Duration::from_micros(112_500));
+        for speed in [1u8, 2, 4, 8] {
+            assert!(report_deadline(speed) < speed_period(speed), "{speed}×");
+            assert!(report_deadline(speed) <= REPORT_DEADLINE);
+        }
+    }
+
+    #[test]
+    fn 非法倍速當一倍() {
+        for bad in [0u8, 3, 5, 16, 255] {
+            assert_eq!(report_deadline(bad), report_deadline(1));
+            assert_eq!(speed_period(bad), Duration::from_secs(1));
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn 節拍間隔跟著倍速_第一個_tick_在一個完整間隔之後() {
+        for (speed, ms) in [(1u8, 1000u64), (2, 500), (4, 250), (8, 125)] {
+            let mut interval = step_interval(speed);
+            let t0 = tokio::time::Instant::now();
+            interval.tick().await;
+            assert_eq!(t0.elapsed(), Duration::from_millis(ms), "{speed}×");
+            interval.tick().await;
+            assert_eq!(t0.elapsed(), Duration::from_millis(ms * 2), "{speed}×");
         }
     }
 }

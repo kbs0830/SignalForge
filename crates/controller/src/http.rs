@@ -29,7 +29,7 @@ use governor::{DefaultKeyedRateLimiter, Quota, RateLimiter};
 use serde::Serialize;
 use signalforge_shared::api::{
     AmbulanceRequest, ApiError, ControlOk, ExperimentList, ExperimentRequest, ExportQuery,
-    GeometryResponse, Health, ModeRequest, PEER_HIDDEN, ScenarioRequest,
+    GeometryResponse, Health, ModeRequest, PEER_HIDDEN, ScenarioRequest, SpeedRequest,
 };
 use signalforge_shared::geo::GeometryView;
 use signalforge_shared::traffic::TrafficSettings;
@@ -82,6 +82,7 @@ pub fn router(
         .route("/ambulance", post(ambulance))
         .route("/pedestrian", post(pedestrian))
         .route("/traffic", post(set_traffic))
+        .route("/speed", post(set_speed))
         .route_layer(middleware::from_fn_with_state(limiter.clone(), rate_limit));
 
     // 執行實驗：先過每 IP 限流（外層），再驗管理 token（內層），最後才解析 body
@@ -255,6 +256,18 @@ async fn ambulance(State(app): State<AppState>, Json(req): Json<AmbulanceRequest
 
 async fn pedestrian(State(app): State<AppState>) -> Response {
     control(&app, Control::Pedestrian).await
+}
+
+/// 倍速：`{"speed": 1|2|4|8}`，其餘值回 400。與切換智慧／固定配時同一組保護：公開控制路由的每 IP 限流、
+/// 後台鎖定時回 423，沒有額外冷卻。
+async fn set_speed(
+    State(app): State<AppState>,
+    body: Result<Json<SpeedRequest>, JsonRejection>,
+) -> Response {
+    match body {
+        Ok(Json(req)) => control(&app, Control::SetSpeed(req.speed)).await,
+        Err(e) => bad_body("需要 {\"speed\": 1、2、4 或 8}", &e),
+    }
 }
 
 /// 車流設定：一次送整組（volume_pct、offramp_right_pct、frontage_onramp_pct、layout、
@@ -1445,6 +1458,78 @@ mod tests {
         assert!(headers.contains_key(header::RETRY_AFTER));
     }
 
+    async fn health_speed(app: &TestApp) -> u8 {
+        let (status, _, body) = send(app, get_with("/api/health", "127.0.0.1:1", None)).await;
+        assert_eq!(status, StatusCode::OK);
+        serde_json::from_slice::<Health>(&body)
+            .unwrap()
+            .controller
+            .speed
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn 倍速端點_合法值生效_非法值_400_不占冷卻_狀態與健康都有_speed() {
+        let (app, _h) = live_app_with_sensor().await;
+        assert_eq!(live_state(&app).await.speed, 1);
+        assert_eq!(health_speed(&app).await, 1);
+
+        // 非法：不在 1、2、4、8 內、超出範圍、缺欄位、不是 JSON，一律 400 invalid_request
+        for body in [
+            r#"{"speed":3}"#,
+            r#"{"speed":0}"#,
+            r#"{"speed":300}"#,
+            r#"{"speed":"4"}"#,
+            "not json",
+        ] {
+            let (status, _, bytes) = post_json(&app, "/api/control/speed", Some(body)).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+            assert_eq!(api_error_of(&bytes).error, "invalid_request", "{body}");
+        }
+        assert_eq!(live_state(&app).await.speed, 1, "非法值不改倍速");
+
+        // 合法：沒有冷卻，連續切換都 200（只受每 IP 限流）；狀態與健康都跟著
+        for k in [4u8, 8, 2, 1] {
+            let body = format!(r#"{{"speed":{k}}}"#);
+            let (status, _, bytes) = post_json(&app, "/api/control/speed", Some(&body)).await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            let ok: ControlOk = serde_json::from_slice(&bytes).unwrap();
+            assert!(ok.message.contains(&format!("{k}×")), "{}", ok.message);
+            assert_eq!(live_state(&app).await.speed, k);
+            assert_eq!(health_speed(&app).await, k);
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn 倍速端點的每_ip_限流與切換智慧固定配時那個完全一致() {
+        // 兩個各自獨立的應用（各有自己的限流器），各連打 13 次：狀態碼序列必須一模一樣
+        async fn burst(uri: &str, body: &str) -> Vec<StatusCode> {
+            let (app, _h) = live_app_with_sensor().await;
+            let mut out = Vec::new();
+            for _ in 0..13 {
+                out.push(post_json(&app, uri, Some(body)).await.0);
+            }
+            out
+        }
+        let mode = burst("/api/control/mode", r#"{"mode":"fixed"}"#).await;
+        let speed = burst("/api/control/speed", r#"{"speed":2}"#).await;
+        assert_eq!(speed, mode);
+        // 預設瞬間上限 10 次，之後被擋（429）
+        assert_eq!(speed[..10], [StatusCode::OK; 10]);
+        assert_eq!(speed[10], StatusCode::TOO_MANY_REQUESTS);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn 後台重置把倍速拉回一倍() {
+        let (app, _h) = live_app_with_sensor().await;
+        let (status, _, _) = post_json(&app, "/api/control/speed", Some(r#"{"speed":8}"#)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(live_state(&app).await.speed, 8);
+        let (status, _, _) = admin_post(&app, "/api/admin/reset", None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(live_state(&app).await.speed, 1);
+        assert_eq!(health_speed(&app).await, 1);
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn 感知層是舊版時車流設定回_409_sensor_outdated() {
         let (app, handle) = live_app_with_sensor().await;
@@ -1708,7 +1793,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn 鎖定時公開控制回_423_解鎖後恢復() {
         let (app, _h) = live_app_with_sensor().await;
-        let public: [(&str, Option<&str>); 5] = [
+        let public: [(&str, Option<&str>); 6] = [
             ("/api/control/mode", Some(r#"{"mode":"fixed"}"#)),
             (
                 "/api/control/scenario",
@@ -1720,6 +1805,7 @@ mod tests {
             ),
             ("/api/control/pedestrian", None),
             ("/api/control/traffic", Some(TRAFFIC_OK)),
+            ("/api/control/speed", Some(r#"{"speed":4}"#)),
         ];
 
         let (status, _, bytes) =

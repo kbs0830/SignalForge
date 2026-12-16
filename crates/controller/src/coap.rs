@@ -228,12 +228,14 @@ mod tests {
     use signalforge_shared::api::Health;
     use signalforge_shared::node::SensorNode;
     use signalforge_shared::sim::SimConfig;
+    use signalforge_shared::types::speed_period;
     use signalforge_shared::wire::{EventReport, PROTO_VER, ReportAck, SensorEvent, decode_ack};
     use signalforge_shared::{Direction, Scenario};
+    use std::sync::Arc;
 
     use super::*;
     use crate::config::Config;
-    use crate::engine::{Engine, now_ms};
+    use crate::engine::{Control, Engine, now_ms};
 
     fn fast_timing() -> Timing {
         Timing {
@@ -825,5 +827,223 @@ mod tests {
         .await;
         assert!(h.sensor.reports_received > received_before);
         assert_eq!(rig.engine.snapshot().await.unwrap().state.outage_left_s, 0);
+    }
+
+    // ---------- 倍速 ----------
+
+    /// 模擬器那一側的上報期限：`min(900 毫秒, 節拍 × 0.9)`（與 `signalforge_simulator::report_deadline` 同一個算法）。
+    fn deadline_of(speed: u8) -> Duration {
+        Duration::from_millis(900).min(speed_period(speed).mul_f64(0.9))
+    }
+
+    /// 假感知層跑出來的統計。
+    #[derive(Default)]
+    struct PacedStats {
+        /// 已完成的步數（每步是模擬的 1 秒）。
+        steps: u64,
+        /// 最近一筆回應帶的倍速。
+        speed: u8,
+        /// 超過當時上報期限才回來的步數。
+        late: u64,
+        /// 每一步從送出到收到回應的耗時（微秒）。
+        step_us: Vec<u32>,
+        /// 感知層量到的 CoAP 往返時間（微秒）。
+        rtt_us: Vec<u32>,
+    }
+
+    /// 照模擬器的方式跑假感知層：每步之後依回應帶的倍速換節拍（`Delay`），期限跟著縮。
+    fn spawn_paced_sensor(
+        mut sensor: FakeSensor,
+    ) -> (Arc<std::sync::Mutex<PacedStats>>, JoinHandle<()>) {
+        let stats = Arc::new(std::sync::Mutex::new(PacedStats {
+            speed: 1,
+            ..PacedStats::default()
+        }));
+        let shared = stats.clone();
+        let task = tokio::spawn(async move {
+            let new_interval = |speed: u8| {
+                let period = speed_period(speed);
+                let mut i = tokio::time::interval_at(tokio::time::Instant::now() + period, period);
+                i.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+                i
+            };
+            let mut speed = 1u8;
+            let mut interval = new_interval(speed);
+            loop {
+                interval.tick().await;
+                let started = Instant::now();
+                let out = sensor.node.tick(now_ms());
+                let mut report = out.report;
+                report.last_rtt_us = sensor.last_rtt_us;
+                let deadline = deadline_of(speed);
+                let reply = sensor
+                    .client
+                    .post(
+                        PATH_QUEUE,
+                        &cbor::to_vec(&report),
+                        Retransmit::single(deadline),
+                    )
+                    .await;
+                let took = started.elapsed();
+                let mut st = shared.lock().unwrap();
+                st.steps += 1;
+                st.step_us
+                    .push(u32::try_from(took.as_micros()).unwrap_or(u32::MAX));
+                let Ok(reply) = reply else {
+                    st.late += 1;
+                    continue;
+                };
+                if took > deadline {
+                    st.late += 1;
+                }
+                sensor.last_rtt_us = reply
+                    .rtt
+                    .map(|d| u32::try_from(d.as_micros()).unwrap_or(u32::MAX));
+                if let Some(r) = sensor.last_rtt_us {
+                    st.rtt_us.push(r);
+                }
+                let ack = decode_ack(&reply.payload).expect("回應應是 CBOR 的 ReportAck");
+                sensor.node.apply_ack(&ack);
+                st.speed = ack.speed;
+                drop(st);
+                if ack.speed != speed {
+                    speed = ack.speed;
+                    interval = new_interval(speed);
+                }
+            }
+        });
+        (stats, task)
+    }
+
+    /// 等到感知層已經收到某個倍速（回應帶回來了）。
+    async fn wait_sensor_speed(stats: &Arc<std::sync::Mutex<PacedStats>>, want: u8) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while stats.lock().unwrap().speed != want {
+            assert!(Instant::now() < deadline, "5 秒內感知層沒收到 {want}×");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    /// 量一段現實時間內：(感知層走的步數, 引擎的 tick 數)。
+    async fn measure_steps(
+        rig: &Rig,
+        stats: &Arc<std::sync::Mutex<PacedStats>>,
+        window: Duration,
+    ) -> (u64, u64) {
+        let steps0 = stats.lock().unwrap().steps;
+        let tick0 = rig.engine.snapshot().await.unwrap().state.tick;
+        tokio::time::sleep(window).await;
+        let steps1 = stats.lock().unwrap().steps;
+        let tick1 = rig.engine.snapshot().await.unwrap().state.tick;
+        (steps1 - steps0, tick1 - tick0)
+    }
+
+    #[tokio::test]
+    async fn 倍速_四倍時每秒約走四步_切回一倍回到每秒一步_重置回一倍() {
+        let rig = start_controller().await;
+        let sensor = FakeSensor::connect(&rig, 5151).await;
+        let (stats, task) = spawn_paced_sensor(sensor);
+        let window = Duration::from_secs(3);
+
+        let (steps, ticks) = measure_steps(&rig, &stats, window).await;
+        assert!((2..=4).contains(&steps), "1× 3 秒的步數：{steps}");
+        assert!((2..=4).contains(&ticks), "1× 3 秒的引擎 tick：{ticks}");
+
+        rig.engine
+            .control(Control::SetSpeed(4))
+            .await
+            .unwrap()
+            .unwrap();
+        wait_sensor_speed(&stats, 4).await;
+        let (steps, ticks) = measure_steps(&rig, &stats, window).await;
+        println!("4× 3 秒：感知層 {steps} 步、引擎 {ticks} tick");
+        assert!((10..=14).contains(&steps), "4× 3 秒的步數：{steps}");
+        assert!((10..=14).contains(&ticks), "4× 3 秒的引擎 tick：{ticks}");
+        let state = rig.engine.snapshot().await.unwrap().state;
+        assert_eq!(state.speed, 4);
+        assert!(state.sensor.online);
+
+        rig.engine
+            .control(Control::SetSpeed(1))
+            .await
+            .unwrap()
+            .unwrap();
+        wait_sensor_speed(&stats, 1).await;
+        // 剛切回來時節拍可能還在換，先讓它穩定一秒再量
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let (steps, ticks) = measure_steps(&rig, &stats, window).await;
+        assert!((2..=4).contains(&steps), "切回 1× 後 3 秒的步數：{steps}");
+        assert!(
+            (2..=4).contains(&ticks),
+            "切回 1× 後 3 秒的引擎 tick：{ticks}"
+        );
+
+        // 重置：倍速回到 1×，感知層從下一筆回應對齊
+        rig.engine
+            .control(Control::SetSpeed(8))
+            .await
+            .unwrap()
+            .unwrap();
+        wait_sensor_speed(&stats, 8).await;
+        rig.engine.control(Control::Reset).await.unwrap().unwrap();
+        wait_sensor_speed(&stats, 1).await;
+        assert_eq!(rig.engine.snapshot().await.unwrap().state.speed, 1);
+        let health = wait_health(
+            &rig.engine,
+            Duration::from_secs(3),
+            "健康狀態倍速回 1",
+            |h| h.controller.speed == 1,
+        )
+        .await;
+        assert!(health.sensor.online);
+        task.abort();
+    }
+
+    #[tokio::test]
+    async fn 倍速_八倍時上報不逾期_量每步耗時() {
+        let rig = start_controller().await;
+        let sensor = FakeSensor::connect(&rig, 5152).await;
+        let (stats, task) = spawn_paced_sensor(sensor);
+        rig.engine
+            .control(Control::SetSpeed(8))
+            .await
+            .unwrap()
+            .unwrap();
+        wait_sensor_speed(&stats, 8).await;
+        // 暖機一秒再量
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let (before, late_before) = {
+            let st = stats.lock().unwrap();
+            (st.step_us.len(), st.late)
+        };
+        let window = Duration::from_secs(8);
+        let (steps, ticks) = measure_steps(&rig, &stats, window).await;
+        let (us, rtt, late) = {
+            let st = stats.lock().unwrap();
+            let mut us: Vec<u32> = st.step_us[before..].to_vec();
+            us.sort_unstable();
+            let mut rtt: Vec<u32> = st.rtt_us.clone();
+            rtt.sort_unstable();
+            (us, rtt, st.late - late_before)
+        };
+        let pct = |v: &[u32], p: f64| v[((v.len() - 1) as f64 * p) as usize];
+        println!(
+            "8× {} 秒：感知層 {steps} 步（理想 {}）、引擎 {ticks} tick、逾期 {late} 步（期限 {:?}）；\
+             每步耗時 中位 {} µs、p95 {} µs、最大 {} µs；CoAP 往返 中位 {} µs、p95 {} µs",
+            window.as_secs(),
+            window.as_secs() * 8,
+            deadline_of(8),
+            pct(&us, 0.5),
+            pct(&us, 0.95),
+            us.last().unwrap(),
+            pct(&rtt, 0.5),
+            pct(&rtt, 0.95),
+        );
+        // 容忍排程抖動，但 8 秒內要走到 64 步的九成以上，且幾乎沒有逾期
+        assert!(steps >= 57, "8× 8 秒只走了 {steps} 步（理想 64）");
+        assert!(ticks >= 57, "引擎 8 秒只走了 {ticks} tick（理想 64）");
+        assert_eq!(late, 0, "8× 下有 {late} 筆上報逾期");
+        assert!(rig.engine.snapshot().await.unwrap().state.sensor.online);
+        task.abort();
     }
 }

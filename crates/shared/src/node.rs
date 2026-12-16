@@ -265,6 +265,7 @@ mod tests {
             server_ms: 0,
             signals,
             commands,
+            speed: 1,
             proto_ver: PROTO_VER,
         }
     }
