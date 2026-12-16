@@ -21,8 +21,6 @@ mod net;
 mod perf;
 mod scene;
 mod state;
-// `Panel` 是實驗室舊版外框，實驗室重做後沒人用了；ui.rs 清掉它之後這行 allow 就可以拿掉
-#[allow(dead_code)]
 mod ui;
 mod viewctl;
 mod world;

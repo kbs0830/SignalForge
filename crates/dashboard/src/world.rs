@@ -342,9 +342,13 @@ pub fn build_path(arm: Arm, lane: usize, dest: Dest, after: bool) -> Path {
             b = Builder::start((EB_STOP - SLOT0, la));
             match dest {
                 Dest::Surface => {
-                    b.line((EB_STOP + 4.0, la));
-                    b.quad((SURF_X[2], la), (SURF_X[2], la + 26.0));
-                    b.line((SURF_X[2], 900.0));
+                    // 右轉往南：留在鋪面內。最外側車道（y≈573）離方框南緣只有 7 px，
+                    // 轉進最靠路緣的出口車道（x=286）車身會壓到路緣外，所以轉進中間的出口車道，
+                    // 用小半徑的彎（8 px）在方框南緣前後完成。
+                    let xe = SURF_X[1];
+                    b.line((xe - 8.0, la));
+                    b.cubic((xe - 3.5, la), (xe, la + 3.5), (xe, la + 8.0));
+                    b.line((xe, 900.0));
                     turn_end = 0.3;
                 }
                 _ => {
@@ -486,6 +490,61 @@ mod tests {
         let q = f.pt(f.pt(p));
         assert!((q.0 - p.0).abs() < 1e-9 && (q.1 - p.1).abs() < 1e-9);
         assert_eq!(f.dest(f.dest(Dest::West)), Dest::West);
+    }
+
+    /// 本地座標（西側路口）的鋪面：中正一路西段與路口方框、北側兩組車道、南側出口路。
+    fn on_pavement(x: f64, y: f64) -> bool {
+        let tol = 0.5;
+        let inside = |x0: f64, x1: f64, y0: f64, y1: f64| {
+            x >= x0 - tol && x <= x1 + tol && y >= y0 - tol && y <= y1 + tol
+        };
+        // 西段：北邊多一條匯入車道，南邊到東行最外側車道外緣
+        inside(-60.0, BOX_L, ROAD_Y - MED / 2.0 - 4.0 * LW, ROAD_Y + MED / 2.0 + 4.0 * LW)
+            // 路口方框
+            || inside(BOX_L, BOX_R, BOX_T, BOX_B)
+            // 北、南向的路：XW ± 51
+            || inside(XW - 51.0, XW + 51.0, 0.0, BOX_T)
+            || inside(XW - 51.0, XW + 51.0, BOX_B, 1000.0)
+            // 連接段（東行 3 車道、西行 3 車道）
+            || inside(BOX_R, LINK_START + 50.0, ROAD_Y - MED / 2.0 - 3.0 * LW, ROAD_Y + MED / 2.0 + 3.0 * LW)
+    }
+
+    #[test]
+    fn 所有軌跡的取樣點都在鋪面內() {
+        let mut bad: Vec<String> = Vec::new();
+        for arm in Arm::ALL {
+            for lane in 0..lane_count(Junction::W, arm) {
+                for &dest in lane_dests(Junction::W, arm)[lane] {
+                    for after in [false, true] {
+                        let p = build_path(arm, lane, dest, after);
+                        let n = (p.len / 2.0) as usize;
+                        for k in 0..=n {
+                            let (x, y, h) = p.at(k as f64 * 2.0);
+                            // 上匝道另有一條獨立的斜坡，不在這個多邊形裡
+                            if dest == Dest::OnRamp && y > BOX_B + 18.0 {
+                                continue;
+                            }
+                            // 車身四個角都要在鋪面內（容許 1.5 px：車角圓弧與路緣線寬）
+                            let (c, sn) = (h.cos(), h.sin());
+                            let ok = [(1.0, 1.0), (1.0, -1.0), (-1.0, 1.0), (-1.0, -1.0)]
+                                .iter()
+                                .all(|&(a, b)| {
+                                    let (u, v) = (a * CAR_L / 2.0, b * CAR_W / 2.0);
+                                    on_pavement(x + u * c - v * sn, y + u * sn + v * c)
+                                });
+                            if !ok {
+                                bad.push(format!(
+                                    "{arm:?} L{lane} {dest:?} after={after} 距離 {:.0} ({x:.1},{y:.1})",
+                                    k as f64 * 2.0
+                                ));
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(bad.is_empty(), "軌跡離開鋪面：\n{}", bad.join("\n"));
     }
 
     /// 每條軌跡：起點在自己車道的中心線上、軌跡連續沒有縫、終點對上下一段的車道中心線（誤差 < 0.5 px）。

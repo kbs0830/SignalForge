@@ -69,27 +69,6 @@ fn live_map<T: Send + Sync + 'static>(
     Signal::derive(move || live.with(|l| l.as_ref().map(&f)))
 }
 
-// ---------------------------------------------------------------- 舊版外框區塊（只給路口實驗室）
-
-/// 舊版的外框區塊：只剩路口實驗室頁（`lab/`）在用，實驗室重做後移除。
-#[component]
-pub(crate) fn Panel(
-    #[prop(into)] title: String,
-    #[prop(optional)] hint: &'static str,
-    #[prop(optional, into)] class: String,
-    children: Children,
-) -> impl IntoView {
-    view! {
-        <section class=format!("panel p-3 sm:p-4 {class}")>
-            <div class="mb-3 flex items-baseline justify-between gap-3">
-                <h2 class="panel-title">{title}</h2>
-                <span class="truncate text-[13px] text-slate-500">{hint}</span>
-            </div>
-            {children()}
-        </section>
-    }
-}
-
 // ---------------------------------------------------------------- 頁首：路名牌、導覽、連線狀態
 
 #[component]
@@ -291,7 +270,7 @@ pub fn ScenePanel() -> impl IntoView {
                     )}
                 </div>
             </div>
-            <div class=move || if sig.view.get() == View::Full { "map-wrap" } else { "map-wrap map-zoom" }>
+            <div class=move || if sig.view.get() == View::Full { "map-wrap max-sm:aspect-[4/3]" } else { "map-wrap map-zoom" }>
                 <canvas
                     node_ref=refs.scene
                     class="block h-full w-full cursor-grab touch-pan-y"
@@ -816,7 +795,7 @@ pub fn EventsPanel() -> impl IntoView {
             >
                 <ul class="mt-1 border-t border-kerb">
                     {move || {
-                        events.with(|v| v.iter().take(3).cloned().map(event_row).collect_view())
+                        events.with(|v| v.iter().take(2).cloned().map(event_row).collect_view())
                     }}
                 </ul>
                 <details class="fold">
