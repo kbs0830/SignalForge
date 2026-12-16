@@ -57,9 +57,15 @@ def summarize(runs):
                 label = {}
                 for m in ms:
                     for x in m["avg_wait_by_route"]:
-                        by[x["class"]].append(x["avg_wait_s"])
                         label[x["class"]] = x["label"]
-                cell["routes"] = {k: {"label": label[k], "mean": mean(v), "n_seeds": len(v)} for k, v in by.items()}
+                        # 某個種子在這條路線沒有車（n＝0）時平均等待是 null：不計入，n_seeds 照實變少
+                        if x["avg_wait_s"] is not None:
+                            by[x["class"]].append(x["avg_wait_s"])
+                        else:
+                            by.setdefault(x["class"], [])
+                cell["routes"] = {
+                    k: {"label": label[k], "mean": mean(v) if v else None, "n_seeds": len(v)} for k, v in by.items()
+                }
                 out[f"{sc}/{lay}/{mode}"] = cell
     # 每種子逐組比較（智慧是否都比固定短）
     cmp_ = []
@@ -107,7 +113,8 @@ def table(sm):
         for k in classes:
             v = []
             for c in cells:
-                v.append(f"{c['routes'][k]['mean']:.1f}" if k in c["routes"] else "-")
+                m = c["routes"].get(k, {}).get("mean")
+                v.append(f"{m:.1f}" if m is not None else "-")
             print(f"  {cells[0]['routes'][k]['label']:<22} {v[0]}／{v[1]} → {v[2]}／{v[3]}")
     print(f"\n智慧平均等待比固定短的組數：{sm['_smart_shorter']['yes']}／{sm['_smart_shorter']['total']}")
     print(f"after 平均等待比 before 長的組數（同情境、模式、種子）：{sm['_after_longer']['yes']}／{sm['_after_longer']['total']}")

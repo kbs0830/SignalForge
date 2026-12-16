@@ -1,0 +1,22 @@
+# 2026-12-16 實際執行輸出（commit 795d8af，debug 測試版）：左轉專用時相對照表，5 個種子（20261222–20261226）平均，救護車每 120 秒
+# 指令：cargo test -p signalforge-controller --bin signalforge-controller 左轉專用時相對照表 -- --nocapture
+3600 秒：情境 配置 模式 | 平均等待 | p90 | 最大排隊 | 結束排隊 | 通過量 | 交織衝突 | 左轉平均等待（台數）| left 被跳過比例 | left 占用時間比例
+600 秒：情境 配置 模式 | 平均等待 | p90 | 最大排隊 | 結束排隊 | 通過量 | 交織衝突 | 左轉平均等待（台數）| left 被跳過比例 | left 占用時間比例
+TABLE600 PeakAsymmetric Before 固定 | 36.4 | 69.0 | 90.6 | 60.2 | 789.0 | 70.6 | 21.6（41.4）| 0.0% | 21.0%
+TABLE600 PeakAsymmetric Before 智慧 | 28.7 | 56.1 | 75.2 | 39.0 | 805.6 | 71.0 | 23.3（41.2）| 35.5% | 18.7%
+TABLE600 PeakAsymmetric After 固定 | 45.8 | 92.5 | 99.4 | 85.2 | 764.0 | 0.0 | 22.4（37.6）| 0.0% | 15.0%
+TABLE600 PeakAsymmetric After 智慧 | 34.2 | 68.7 | 78.2 | 44.2 | 796.8 | 0.0 | 41.6（39.4）| 35.1% | 15.5%
+TABLE600 OffPeakBalanced Before 固定 | 25.7 | 53.4 | 40.2 | 15.6 | 411.8 | 31.0 | 21.7（18.4）| 0.0% | 21.0%
+TABLE600 OffPeakBalanced Before 智慧 | 15.9 | 33.0 | 27.4 | 12.0 | 414.8 | 32.8 | 16.7（19.2）| 58.3% | 15.9%
+TABLE600 OffPeakBalanced After 固定 | 36.1 | 83.1 | 44.4 | 31.6 | 395.8 | 0.0 | 21.2（17.6）| 0.0% | 15.0%
+TABLE600 OffPeakBalanced After 智慧 | 23.0 | 48.5 | 31.8 | 15.8 | 409.4 | 0.0 | 22.2（18.4）| 54.2% | 13.0%
+test experiment::overload::左轉專用時相對照表 ... ok
+TABLE3600 PeakAsymmetric Before 固定 | 57.4 | 148.0 | 143.6 | 107.8 | 4932.6 | 410.6 | 23.0（286.6）| 0.0% | 20.5%
+TABLE3600 PeakAsymmetric Before 智慧 | 30.7 | 59.2 | 81.2 | 41.8 | 4996.6 | 424.2 | 24.4（289.6）| 29.5% | 19.5%
+TABLE3600 PeakAsymmetric After 固定 | 51.7 | 107.6 | 116.2 | 74.8 | 4969.4 | 0.0 | 29.3（288.6）| 0.0% | 15.0%
+TABLE3600 PeakAsymmetric After 智慧 | 35.1 | 68.4 | 85.8 | 49.4 | 4994.0 | 0.0 | 35.9（290.0）| 29.3% | 16.6%
+TABLE3600 OffPeakBalanced Before 固定 | 25.7 | 54.2 | 42.2 | 14.6 | 2524.4 | 173.6 | 22.6（142.4）| 0.0% | 20.5%
+TABLE3600 OffPeakBalanced Before 智慧 | 17.4 | 36.1 | 33.2 | 13.2 | 2526.8 | 194.6 | 18.9（144.6）| 51.8% | 17.8%
+TABLE3600 OffPeakBalanced After 固定 | 38.3 | 84.2 | 50.2 | 30.8 | 2509.6 | 0.0 | 23.3（142.8）| 0.0% | 15.0%
+TABLE3600 OffPeakBalanced After 智慧 | 25.4 | 52.4 | 38.4 | 11.8 | 2526.0 | 0.0 | 26.2（143.0）| 43.2% | 15.2%
+test experiment::overload::左轉專用時相對照表_3600秒 ... ok
