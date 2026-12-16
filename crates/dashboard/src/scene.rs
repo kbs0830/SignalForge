@@ -165,6 +165,65 @@ pub struct PhaseTrack {
     pub skipped: Vec<bool>,
 }
 
+/// 智慧配時提早結束的綠燈：記下是哪個時相、綠燈走了計畫長度的多少比例，
+/// 時相列據此畫「被截短」的那一格，不讓它看起來像跑滿。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct EarlyCut {
+    pub phase: usize,
+    /// 切換當下綠燈已走的比例（0..1）。
+    pub frac: f64,
+}
+
+/// 這個號誌狀態的倒數秒數是不是「上限」而不是實際剩餘時間。
+///
+/// 智慧配時的綠燈滿最短綠燈後，本時相清空或別的時相排隊多就會提早結束（`green_tick`），
+/// 救護車優先綠燈在車通過時也會提早結束，所以兩者的倒數都只是「最多還有幾秒」。
+/// 感知離線時智慧配時照輪轉、不提早結束，倒數是準的。黃燈、全紅、行人時相一定走滿。
+pub const fn countdown_is_cap(smart: bool, sensor_online: bool, signal: &SignalState) -> bool {
+    match signal {
+        SignalState::Green { .. } => smart && sensor_online,
+        SignalState::Ambulance { .. } => true,
+        SignalState::Yellow { .. }
+        | SignalState::AllRed { .. }
+        | SignalState::Pedestrian { .. } => false,
+    }
+}
+
+/// 倒數文字：上限寫「最多 N 秒」，準確的寫「N 秒」。
+pub fn countdown_text(rem: u32, cap: bool) -> String {
+    if cap {
+        format!("最多 {rem} 秒")
+    } else {
+        format!("{rem} 秒")
+    }
+}
+
+/// 兩筆相鄰狀態之間是不是發生了提早換燈：上一筆是某時相的綠燈、這一筆變成同一時相的黃燈，
+/// 而且經過的 tick 數比上一筆的剩餘秒數少（正常跑完剛好等於剩餘秒數；中間掉了幾筆也不會誤判）。
+/// 只看真的狀態轉移；`smart` 要求前後兩筆都是智慧配時。
+pub fn early_cut(
+    prev: (&SignalState, u64, u8),
+    cur: (&SignalState, u64),
+    smart: bool,
+) -> Option<EarlyCut> {
+    let (SignalState::Green { phase, remaining }, prev_tick, prev_total) = (prev.0, prev.1, prev.2)
+    else {
+        return None;
+    };
+    let SignalState::Yellow { phase: yp, .. } = cur.0 else {
+        return None;
+    };
+    let dt = cur.1.checked_sub(prev_tick)?;
+    if !smart || yp != phase || *remaining < 2 || dt == 0 || dt >= u64::from(*remaining) {
+        return None;
+    }
+    let total = f64::from(prev_total.max(*remaining)).max(1.0);
+    Some(EarlyCut {
+        phase: usize::from(*phase),
+        frac: (1.0 - f64::from(*remaining) / total).clamp(0.0, 1.0),
+    })
+}
+
 impl PhaseTrack {
     /// 收到新的狀態：`phase` 是目前綠燈／黃燈的時相（全紅、行人時相為 `None`），`n` 是時相數。
     pub fn observe(&mut self, phase: Option<usize>, n: usize) {
@@ -293,6 +352,8 @@ pub struct Scene {
     move_since: [[[Option<f64>; 4]; 4]; 2],
     /// 各路口的時相走到哪、哪些被跳過（時相列用）。
     pub phase_track: [PhaseTrack; 2],
+    /// 各路口最近一次提早換燈（黃燈與全紅期間保留，下一個綠燈開始時清掉）。
+    pub early: [Option<EarlyCut>; 2],
     /// 兩條連接段（東行、西行）是否滿載：滿載時通往連接段的隊首不預先起步（後端不會放行）。
     link_full: [bool; 2],
     paths: HashMap<(u8, u8, u8, bool), Rc<Path>>,
@@ -365,6 +426,7 @@ impl Scene {
             stats: Stats::default(),
             move_since: [[[None; 4]; 4]; 2],
             phase_track: [PhaseTrack::default(), PhaseTrack::default()],
+            early: [None; 2],
             link_full: [false; 2],
             paths: HashMap::new(),
             last_seq: None,
@@ -452,6 +514,22 @@ impl Scene {
             let f = Frame::of(j);
             let inter = st.intersection(j);
             self.phase_track[j.index()].observe(inter.phase_index, inter.phases.len());
+            let smart = st.mode == signalforge_shared::types::Mode::Smart;
+            let cut = self.live.as_ref().and_then(|p| {
+                let pi = p.intersection(j);
+                early_cut(
+                    (&pi.signal, p.tick, pi.total_s),
+                    (&inter.signal, st.tick),
+                    smart && p.mode == st.mode,
+                )
+            });
+            self.early[j.index()] = match (cut, inter.signal) {
+                (Some(c), _) => Some(c),
+                (None, SignalState::Yellow { .. } | SignalState::AllRed { .. }) if smart => {
+                    self.early[j.index()]
+                }
+                _ => None,
+            };
             // 放行以「動線」為單位（release_moves），不是來向遮罩：改善後的左轉專用時相
             // 來向遮罩會同時含 Wb、平面側車道、下匝道，但只有左轉與兩個右轉箭頭能走
             let moves = release_moves(j, st.layout, &inter.signal);

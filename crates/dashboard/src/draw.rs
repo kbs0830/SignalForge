@@ -19,7 +19,7 @@ use crate::gfx::{
     AMB_BLUE, AMB_RED, Ctx2dExt, Fit, GREEN, PAL, RED, Rgb, YELLOW, context_2d, fit_canvas,
     make_canvas, rgba,
 };
-use crate::scene::{Car, Mode, Scene};
+use crate::scene::{Car, EarlyCut, Mode, Scene, countdown_is_cap};
 use crate::state::View;
 use crate::viewctl::UserView;
 use crate::world::{
@@ -987,6 +987,15 @@ fn chip(
     );
 }
 
+/// 這個路口目前的倒數是不是「上限」（智慧配時的綠燈、救護車優先）。
+fn is_cap(st: &LiveState, inter: &IntersectionState) -> bool {
+    countdown_is_cap(
+        st.mode == signalforge_shared::types::Mode::Smart,
+        st.sensor.online,
+        &inter.signal,
+    )
+}
+
 fn paint_signals(
     ctx: &CanvasRenderingContext2d,
     scene: &Scene,
@@ -1005,6 +1014,7 @@ fn paint_signals(
     let rem_f = (f64::from(inter.signal.remaining()) - elapsed).max(0.0);
     // 倒數數字以螢幕像素定字級（至少 13px）
     let nfs = (MIN_PX / scale.max(0.1)).clamp(MIN_PX, 19.0);
+    let cap = is_cap(st, inter);
     let layout = st.layout;
     let all = heads(j, layout);
     for own in Arm::ALL {
@@ -1038,7 +1048,8 @@ fn paint_signals(
             });
             paint_head(ctx, hx, hy, lamp, dir);
         }
-        if show {
+        // 智慧配時的綠燈倒數只是上限：燈頭旁不畫數字（實際的感應式號誌也不裝倒數器）
+        if show && !cap {
             let (nx, ny) = f.pt(countdown_slot(local));
             paint_countdown(ctx, nx, ny, rem_f, nfs);
         }
@@ -1360,10 +1371,18 @@ fn paint_peds(ctx: &CanvasRenderingContext2d, scene: &Scene, st: &LiveState) {
 
 // ---------------------------------------------------------------- 疊加層（高架橋之上）
 
-fn signal_text(inter: &IntersectionState, ped_hold: bool, cur_label: &str) -> String {
+fn signal_text(
+    inter: &IntersectionState,
+    ped_hold: bool,
+    cur_label: &str,
+    early: Option<EarlyCut>,
+) -> String {
     let mut s = match inter.signal {
         SignalState::Green { .. } => format!("綠燈・{cur_label}"),
+        // 提早換燈：只寫事實，原因在右側「最近事件」
+        SignalState::Yellow { .. } if early.is_some() => "黃燈・提早換燈".to_owned(),
         SignalState::Yellow { .. } => format!("黃燈・{cur_label}"),
+        SignalState::AllRed { .. } if early.is_some() => "全紅清空・提早換燈".to_owned(),
         SignalState::AllRed { .. } => "全紅清空".to_owned(),
         SignalState::Pedestrian { .. } => "行人時相（四向紅燈）".to_owned(),
         SignalState::Ambulance { .. } => format!("救護車優先・{cur_label}"),
@@ -1407,12 +1426,20 @@ fn paint_overlay(ctx: &CanvasRenderingContext2d, scene: &Scene, now_ms: f64, sca
                 .find(|l| *l != Lamp::Red)
                 .unwrap_or(Lamp::Red);
             let name = j.label();
+            let cap = is_cap(st, inter);
             let num = format!("{} 秒", rem.ceil() as i64);
-            let (nw, mw) = (
+            // 「最多」比數字小、同一條基線，寫在數字左邊；字以螢幕 13 px 為下限，所以數字放大一點
+            let (pre, pfs, nfs) = if cap {
+                ("最多 ", fs, fs * 1.2)
+            } else {
+                ("", fs, fs)
+            };
+            let (nw, mw, pw) = (
                 ctx.text_width(name, fs, "700"),
-                ctx.text_width(&num, fs, "700"),
+                ctx.text_width(&num, nfs, "700"),
+                ctx.text_width(pre, pfs, "700"),
             );
-            let (w, h) = (nw + mw + fs * 2.6, fs * 1.9);
+            let (w, h) = (nw + mw + pw + fs * 2.6, fs * 1.9);
             // 手機全景左右各裁掉 100 px，牌子也往裡縮
             let m = 108.0;
             let (x, y) = match j {
@@ -1431,11 +1458,22 @@ fn paint_overlay(ctx: &CanvasRenderingContext2d, scene: &Scene, now_ms: f64, sca
                 &num,
                 x + w - fs * 0.5,
                 y + h / 2.0,
-                fs,
+                nfs,
                 "700",
                 PAL.text,
                 "right",
             );
+            if cap {
+                ctx.text_at(
+                    pre.trim_end(),
+                    x + w - fs * 0.5 - mw - fs * 0.25,
+                    y + h / 2.0,
+                    pfs,
+                    "700",
+                    TEXT_SUB,
+                    "right",
+                );
+            }
             continue;
         }
         // 狀態牌：W 在西側街廓，E 在東側街廓（點對稱）。字以螢幕 13 px 為下限（放大到 1.35 倍為止）
@@ -1461,15 +1499,24 @@ fn paint_overlay(ctx: &CanvasRenderingContext2d, scene: &Scene, now_ms: f64, sca
         let ry = y + 15.0 * kf;
         ctx.fill_circle(&rgba(rgb, 1.0), x + 12.0 * kf, ry, 5.0 * kf);
         ctx.text_at(j.label(), x + 24.0 * kf, ry, fs, "700", PAL.text, "left");
-        ctx.text_num(
-            &format!("{} 秒", rem.ceil() as i64),
-            x + w - 10.0,
-            ry,
-            17.0 * kf,
-            "700",
-            PAL.text,
-            "right",
-        );
+        let cap = is_cap(st, inter);
+        let num = format!("{} 秒", rem.ceil() as i64);
+        let nfs = 17.0 * kf;
+        ctx.text_num(&num, x + w - 10.0, ry, nfs, "700", PAL.text, "right");
+        if cap {
+            // 「最多」比數字小、同一條基線，貼在數字左邊（牌子寬度夠：路名在左，最長的「西側路口」）
+            ctx.set_font(&format!("700 {nfs:.1}px {}", crate::gfx::FONT_NUM));
+            let nw = ctx.measure_text(&num).map_or(nfs * 3.0, |m| m.width());
+            ctx.text_at(
+                "最多",
+                x + w - 10.0 - nw - 4.0,
+                ry,
+                fs,
+                "700",
+                TEXT_SUB,
+                "right",
+            );
+        }
         // 時相列：每個時相一格（目前的格子依剩餘秒數走滿），被跳過的畫成空心虛線
         let total = f64::from(inter.total_s).max(1.0);
         let frac = (1.0 - rem / total).clamp(0.0, 1.0);
@@ -1480,6 +1527,7 @@ fn paint_overlay(ctx: &CanvasRenderingContext2d, scene: &Scene, now_ms: f64, sca
             &scene.phase_track[j.index()],
             rgb,
             frac,
+            scene.early[j.index()],
         );
         let (cur, next) = phase_cur_next(inter, &scene.phase_track[j.index()]);
         let label = |i: Option<usize>| {
@@ -1487,7 +1535,8 @@ fn paint_overlay(ctx: &CanvasRenderingContext2d, scene: &Scene, now_ms: f64, sca
                 .map_or("", |p| p.label.as_str())
                 .to_owned()
         };
-        let mut head = signal_text(inter, inter.ped_hold_s > 0, &label(cur));
+        let early = scene.early[j.index()];
+        let mut head = signal_text(inter, inter.ped_hold_s > 0, &label(cur), early);
         let nxt = label(next);
         let tail = format!("　→ {nxt}");
         let maxw = w - 20.0;
@@ -1515,7 +1564,7 @@ fn phase_cur_next(
 }
 
 /// 時相列：每個時相一格。本輪已走過＝實心深色；目前＝依剩餘秒數走滿的燈色；
-/// 被跳過＝空心虛線；還沒到＝空心實線。
+/// 提早結束的綠燈＝只塗實際走過的部分；被跳過＝空心虛線；還沒到＝空心實線。
 fn paint_phase_strip(
     ctx: &CanvasRenderingContext2d,
     (x, y, w, h): (f64, f64, f64, f64),
@@ -1523,6 +1572,7 @@ fn paint_phase_strip(
     t: &crate::scene::PhaseTrack,
     rgb: Rgb,
     frac: f64,
+    early: Option<EarlyCut>,
 ) {
     let n = inter.phases.len().max(1);
     let gap = 4.0;
@@ -1532,7 +1582,14 @@ fn paint_phase_strip(
         let cx = x + i as f64 * (cw + gap);
         let skipped = t.skipped.get(i).copied().unwrap_or(false);
         let visited = t.visited.get(i).copied().unwrap_or(false);
-        if cur == Some(i) {
+        if let Some(c) = early.filter(|c| c.phase == i) {
+            // 提早結束的綠燈：只塗到實際走過的比例，其餘留空（虛線外框），不讓它看起來像跑滿
+            ctx.fill_rect_c("rgba(36,39,43,0.62)", cx, y, cw * c.frac, h);
+            dash(ctx, 3.0, 3.0);
+            ctx.stroke_c("rgba(36,39,43,0.55)", 1.2);
+            ctx.stroke_rect(cx + 0.6, y + 0.6, cw - 1.2, h - 1.2);
+            no_dash(ctx);
+        } else if cur == Some(i) {
             ctx.fill_rect_c("rgba(36,39,43,0.14)", cx, y, cw, h);
             ctx.fill_rect_c(&rgba(rgb, 1.0), cx, y, cw * frac, h);
         } else if skipped {
