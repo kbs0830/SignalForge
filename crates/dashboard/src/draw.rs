@@ -19,7 +19,7 @@ use crate::gfx::{
     AMB_BLUE, AMB_RED, Ctx2dExt, Fit, GREEN, PAL, RED, Rgb, YELLOW, context_2d, fit_canvas,
     make_canvas, rgba,
 };
-use crate::scene::{Car, EarlyCut, Mode, Scene, countdown_is_cap};
+use crate::scene::{CAR_KINDS, Car, EarlyCut, Mode, Scene, countdown_is_cap};
 use crate::state::View;
 use crate::viewctl::UserView;
 use crate::world::{
@@ -1130,45 +1130,85 @@ fn paint_countdown(ctx: &CanvasRenderingContext2d, x: f64, y: f64, rem: f64, nfs
     ctx.text_num(&s, x, y, nfs, "700", PAL.text, "center");
 }
 
+/// 車身與車窗（局部座標：車頭朝 +x，原點在車身中心）。
+/// 車型只改車頂、車窗與車斗的畫法，車身長寬一律是 `l`、`w`，與排隊長度的換算不變。
+fn paint_body(ctx: &CanvasRenderingContext2d, color: &str, kind: usize, l: f64, w: f64, amb: bool) {
+    let r = if kind == 2 { 1.6 } else { 2.4 };
+    ctx.fill_rrect(color, -l / 2.0, -w / 2.0, l, w, r);
+    ctx.stroke_c(CAR_OUTLINE, 0.8);
+    ctx.rrect_path(-l / 2.0, -w / 2.0, l, w, r);
+    ctx.stroke();
+    let glass = "rgba(20,26,34,0.62)";
+    let glass_back = "rgba(20,26,34,0.4)";
+    let roof = "rgba(255,255,255,0.22)";
+    let (gy, gh) = (-w / 2.0 + 1.2, w - 2.4);
+    match if amb { 2 } else { kind } {
+        // 休旅、掀背：擋風玻璃較前、車頂長、後窗短
+        1 => {
+            ctx.fill_rect_c(glass, l * 0.12, gy, l * 0.2, gh);
+            ctx.fill_rect_c(roof, -l * 0.3, gy, l * 0.42, gh);
+            ctx.fill_rect_c(glass_back, -l * 0.42, gy + 0.2, l * 0.1, gh - 0.4);
+        }
+        // 箱型車：車頭短、擋風玻璃靠前，後面一整片車頂
+        2 => {
+            ctx.fill_rect_c(glass, l * 0.24, gy, l * 0.17, gh);
+            ctx.fill_rect_c(roof, -l * 0.46, -w / 2.0 + 0.9, l * 0.68, w - 1.8);
+            ctx.fill_rect_c(
+                "rgba(24,27,31,0.28)",
+                -l * 0.1,
+                -w / 2.0 + 0.9,
+                0.7,
+                w - 1.8,
+            );
+        }
+        // 小貨車：前半是車廂，後半是車斗（深色內襯、四周有邊）
+        3 => {
+            ctx.fill_rect_c(glass, l * 0.1, gy, l * 0.22, gh);
+            ctx.fill_rect_c(roof, -l * 0.06, gy, l * 0.14, gh);
+            ctx.fill_rect_c(
+                "rgba(24,27,31,0.55)",
+                -l * 0.46,
+                -w / 2.0 + 1.1,
+                l * 0.36,
+                w - 2.2,
+            );
+        }
+        // 小客車
+        _ => {
+            ctx.fill_rect_c(glass, l * 0.06, gy, l * 0.26, gh);
+            ctx.fill_rect_c(glass_back, -l * 0.34, gy + 0.2, l * 0.2, gh - 0.4);
+        }
+    }
+}
+
 fn paint_car(ctx: &CanvasRenderingContext2d, c: &Car, scene: &Scene) {
     let l = if c.amb { CAR_L + 3.0 } else { CAR_L };
     let w = if c.amb { CAR_W + 1.5 } else { CAR_W };
     ctx.save();
     let _ = ctx.translate(c.x, c.y);
     let _ = ctx.rotate(c.heading);
-    ctx.fill_rrect(
-        if c.amb {
-            "#F7F8F8"
-        } else {
-            CAR_COLORS[c.style % CAR_COLORS.len()]
-        },
-        -l / 2.0,
-        -w / 2.0,
+    let color = if c.amb {
+        "#F7F8F8"
+    } else {
+        CAR_COLORS[c.style % CAR_COLORS.len()]
+    };
+    paint_body(
+        ctx,
+        color,
+        (c.style / CAR_COLORS.len()) % CAR_KINDS,
         l,
         w,
-        2.4,
+        c.amb,
     );
-    ctx.stroke_c(CAR_OUTLINE, 0.8);
-    ctx.rrect_path(-l / 2.0, -w / 2.0, l, w, 2.4);
-    ctx.stroke();
-    ctx.fill_rect_c(
-        "rgba(20,26,34,0.62)",
-        l * 0.06,
-        -w / 2.0 + 1.2,
-        l * 0.26,
-        w - 2.4,
-    );
-    ctx.fill_rect_c(
-        "rgba(20,26,34,0.4)",
-        -l * 0.34,
-        -w / 2.0 + 1.4,
-        l * 0.2,
-        w - 2.8,
-    );
-    let braking = matches!(c.mode, Mode::Queue) && !c.moving;
-    let tail = if braking { "#FF3B3B" } else { "#8E2A30" };
-    ctx.fill_rect_c(tail, -l / 2.0, -w / 2.0 + 0.6, 1.6, 2.0);
-    ctx.fill_rect_c(tail, -l / 2.0, w / 2.0 - 2.6, 1.6, 2.0);
+    // 煞車燈：停等中的排隊車、或減速中的車（路口裡、進場、跟車）
+    let braking = c.brake || (matches!(c.mode, Mode::Queue) && !c.moving);
+    let (tail, tw) = if braking {
+        ("#FF3B3B", 2.2)
+    } else {
+        ("#8E2A30", 1.6)
+    };
+    ctx.fill_rect_c(tail, -l / 2.0, -w / 2.0 + 0.6, tw, 2.0);
+    ctx.fill_rect_c(tail, -l / 2.0, w / 2.0 - 2.6, tw, 2.0);
     ctx.fill_rect_c("#FFF3B0", l / 2.0 - 1.4, -w / 2.0 + 0.6, 1.4, 2.0);
     ctx.fill_rect_c("#FFF3B0", l / 2.0 - 1.4, w / 2.0 - 2.6, 1.4, 2.0);
     let sig = c.signaling();

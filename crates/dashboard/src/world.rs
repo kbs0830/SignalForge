@@ -121,6 +121,16 @@ pub const fn arm_len(arm: Arm) -> f64 {
     }
 }
 
+/// 新到的車出現的位置（離停止線的距離）：可見道路邊緣再往外一小段，車子從畫面外開進來。
+/// 連接段來向（Wb）的遠端是上游路口的出口，不在畫面邊緣，仍取排隊長度外一小段。
+pub const fn spawn_s(arm: Arm) -> f64 {
+    match arm {
+        Arm::Frontage | Arm::OffRamp => N_STOP - (WORLD_TOP - 26.0),
+        Arm::Eb => EB_STOP + 26.0,
+        Arm::Wb => arm_len(Arm::Wb) + 28.0,
+    }
+}
+
 /// 一條車道最多實體化幾台車（再多只顯示「+N」）。
 pub fn lane_cap(arm: Arm) -> usize {
     (((arm_len(arm) - SLOT0) / PITCH).floor() as usize) + 1

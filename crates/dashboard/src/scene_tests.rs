@@ -151,6 +151,7 @@ struct Seen {
     /// Depart 的軌跡距離、排隊的離停止線距離。
     along: Option<(bool, f64)>,
     mode_depart: bool,
+    v: f64,
     inside_since: f64,
     /// 進入路口方框的時間（沒在裡面為 NaN）。
     entered: f64,
@@ -353,11 +354,19 @@ struct RunStats {
     max_stationary_inside: f64,
     /// 放行後的車從進路口方框到離開的最長模擬秒數。
     max_dwell: f64,
+    /// 路口停留最久的那台車（診斷用）。
+    worst_dwell: String,
     /// 左轉車與對向直行車同時在路口方框內的幀數／總幀數。
     left_conflict_frames: u64,
     frames: u64,
     left_conflict_first: String,
     max_jump: f64,
+    /// 一般車（不含救護車）單幀速度變化換算的最大加速度、最大減速度（px/s²）。
+    max_acc: f64,
+    max_dec: f64,
+    worst_dec: String,
+    /// 單幀減速度超過緊急減速度 1.5 倍的次數。
+    hard_stops: u64,
     pair_samples: u64,
     overlap_samples: u64,
     /// 同一對車連續重疊的最長秒數。
@@ -393,12 +402,26 @@ fn track(
         entered = prev
             .get(&c.id)
             .map_or(now, |p| if p.entered.is_nan() { now } else { p.entered });
-        rs.max_dwell = rs.max_dwell.max(now - entered);
+        if now - entered > rs.max_dwell {
+            rs.max_dwell = now - entered;
+            rs.worst_dwell = format!("t={now:.1} #{} {}", c.id, mode_name(c));
+        }
     }
     if let Some(p) = prev.get(&c.id) {
         // 瞬移：一幀最多走 速度上限 × dt 的兩倍再加 3 px
         let jump = (c.x - p.x).hypot(c.y - p.y);
         rs.max_jump = rs.max_jump.max(jump);
+        if !c.amb && dt > 0.0 {
+            let a = (c.v - p.v) / dt;
+            rs.max_acc = rs.max_acc.max(a);
+            if -a > rs.max_dec {
+                rs.max_dec = -a;
+                rs.worst_dec = format!("t={now:.2} #{} {} 前一幀 v={:.1}", c.id, mode_name(c), p.v);
+            }
+            if -a > crate::follow::B_MAX * 1.5 {
+                rs.hard_stops += 1;
+            }
+        }
         assert!(
             jump <= 160.0 * dt * 2.0 + 3.0,
             "t={now:.2}: 車 #{} 瞬移 {jump:.1} px {} 前({:.1},{:.1})→({:.1},{:.1}) 前一幀 Depart={}",
@@ -446,6 +469,7 @@ fn track(
             y: c.y,
             along,
             mode_depart: depart,
+            v: c.v,
             inside_since,
             entered,
         },
@@ -457,8 +481,24 @@ fn track(
 /// 判準：任何一對車連續重疊不超過 8 秒（看門狗 6 秒收車），且重疊的取樣佔全部車對取樣不到 0.05%。
 fn assert_overlap_ok(rs: &RunStats) {
     eprintln!(
-        "左轉與對向直行同時在路口：{}/{} 幀 {}，路口停留最長 {:.1} 模擬秒",
-        rs.left_conflict_frames, rs.frames, rs.left_conflict_first, rs.max_dwell
+        "單幀加速度最大 {:.1} px/s²（{:.1} m/s²）、減速度最大 {:.1} px/s²（{:.1} m/s²）{}，超過緊急減速度 1.5 倍的有 {} 次",
+        rs.max_acc,
+        rs.max_acc / crate::follow::PX_PER_M,
+        rs.max_dec,
+        rs.max_dec / crate::follow::PX_PER_M,
+        rs.worst_dec,
+        rs.hard_stops
+    );
+    eprintln!(
+        "左轉與對向直行同時在路口：{}/{} 幀 {}，路口停留最長 {:.1} 模擬秒 {}",
+        rs.left_conflict_frames, rs.frames, rs.left_conflict_first, rs.max_dwell, rs.worst_dwell
+    );
+    // 加速度有上限：一般車不超過 IDM 的最大加速度（起步的加速度變化率另有限制）
+    assert!(
+        rs.max_acc <= CAR.a * 1.02,
+        "一般車單幀加速度 {:.1} px/s² 超過上限 {:.1}",
+        rs.max_acc,
+        CAR.a
     );
     // 左轉車與對向直行車同時在路口方框裡的幀數：只會發生在直行時相剛結束、左轉時相剛開始的幾秒
     // （還沒清完的直行車），實測 0.5–1%；超過 2% 就是左轉車沒有讓行
@@ -987,4 +1027,150 @@ fn 場景在提早換燈的黃燈與全紅期間記著_下一個綠燈清掉() {
     set(&mut st, 108, SignalState::yellow(2, 3), 3);
     sc.on_state(&st, 8000.0, false);
     assert!(sc.early[0].is_none());
+}
+
+/// 新到的車從可見道路的邊緣開進來：剛生出來那一刻在世界範圍外（畫面外），之後才看得到。
+#[test]
+fn 進場的車從畫面邊緣出現_不憑空出現在隊尾() {
+    let mut s = Scene::new();
+    s.on_state(&live(1, 0, vec![]), 0.0, true);
+    // 每條車道各進一台（連接段來向 Wb 接手連接段上的車，不在這裡測）
+    s.on_state(&live(2, 1, vec![]), 1000.0, false);
+    s.advance(0.001, 1.0);
+    let mut n = 0;
+    for l in s.lanes.iter().filter(|l| l.arm != Arm::Wb) {
+        let c = l.cars.back().expect("該車道進了一台車");
+        let outside = c.x < 0.0
+            || c.x > world::WORLD_W
+            || c.y < world::WORLD_TOP
+            || c.y > world::WORLD_BOTTOM;
+        assert!(
+            outside,
+            "{:?}.{:?}L{} 新車出現在畫面內 ({:.0},{:.0})",
+            l.j, l.own_arm, l.lane, c.x, c.y
+        );
+        assert!(c.v > 1.0, "進場的車該帶著速度，不是靜止出現");
+        n += 1;
+    }
+    assert!(n > 10, "只測到 {n} 條車道");
+    // 之後平順減速接到隊尾：整個過程速度連續（單幀變化不超過緊急減速度）、不重疊
+    let mut prev: HashMap<u64, f64> = HashMap::new();
+    for _ in 0..(20 * 60) {
+        s.advance(1.0 / 60.0, 1.0);
+        for l in &s.lanes {
+            for c in &l.cars {
+                if let Some(pv) = prev.get(&c.id) {
+                    assert!(
+                        (pv - c.v) * 60.0 <= crate::follow::B_MAX + 1e-6,
+                        "進場車 #{} 單幀減速過猛 {pv:.1} → {:.1}",
+                        c.id,
+                        c.v
+                    );
+                }
+                prev.insert(c.id, c.v);
+            }
+        }
+    }
+    // 沒人擋路的車道上，進場的車最後停在隊首位置
+    let l = s
+        .lanes
+        .iter()
+        .find(|l| l.own_arm == Arm::Eb && l.j == Junction::W)
+        .unwrap();
+    let c = l.cars.front().unwrap();
+    assert!(
+        c.v < 0.5 && (c.s - SLOT0).abs() < 3.0,
+        "s={:.1} v={:.1}",
+        c.s,
+        c.v
+    );
+}
+
+/// 起步波：綠燈後隊首先走，後面的車依序延遲起步，不是整排同時動。
+#[test]
+fn 起步波_後車依序延遲起步() {
+    let mut s = Scene::new();
+    s.on_state(&live(1, 5, vec![]), 0.0, true);
+    let mut st = live(2, 5, vec![]);
+    for j in Junction::ALL {
+        st.intersections[j.index()].signal = SignalState::green(0, 30);
+    }
+    s.on_state(&st, 1000.0, false);
+    // 看直行時相放行的車道（隊首動線有放行）：W 的 Eb 來向
+    let ix = s
+        .lanes
+        .iter()
+        .position(|l| l.j == Junction::W && l.own_arm == Arm::Eb && l.lane == 0)
+        .unwrap();
+    let mut first_move: Vec<Option<f64>> = vec![None; 4];
+    let mut t = 0.0;
+    for _ in 0..(8 * 60) {
+        s.advance(1.0 / 60.0, 1.0);
+        t += 1.0 / 60.0;
+        // 預先起步的隊首爬行速度只有幾 px/s，這裡看「明顯在動」
+        for (k, c) in s.lanes[ix].cars.iter().take(4).enumerate() {
+            if first_move[k].is_none() && c.v > 6.0 {
+                first_move[k] = Some(t);
+            }
+        }
+    }
+    let ts: Vec<f64> = first_move.iter().map(|t| t.expect("四台都該動")).collect();
+    for k in 1..4 {
+        assert!(
+            ts[k] - ts[k - 1] >= 0.4,
+            "第 {} 台只比前一台晚 {:.2} 秒起步：{ts:?}",
+            k,
+            ts[k] - ts[k - 1]
+        );
+    }
+}
+
+#[test]
+fn 煞車燈_減速才亮_等速與加速不亮() {
+    let mut s = Scene::new();
+    let mut c = s.new_car(Dest::Surface, Arm::Frontage);
+    c.v = 40.0;
+    for _ in 0..30 {
+        c.note_acc(-20.0, 1.0 / 60.0);
+    }
+    assert!(c.brake, "明顯減速要亮");
+    for _ in 0..60 {
+        c.note_acc(0.0, 1.0 / 60.0);
+    }
+    assert!(!c.brake, "等速要滅");
+    for _ in 0..30 {
+        c.note_acc(10.0, 1.0 / 60.0);
+    }
+    assert!(!c.brake, "加速不亮");
+    // 輕微的跟車微調（約 0.5 m/s²）不亮，避免閃爍
+    for _ in 0..60 {
+        c.note_acc(-2.0, 1.0 / 60.0);
+    }
+    assert!(!c.brake);
+}
+
+#[test]
+fn 方向燈只有隊首附近的車才打() {
+    let mut s = Scene::new();
+    let mut c = s.new_car(Dest::West, Arm::Frontage);
+    c.turn = 1;
+    c.s = slot_s(0);
+    assert_eq!(c.signaling(), 1);
+    c.s = slot_s(2);
+    assert_eq!(c.signaling(), 1);
+    c.s = slot_s(5);
+    assert_eq!(c.signaling(), 0, "排在後面的車不打方向燈");
+}
+
+#[test]
+fn 車型以小客車為主_四種都有_車色不越界() {
+    let mut rng = Lcg::new(12345);
+    let mut count = [0usize; CAR_KINDS];
+    for _ in 0..10_000 {
+        let st = random_style(&mut rng);
+        assert!(st % CAR_STYLES < CAR_STYLES);
+        count[(st / CAR_STYLES) % CAR_KINDS] += 1;
+    }
+    assert!(count.iter().all(|&n| n > 300), "{count:?}");
+    assert!(count[0] > 5_500 && count[0] < 6_900, "小客車比例 {count:?}");
 }

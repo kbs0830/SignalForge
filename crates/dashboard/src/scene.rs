@@ -17,16 +17,38 @@ use signalforge_shared::geo::{
 use signalforge_shared::types::{Direction, SignalState};
 
 use crate::follow::{
-    AMBULANCE, CAR, HARD_GAP, HARD_PITCH, START_TRIGGER, V_TURN, arrive_speed, react_first, step,
+    AMBULANCE, BRAKE_ON, CAR, GO_FRAC, HARD_GAP, HARD_PITCH, START_TRIGGER, V_TURN, accel,
+    arrive_speed, react_first, react_follow, step_smooth,
 };
 use crate::world::{
     self, BOX_B, BOX_L, BOX_R, BOX_T, CAR_L, CAR_W, Frame, LINK_START, PITCH, Path, SLOT0,
-    arm_heading, arm_len, build_path, enters_link, lane_cap, lane_lat, slot_s, to_queue_coords,
-    turn_of, y_eb,
+    arm_heading, arm_len, build_path, enters_link, lane_cap, lane_lat, slot_s, spawn_s,
+    to_queue_coords, turn_of, y_eb,
 };
 
 /// 外觀用的車色數。
 pub const CAR_STYLES: usize = 8;
+/// 車型數：0 小客車、1 休旅／掀背、2 箱型車、3 小貨車（車身長寬都一樣，只有車頂與車斗的畫法不同）。
+pub const CAR_KINDS: usize = 4;
+/// 排隊中的車超過這個離停止線距離就不打方向燈（只有隊首附近的幾台才打，不然整排都在閃）。
+const SIGNAL_RANGE_S: f64 = SLOT0 + 2.0 * PITCH + 8.0;
+
+/// 外觀編號：車色 ＋ 車型（`style % CAR_STYLES` 是車色、`style / CAR_STYLES` 是車型）。
+/// 車型比例以小客車為主：為了畫面調整，不是統計值。
+pub fn random_style(rng: &mut Lcg) -> usize {
+    let color = rng.below(CAR_STYLES);
+    let r = rng.next_f64();
+    let kind = if r < 0.62 {
+        0
+    } else if r < 0.82 {
+        1
+    } else if r < 0.93 {
+        2
+    } else {
+        3
+    };
+    color + CAR_STYLES * kind
+}
 
 /// 連接段上的車最久停留（秒，超過就丟掉：後端若沒有對應的到達，不讓它一直掛著）。
 const TRANSIT_TTL_S: f64 = 40.0;
@@ -53,6 +75,10 @@ const PRESTART_FLOOR: f64 = -(world::XWALK - CAR_L / 2.0);
 const PRESTART_ARRIVE_S: f64 = 2.0;
 /// 左轉車讓對向直行車的最長時間（模擬秒）：有上限，所以不會互相卡死。
 const LEFT_YIELD_S: f64 = 2.0;
+/// 左轉車放行後，在軌跡距離這麼遠（方框入口前）停住等對向直行車清空；
+/// 放行後最多等這麼多模擬秒（含放行前讓的那段），之後照常開。為了畫面調整。
+const LEFT_HOLD_DIST: f64 = 14.0;
+const LEFT_HOLD_S: f64 = 3.0;
 /// 找前車的最遠距離（px）。
 const LEAD_RANGE: f64 = 120.0;
 /// 差分太大（分頁在背景很久）就不演動畫，直接重建。
@@ -114,6 +140,12 @@ pub struct Car {
     pub lat: f64,
     /// 排隊中還在移動（煞車燈用）。
     pub moving: bool,
+    /// 上一步的加速度（px/s²），給起步的加速度變化率限制用。
+    pub acc: f64,
+    /// 平滑後的加速度（煞車燈用，避免跟車時微小的忽快忽慢讓燈閃爍）。
+    acc_s: f64,
+    /// 煞車燈是否亮著（減速中）；停等中的排隊車由畫面另外判斷。
+    pub brake: bool,
     /// 隊首等待起步的反應計時（秒）。
     pub react: f64,
     /// 放行順序（全場遞增，除錯用）。
@@ -128,9 +160,21 @@ pub struct Car {
 
 impl Car {
     /// 現在要不要打方向燈：排隊時一直打，駛離時打到轉完彎為止。
+    /// 記下這一步的加速度並更新煞車燈（平滑＋遲滯：減速超過門檻才亮，明顯放鬆了才滅）。
+    fn note_acc(&mut self, acc: f64, dt: f64) {
+        self.acc = acc;
+        self.acc_s += (acc - self.acc_s) * (1.0 - (-dt / 0.12).exp());
+        if self.acc_s < -BRAKE_ON && self.v > 2.0 {
+            self.brake = true;
+        } else if self.acc_s > -0.4 * BRAKE_ON || self.v <= 2.0 {
+            self.brake = false;
+        }
+    }
+
     pub fn signaling(&self) -> i8 {
         match &self.mode {
-            Mode::Queue => self.turn,
+            Mode::Queue if self.s <= SIGNAL_RANGE_S => self.turn,
+            Mode::Queue => 0,
             Mode::Depart { path, dist, .. } if *dist < path.turn_end => self.turn,
             _ => 0,
         }
@@ -467,13 +511,16 @@ impl Scene {
             y: 0.0,
             heading: 0.0,
             v: 0.0,
-            style: self.rng.below(CAR_STYLES),
+            style: random_style(&mut self.rng),
             amb: false,
             dest,
             turn: turn_of(arm, dest),
             s: 0.0,
             lat: 0.0,
             moving: false,
+            acc: 0.0,
+            acc_s: 0.0,
+            brake: false,
             react: 0.0,
             seq: 0,
             eta: 0.0,
@@ -696,9 +743,16 @@ impl Scene {
         car.s = if settle {
             slot_s(k)
         } else {
-            let far = arm_len(arm) + 28.0;
+            // 從可見道路的邊緣（畫面外一小段）開進來；連接段來向（Wb）沒有車可接才從遠端生，
+            // 那裡是上游路口的出口，維持原本的位置
+            let far = spawn_s(arm);
             tail.map_or(far, |(t, _)| {
-                (t + HARD_PITCH + 2.0).max(far.min(slot_s(k) + 90.0))
+                let at = if arm == Arm::Wb {
+                    far.min(slot_s(k) + 90.0)
+                } else {
+                    far
+                };
+                (t + HARD_PITCH + 2.0).max(at)
             })
         };
         let mut back_s = f64::NEG_INFINITY;
@@ -1014,26 +1068,7 @@ impl Scene {
         let mut releases: Vec<usize> = Vec::new();
         let (move_since, link_full, now) = (self.move_since, self.link_full, self.time);
         // 對向直行車（本地座標的 Eb 往 East）還在路口方框裡：左轉車最多再讓牠 `LEFT_YIELD_S` 秒
-        let through_in_box = [false, true].map(|rot| {
-            let f = Frame { rot };
-            self.movers.iter().any(|c| {
-                let Mode::Depart {
-                    path, rot: r, dist, ..
-                } = &c.mode
-                else {
-                    return false;
-                };
-                let (lx, ly) = f.pt((c.x, c.y));
-                *r == rot
-                    && *dist > 0.0
-                    && path.key / 10_000 == Arm::Eb.index() as u32
-                    && c.dest == Dest::East
-                    && lx > BOX_L - 4.0
-                    && lx < BOX_R + 4.0
-                    && ly > BOX_T - 4.0
-                    && ly < BOX_B + 4.0
-            })
-        });
+        let through_in_box = self.through_in_box();
         for (li, l) in self.lanes.iter_mut().enumerate() {
             let f = Frame::of(l.j);
             let center = lane_lat(l.arm, l.lane);
@@ -1119,7 +1154,23 @@ impl Scene {
                         let left = (PRESTART_ARRIVE_S - since.unwrap_or(0.0)).max(0.4);
                         v0 = v0.min(((c.s - PRESTART_FLOOR) / left).clamp(6.0, 30.0));
                     }
-                    let (nv, dx) = step(p, c.v, v0, lead, dt);
+                    // 靜止的後車：前車走開、間距夠了，還要等一小段反應時間才起步（起步波）
+                    let a_idm = accel(p, c.v, v0, lead);
+                    let hold = if k > 0 && c.v < 0.5 && a_idm > GO_FRAC * p.a {
+                        c.react += dt;
+                        c.react < react_follow(c.id)
+                    } else {
+                        if k > 0 {
+                            c.react = 0.0;
+                        }
+                        false
+                    };
+                    let (nv, dx, acc) = if hold {
+                        (0.0, 0.0, 0.0)
+                    } else {
+                        step_smooth(p, c.v, v0, lead, dt, c.acc)
+                    };
+                    c.note_acc(acc, dt);
                     c.v = nv;
                     let s_before = c.s;
                     c.s -= dx;
@@ -1153,6 +1204,31 @@ impl Scene {
         for li in releases {
             self.release_head(li);
         }
+    }
+
+    /// 各路口（W、E）對向直行車（本地座標的 Eb 往 East）是不是在路口方框裡或剛要進去。
+    fn through_in_box(&self) -> [bool; 2] {
+        [false, true].map(|rot| {
+            let f = Frame { rot };
+            self.movers.iter().any(|c| {
+                let Mode::Depart {
+                    path, rot: r, dist, ..
+                } = &c.mode
+                else {
+                    return false;
+                };
+                let (lx, ly) = f.pt((c.x, c.y));
+                *r == rot
+                    && *dist > 0.0
+                    && path.key / 10_000 == Arm::Eb.index() as u32
+                    && c.dest == Dest::East
+                    // 方框外側再算一個車位多：剛過停止線、馬上要進方框的也算
+                    && lx > BOX_L - 30.0
+                    && lx < BOX_R + 4.0
+                    && ly > BOX_T - 4.0
+                    && ly < BOX_B + 4.0
+            })
+        })
     }
 
     /// 隊首車開出去：改成沿軌跡駛離，軌跡距離從目前離停止位置的距離接續，速度不歸零。
@@ -1203,8 +1279,37 @@ impl Scene {
         let now = self.time;
         let obs = self.link_obstacles();
         let bodies: Vec<Body> = self.movers.iter().map(Body::of).collect();
+        let through = self.through_in_box();
+        let release_ago = self.link_travel_s.max(2.0);
         let leads: Vec<Option<Lead>> = (0..n)
-            .map(|i| find_lead(i, &self.movers, &bodies, &obs))
+            .map(|i| {
+                let lead = find_lead(i, &self.movers, &bodies, &obs);
+                // 左轉車放行後還沒進方框：對向直行車還在方框裡就先停在方框外（虛擬的牆），
+                // 不是開進去跟它同時在路口裡；放行後最多等 LEFT_HOLD_S 秒，不會卡死
+                let c = &self.movers[i];
+                if let Mode::Depart {
+                    path, dist, rot, ..
+                } = &c.mode
+                    && path.key / 10_000 == Arm::Wb.index() as u32
+                    && c.dest == Dest::Surface
+                    && !c.amb
+                    && *dist < LEFT_HOLD_DIST
+                    && through[usize::from(*rot)]
+                    && now - (c.eta - release_ago) < LEFT_HOLD_S
+                {
+                    let wall = Lead {
+                        gap: LEFT_HOLD_DIST + CAR_L / 2.0 - CAR_L - *dist,
+                        v: 0.0,
+                        idx: i,
+                        fixed: false,
+                        exact: false,
+                    };
+                    if lead.is_none_or(|l| wall.gap < l.gap) {
+                        return Some(wall);
+                    }
+                }
+                lead
+            })
             .collect();
         let old: Vec<f64> = self
             .movers
@@ -1216,6 +1321,7 @@ impl Scene {
             .collect();
         for (i, c) in self.movers.iter_mut().enumerate() {
             let lead = leads[i].map(|l| (l.gap, c.v - l.v));
+            let mut got_acc = 0.0;
             match &mut c.mode {
                 Mode::Queue => {}
                 Mode::Depart { path, dist, .. } => {
@@ -1226,7 +1332,8 @@ impl Scene {
                     } else {
                         (&CAR, CAR.v0)
                     };
-                    let (nv, dx) = step(p, c.v, vmax, lead, dt);
+                    let (nv, dx, acc) = step_smooth(p, c.v, vmax, lead, dt, c.acc);
+                    got_acc = acc;
                     c.v = nv;
                     *dist += dx;
                 }
@@ -1241,11 +1348,13 @@ impl Scene {
                     let remain = ((wall - c.x) * *dir).max(0.0);
                     let v_des =
                         (remain / (c.eta - now).max(0.8)).clamp(V_TRANSIT_MIN, V_TRANSIT_MAX);
-                    let (nv, dx) = step(&CAR, c.v, v_des, lead, dt);
+                    let (nv, dx, acc) = step_smooth(&CAR, c.v, v_des, lead, dt, c.acc);
+                    got_acc = acc;
                     c.v = nv;
                     c.x += *dir * dx;
                 }
             }
+            c.note_acc(got_acc, dt);
             let k = (1.0 - 5.0 * dt).clamp(0.0, 1.0);
             c.slip = (c.slip.0 * k, c.slip.1 * k);
             sync_pos(c);

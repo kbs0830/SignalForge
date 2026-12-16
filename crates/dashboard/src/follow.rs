@@ -55,8 +55,8 @@ pub const AMBULANCE: Idm = Idm {
 
 /// 路口內轉彎限速（約 25 km/h）：動畫用假設值。
 pub const V_TURN: f64 = 9.0 * PX_PER_M;
-/// 新到車從車道遠端進來的速度上限（約 40 km/h）。
-pub const V_ARRIVE: f64 = 10.0 * PX_PER_M;
+/// 新到車從畫面邊緣進來的速度上限（約 50 km/h，略低於市區期望速度）：為了畫面調整。
+pub const V_ARRIVE: f64 = 14.0 * PX_PER_M;
 /// 緊急煞車的減速度上限（約 9 m/s²），IDM 在間距過小時不會超過它。
 pub const B_MAX: f64 = 9.0 * PX_PER_M;
 
@@ -70,6 +70,21 @@ pub const HARD_PITCH: f64 = CAR_L + HARD_GAP;
 pub fn react_first(id: u64) -> f64 {
     0.15 + 0.05 * (id % 4) as f64
 }
+
+/// 起步時加速度上升的速率上限（約 8 m/s³）：IDM 在前車一走就直接給滿加速度，
+/// 畫面上看起來是瞬間彈出去；限制加速度的變化率，起步才有「踩油門」的過程。為了畫面調整。
+pub const JERK_UP: f64 = 8.0 * PX_PER_M;
+/// 煞車燈亮起的減速度門檻（約 1.5 m/s²）；為了畫面調整。
+pub const BRAKE_ON: f64 = 1.5 * PX_PER_M;
+
+/// 後車從靜止起、看到前車走開之後的反應時間（秒），依車號在 0.45–0.85 秒間變化：
+/// 讓起步像波一樣由前往後傳，不是整排同時動。為了畫面調整，沒有校準。
+pub fn react_follow(id: u64) -> f64 {
+    0.45 + 0.1 * (id % 5) as f64
+}
+
+/// 靜止的後車「想走」的門檻：IDM 加速度超過最大加速度的這個比例才開始計反應時間。
+pub const GO_FRAC: f64 = 0.15;
 
 /// 前車要先離開停止位置多遠（px，約半個車身），後車才開始起步。
 pub const START_TRIGGER: f64 = 10.0;
@@ -91,6 +106,21 @@ pub fn step(p: &Idm, v: f64, v0: f64, lead: Option<(f64, f64)>, dt: f64) -> (f64
     let nv = (v + a * dt).max(0.0);
     // 梯形積分，避免煞停時往回走
     (nv, 0.5 * (v + nv) * dt)
+}
+
+/// 同 [`step`]，但加速度從 0 往上爬的速率不超過 [`JERK_UP`]（減速不限，安全優先）。
+/// `acc` 是上一步的加速度；回傳 (新速度, 前進距離, 這一步的加速度)。
+pub fn step_smooth(
+    p: &Idm,
+    v: f64,
+    v0: f64,
+    lead: Option<(f64, f64)>,
+    dt: f64,
+    acc: f64,
+) -> (f64, f64, f64) {
+    let a = accel(p, v, v0, lead).min(acc.max(0.0) + JERK_UP * dt);
+    let nv = (v + a * dt).max(0.0);
+    (nv, 0.5 * (v + nv) * dt, (nv - v) / dt.max(1e-9))
 }
 
 /// 新到的車進來時的速度：要來得及停在前車（或停止線）後面。
@@ -139,6 +169,33 @@ mod tests {
         }
         assert!(v < 0.5, "{v}");
         assert!(wall - x - CAR_L > 0.0, "不能撞上：{}", wall - x - CAR_L);
+    }
+
+    #[test]
+    fn 起步加速度上升有速率上限_且不超過最大加速度() {
+        let (mut v, mut acc) = (0.0, 0.0);
+        let dt = 1.0 / 60.0;
+        let mut first_full = None;
+        for i in 0..600 {
+            let (nv, _, a) = step_smooth(&CAR, v, CAR.v0, None, dt, acc);
+            assert!(a - acc <= JERK_UP * dt + 1e-6, "加速度跳升 {acc} → {a}");
+            assert!(a <= CAR.a + 1e-6);
+            if first_full.is_none() && a > CAR.a * 0.99 {
+                first_full = Some(i);
+            }
+            v = nv;
+            acc = a;
+        }
+        // 從 0 爬到滿加速度要花 a / jerk ＝ 0.375 秒，不是瞬間
+        assert!(first_full.unwrap() as f64 * dt > 0.3);
+    }
+
+    #[test]
+    fn 後車反應時間在範圍內() {
+        for id in 0..20 {
+            let r = react_follow(id);
+            assert!((0.45..=0.85 + 1e-9).contains(&r), "{r}");
+        }
     }
 
     #[test]
