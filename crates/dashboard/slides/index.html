@@ -428,13 +428,14 @@
         <li>Canvas 2D 自己畫</li>
         <li>兩次更新之間內插</li>
         <li>桌機、手機都能用</li>
+        <li>倍速 1×～8×：Pi 實機 8× 量到 7.97 步／秒</li>
       </ul>
     </div>
     <p class="xs">效能數字是舊畫面量的，新畫面要重量 <span class="todo">待填</span></p>
   </div>
 </div></div>
   <div class="ft"><span>SignalForge 訊號鍛造場</span><span class="spk">講者 趙文瀠<span class="pg"></span></span></div>
-  <aside class="notes"><ul><li>前端 Leptos 0.8 編成 WASM，畫面用 Canvas 2D 加 requestAnimationFrame 自己畫，沒有 JS 圖表庫</li><li>資料一秒一次，車輛位置和倒數條在兩次更新之間內插，所以是連續的</li><li>效能數字現場量：推播延遲用往返中點估時鐘差，因為手機與桌機時鐘不同步。幀率用 requestAnimationFrame 計時</li><li>桌機 8 秒 1920 幀沒有任何一幀超過 12 ms，每幀 0.5 到 0.8 ms，WASM 約 574 KB</li><li>這些是階段 3 舊畫面的數字，交流道新畫面要重量</li></ul></aside>
+  <aside class="notes"><ul><li>前端 Leptos 0.8 編成 WASM，畫面用 Canvas 2D 加 requestAnimationFrame 自己畫，沒有 JS 圖表庫</li><li>資料一秒一次，車輛位置和倒數條在兩次更新之間內插，所以是連續的</li><li>效能數字現場量：推播延遲用往返中點估時鐘差，因為手機與桌機時鐘不同步。幀率用 requestAnimationFrame 計時</li><li>桌機 8 秒 1920 幀沒有任何一幀超過 12 ms，每幀 0.5 到 0.8 ms，WASM 約 574 KB</li><li>倍速：每步仍是模擬 1 秒，k 倍時 Pi 與控制器每 1000/k 毫秒走一步，不是只有動畫加速；倍速放在每次 CoAP 回覆裡。Pi 實機量到 4 倍 4.01 步每秒、8 倍 7.97 步每秒</li><li>這些是階段 3 舊畫面的數字，交流道新畫面要重量</li></ul></aside>
 </section>
 <section class="slide L-app">
   <div class="hd"><div class="chip"><i class="s"></i><i class="n"></i><i class="a on"></i><b>應用層</b></div><h1>Demo 影片</h1></div>
