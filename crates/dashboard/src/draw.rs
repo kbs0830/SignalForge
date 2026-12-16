@@ -839,8 +839,8 @@ fn paint_dynamic(ctx: &CanvasRenderingContext2d, scene: &Scene, now_ms: f64, sca
 
 fn paint_link(ctx: &CanvasRenderingContext2d, st: &LiveState, time: f64, scale: f64) {
     for (link, y0, label_x, label_y) in [
-        (Link::Westbound, 474.0, 512.0, 452.0),
-        (Link::Eastbound, 524.0, 688.0, 584.0),
+        (Link::Westbound, 474.0, 562.0, 452.0),
+        (Link::Eastbound, 524.0, 676.0, 584.0),
     ] {
         let d = st.link.get(link);
         let ratio = if d.capacity > 0 {
