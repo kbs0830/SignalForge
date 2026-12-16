@@ -6,9 +6,9 @@
 use std::collections::HashMap;
 
 use signalforge_shared::api::{ArmDeparture, LiveState};
-use signalforge_shared::geo::{Arm, ArmSet, Dest, Junction, Layout, Link, MoveSet, lane_count};
+use signalforge_shared::geo::{Arm, Dest, Junction, Layout, Link, MoveSet, lane_count};
 use signalforge_shared::sim::{Interchange, ReleaseSignal, SimConfig};
-use signalforge_shared::types::Scenario;
+use signalforge_shared::types::{Scenario, SignalState};
 
 use super::tests::live;
 use super::*;
@@ -34,16 +34,25 @@ impl Backend {
         }
     }
 
-    /// 這一秒各路口放行的來向：90 秒一輪，主線 45、平面側車道 20、下匝道 20，各留 2 秒清空。
-    fn release(t: u32, j: Junction) -> MoveSet {
-        let off = if j == Junction::E { 30 } else { 0 };
-        let p = (t + off) % 90;
-        match p {
-            0..43 => MoveSet::from_arm(j, Arm::Eb).union(MoveSet::from_arm(j, Arm::Wb)),
-            45..65 => MoveSet::from_arm(j, Arm::Frontage),
-            67..87 => MoveSet::from_arm(j, Arm::OffRamp),
-            _ => MoveSet::EMPTY,
+    /// 這一秒各路口的號誌：改善後四個時相（主線直行 28 秒、左轉專用＋右轉箭頭 12 秒、
+    /// 平面側車道 18 秒、下匝道 18 秒），每段後面留 2 秒全紅，84 秒一輪；東側路口錯開 28 秒。
+    fn signal(t: u32, j: Junction) -> SignalState {
+        let off = if j == Junction::E { 28 } else { 0 };
+        let p = (t + off) % 84;
+        for (phase, (start, len)) in [(0u32, 28u32), (30, 12), (44, 18), (64, 18)]
+            .into_iter()
+            .enumerate()
+        {
+            if p >= start && p < start + len {
+                return SignalState::green(phase as u8, (start + len - p) as u8);
+            }
         }
+        SignalState::AllRed { remaining: 1 }
+    }
+
+    /// 這一秒各路口放行的動線（由號誌算，與畫面用同一個函式）。
+    fn release(t: u32, j: Junction) -> MoveSet {
+        release_moves(j, Layout::After, &Self::signal(t, j))
     }
 
     /// 推進一秒，回傳那一秒的 `LiveState`（排隊、去向、放行、連接段）。
@@ -57,6 +66,8 @@ impl Backend {
         self.seq += 1;
         let mut st = live(self.seq, 0, vec![]);
         for j in Junction::ALL {
+            st.layout = Layout::After;
+            st.intersections[j.index()].signal = Self::signal(t, j);
             st.intersections[j.index()].release = Self::release(t, j).arms();
         }
         st.server_ms = u64::from(self.seq) * 1000;
@@ -216,6 +227,32 @@ fn run_scaled(seed: u64, scenario: Scenario, secs: u32, k: f64) -> (Scene, Backe
                 }
                 overlap_since = now_pairs;
             }
+            // ---- 左轉車與對向直行車不同時在路口裡（同一個路口、同一個座標系）
+            rs.frames += 1;
+            for rot in [false, true] {
+                let in_box = |arm: Arm, dest: Dest| {
+                    s.movers.iter().any(|c| {
+                        matches!(&c.mode, Mode::Depart { path, rot: r, dist, .. }
+                            if *r == rot && path.key / 10_000 == arm.index() as u32 && c.dest == dest && *dist > 0.0)
+                            && inside_box(c)
+                    })
+                };
+                if in_box(Arm::Wb, Dest::Surface) && in_box(Arm::Eb, Dest::East) {
+                    rs.left_conflict_frames += 1;
+                    if rs.left_conflict_first.is_empty() {
+                        let desc: Vec<String> = s
+                            .movers
+                            .iter()
+                            .filter(|c| {
+                                inside_box(c)
+                                    && matches!(&c.mode, Mode::Depart { rot: r, .. } if *r == rot)
+                            })
+                            .map(mode_name)
+                            .collect();
+                        rs.left_conflict_first = format!("t={now:.1} rot={rot} {desc:?}");
+                    }
+                }
+            }
             // ---- 沒有待放行時，隊首最遠只能預先爬到斑馬線遠端（車頭不超過斑馬線）
             for l in &s.lanes {
                 if l.pending.is_empty()
@@ -316,6 +353,10 @@ struct RunStats {
     max_stationary_inside: f64,
     /// 放行後的車從進路口方框到離開的最長模擬秒數。
     max_dwell: f64,
+    /// 左轉車與對向直行車同時在路口方框內的幀數／總幀數。
+    left_conflict_frames: u64,
+    frames: u64,
+    left_conflict_first: String,
     max_jump: f64,
     pair_samples: u64,
     overlap_samples: u64,
@@ -415,6 +456,19 @@ fn track(
 /// 重疊的容許度：只有「僵局打破」那一下讓車穿過去才允許，而且很短、很少。
 /// 判準：任何一對車連續重疊不超過 8 秒（看門狗 6 秒收車），且重疊的取樣佔全部車對取樣不到 0.05%。
 fn assert_overlap_ok(rs: &RunStats) {
+    eprintln!(
+        "左轉與對向直行同時在路口：{}/{} 幀 {}，路口停留最長 {:.1} 模擬秒",
+        rs.left_conflict_frames, rs.frames, rs.left_conflict_first, rs.max_dwell
+    );
+    // 左轉車與對向直行車同時在路口方框裡的幀數：只會發生在直行時相剛結束、左轉時相剛開始的幾秒
+    // （還沒清完的直行車），實測 0.5–1%；超過 2% 就是左轉車沒有讓行
+    assert!(
+        rs.left_conflict_frames * 50 <= rs.frames,
+        "左轉車與對向直行車同時在路口 {}/{} 幀 {}",
+        rs.left_conflict_frames,
+        rs.frames,
+        rs.left_conflict_first
+    );
     let ratio = rs.overlap_samples as f64 / rs.pair_samples.max(1) as f64;
     eprintln!(
         "重疊取樣 {}/{}（{:.4}%），最長連續 {:.2}s {}",
@@ -721,46 +775,84 @@ fn 八倍速_同樣的性質成立() {
     長跑檢查(22, Scenario::Surge, 300, 8.0);
 }
 
-/// 預先起步：綠燈亮後 1 模擬秒內，隊首就開始往前爬。
-/// 沒有放行回報時，車頭最遠爬到斑馬線遠端，不進路口。
-#[test]
-fn 預先起步_轉綠後一秒內隊首有位移_沒有回報不越過斑馬線() {
-    for k in [1.0_f64, 4.0, 8.0] {
-        let mut s = Scene::new();
-        s.on_state(&live(1, 4, vec![]), 0.0, true);
-        let mut st = live(2, 4, vec![]);
-        st.intersections[0].release = ArmSet::from_arms(&Arm::ALL);
-        s.on_state(&st, 1000.0, false);
-        // 1 模擬秒（倍速 k 時真實時間是 1/k 秒）
-        let frames = (60.0 / k).round() as usize;
-        for _ in 0..frames {
-            s.advance(1.0 / 60.0, k);
-        }
-        for l in s.lanes.iter().filter(|l| l.j == Junction::W) {
+/// 預先起步以動線為單位：只有隊首的動線在 `release_moves` 裡的車道才起步，
+/// 其餘（直行時相的左轉車道、`left` 時相的直行車道、混合車道隊首動線沒放行）停在停止線後不動。
+/// 沒有放行回報時，起步的車最遠爬到斑馬線遠端，不進路口。倍速 1／4／8 都成立。
+fn 檢查預先起步(phase: u8, k: f64) -> (usize, usize) {
+    let mut s = Scene::new();
+    s.on_state(&live(1, 4, vec![]), 0.0, true);
+    let mut st = live(2, 4, vec![]);
+    st.layout = Layout::After;
+    for j in Junction::ALL {
+        st.intersections[j.index()].signal = SignalState::green(phase, 30);
+    }
+    s.on_state(&st, 1000.0, false);
+    let (mut moved, mut held) = (0, 0);
+    let check = |s: &Scene, label: &str| {
+        let mut m = (0, 0);
+        for l in s.lanes.iter() {
+            let f = Frame::of(l.j);
             let head = l.cars.front().expect("有排隊");
-            assert!(
-                head.s < SLOT0 - 1.0,
-                "k={k} {:?}.{:?} 隊首沒動 s={:.1}",
-                l.j,
-                l.arm,
-                head.s
-            );
+            let go = release_moves(l.j, Layout::After, &st.intersections[l.j.index()].signal)
+                .contains(l.own_arm, f.dest(head.dest));
+            if go {
+                assert!(
+                    head.s < SLOT0 - 1.0,
+                    "{label} k={k} phase={phase} {:?}.{:?}L{} 隊首該起步卻沒動 s={:.1}",
+                    l.j,
+                    l.own_arm,
+                    l.lane,
+                    head.s
+                );
+                assert!(
+                    head.s - CAR_L / 2.0 >= -world::XWALK - 0.5,
+                    "{label} 越過斑馬線 s={:.1}",
+                    head.s
+                );
+                m.0 += 1;
+            } else {
+                assert!(
+                    head.s >= SLOT0 - 0.5,
+                    "{label} k={k} phase={phase} {:?}.{:?}L{} 動線沒放行卻動了 s={:.1} dest={:?}",
+                    l.j,
+                    l.own_arm,
+                    l.lane,
+                    head.s,
+                    head.dest
+                );
+                m.1 += 1;
+            }
         }
-        // 再等 10 模擬秒都沒有放行回報
-        for _ in 0..(600.0 / k).round() as usize {
-            s.advance(1.0 / 60.0, k);
-        }
-        assert!(s.movers.is_empty(), "沒有回報不該有車進路口");
-        for l in s.lanes.iter().filter(|l| l.j == Junction::W) {
-            let head = l.cars.front().unwrap();
-            // 車頭（中心往前半個車長）不超過斑馬線遠端
-            assert!(
-                head.s - CAR_L / 2.0 >= -world::XWALK - 0.5,
-                "k={k} {:?}.{:?} 車頭越過斑馬線 s={:.1}",
-                l.j,
-                l.arm,
-                head.s
-            );
+        m
+    };
+    for _ in 0..(60.0 / k).round() as usize {
+        s.advance(1.0 / 60.0, k);
+    }
+    let r = check(&s, "1 秒");
+    moved += r.0;
+    held += r.1;
+    // 再等 10 模擬秒都沒有放行回報
+    for _ in 0..(600.0 / k).round() as usize {
+        s.advance(1.0 / 60.0, k);
+    }
+    assert!(s.movers.is_empty(), "沒有回報不該有車進路口");
+    check(&s, "10 秒");
+    (moved, held)
+}
+
+#[test]
+fn 預先起步_逐動線_直行時相左轉車道不動_左轉時相只有該走的車道動() {
+    for k in [1.0_f64, 4.0, 8.0] {
+        // 主線直行：有車道起步，也有車道（左轉、側向）被擋
+        let (m, h) = 檢查預先起步(0, k);
+        assert!(m > 0 && h > 0, "main: moved={m} held={h}");
+        // 左轉專用＋右轉箭頭
+        let (m, h) = 檢查預先起步(1, k);
+        assert!(m > 0 && h > 0, "left: moved={m} held={h}");
+        // 平面側車道、下匝道
+        for p in [2, 3] {
+            let (m, h) = 檢查預先起步(p, k);
+            assert!(m > 0 && h > 0, "phase {p}: moved={m} held={h}");
         }
     }
 }
