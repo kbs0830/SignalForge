@@ -478,6 +478,25 @@ cargo test   -p signalforge-shared -p signalforge-controller -p signalforge-link
 </tbody></table></div>
 <p>已量到的紀錄：桌機 Chromium（240 Hz 螢幕）連續 8 秒共 1920 幀，沒有任何一幀超過 12 ms，每幀繪製與更新 0.5–0.8 ms；同機 SSE 推播延遲 0–2 ms。經 Cloudflare Tunnel 的外部量測見<a href="#cloudflare">第 06 節</a>。<strong>尚未驗證</strong>：真實手機裝置與 <code>prefers-reduced-motion</code>。</p>
 
+<h3>即時倍速（1×／2×／4×／8×）</h3>
+<p>發表時間有限，所以整條即時鏈路可以加速，不是只有畫面動畫變快。</p>
+<ul>
+<li><strong>定義</strong>：倍速 k 的意思是每一步仍代表模擬的 1 秒，但現實時間每 1000/k 毫秒走一步。燈號秒數、排隊、等待時間都是模擬秒，不變。</li>
+<li><strong>誰跟著加速</strong>：Pi 上的 simulator 與桌機 controller 的引擎都每 1000/k 毫秒走一步，瀏覽器照 SSE 收到的狀態畫。控制器引擎有自己的 1 秒時鐘，只加快 Pi 的話燈號會與車流脫節。</li>
+<li><strong>怎麼傳給 Pi</strong>：倍速放在每一筆 CoAP 回覆的 CBOR 欄位裡（缺值當 1×），Pi 重連後第一筆回覆就對齊，不需要另一套同步流程。裝置段仍然只有 CoAP over DTLS 1.3 ＋ CBOR。</li>
+<li><strong>端點</strong>：<code>POST /api/control/speed</code>，body 為 <code>{"speed": 1|2|4|8}</code>，其他值回 400；與切換智慧／固定配時共用同一組每 IP 限流與後台鎖定（423）。</li>
+<li><strong>仍用現實時間的計時</strong>：感知離線判定（5 秒）、控制冷卻、Pi 重連退避、健康回報（每 10 現實秒）、推播延遲與幀率量測。</li>
+</ul>
+<div class="tw"><table>
+<thead><tr><th>倍速</th><th>本機兩行程（步／秒）</th><th>Pi 3B 實機（步／秒）</th></tr></thead>
+<tbody>
+<tr><td>1×</td><td>0.97</td><td>未量</td></tr>
+<tr><td>2×</td><td>1.95</td><td>未量</td></tr>
+<tr><td>4×</td><td>4.07</td><td>4.01</td></tr>
+<tr><td>8×</td><td>8.08</td><td>7.97</td></tr>
+</tbody></table></div>
+<p>Pi 實機經 Wi-Fi，60 秒內有 1 筆上報逾期警告，往返約 7–9.5 ms，溫度 52.1°C，FR24 雷達服務仍在運行。計時器一開始用 Delay（晚到一次就把後面全部順延），Windows 計時器解析度約 15 毫秒，8× 時 8 秒只走 57–58 步（理想 64 步）；改成跳過漏掉的格點後走滿 64 步。本機也測過 4× 下停掉模擬器會判定離線，重開後重新握手並回到 4×。</p>
+
 <h3>限流、冷卻與實驗端點保護</h3>
 <div class="tw"><table>
 <thead><tr><th>機制</th><th>內容</th></tr></thead>
