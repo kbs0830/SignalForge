@@ -319,12 +319,12 @@ def build(out):
     D.bar_chart(s, 7.2, 1.6, 5.6, 5.1, [sh(r[0]) for r in lf], [("平均延滯（秒）", [r[2] for r in lf])], [GREEN], legend=False, title="左轉時相：平均延滯（秒）")
 
     # 15 過載
-    s = D.slide(f"過載 200% 之後，智慧配時 {n_s}／{n_all} 回得來，固定配時只有 {n_f}／{n_all}", "燈號控制",
+    s = D.slide(f"過載後智慧配時 {n_s}／{n_all} 回得來，固定配時只有 {n_f}／{n_all}", "燈號控制",
                 "車流調到 200% 跑 10 分鐘再回 100%，再跑兩小時，看兩路口合計排隊是否回到 100 台以下（連續 60 秒）。智慧配時 10 次都回到，現況 871 到 1342 秒、改善後 1025 到 1680 秒；固定配時現況 0 次、改善後 4 次，要 5060 到 7038 秒。這之前正式站曾經發現智慧配時退不回來的缺陷：兩個時相都擠時每個時相只拿最短綠燈，剛好等於到達量。修法是只有本時相不擠才提前切換。那是加入左轉專用時相之前的紀錄，這張圖是加入之後重新量的。")
     cnt = lambda lay, mode: sum(1 for r in rec[lay] if r[mode]["calm_s"] is not None)
     D.bar_chart(s, 0.6, 1.6, 6.6, 5.1, ["現況配置", "改善後配置"],
                 [("智慧配時", [cnt("before", "smart"), cnt("after", "smart")]), ("固定配時", [cnt("before", "fixed"), cnt("after", "fixed")])],
-                [GREEN, MID], fmt='0', maxv=5, title="2 小時內回到平常水位的種子數（共 5 個）")
+                [GREEN, MID], fmt='0', maxv=6, title="2 小時內回到平常水位的種子數（共 5 個）")
     sm_calm = [r["smart"]["calm_s"] for lay in rec for r in rec[lay]]
     fx_calm = [r["fixed"]["calm_s"] for lay in rec for r in rec[lay] if r["fixed"]["calm_s"] is not None]
     D.text(s, 7.5, 1.8, 5.3, 4.8, "", 20, lines=[f"智慧配時：回到平常 {min(sm_calm)} 到 {max(sm_calm)} 秒", f"固定配時：只有改善後 4 次回得來，要 {min(fx_calm)} 到 {max(fx_calm)} 秒", "回到平常＝兩路口合計排隊連續 60 秒不超過 100 台", "5 個種子，尖峰、不放救護車"])
@@ -357,7 +357,10 @@ def build(out):
     # 19 Q&A
     s = D.slide("Q&A　歡迎提問", "Q&A", "答題備查。我們沒量 WebSocket 或 MQTT。改善後整體等待變長是真的，原因推測是多一個時相、週期變長。時相順序與左轉 15 秒是模型假設，右轉箭頭是我們的設計。實驗室參數多為假設。公開網址 traffic.kbs0830.com。")
     D.text(s, 0.7, 2.2, 12, 1.2, "公開展示網址", 28, False, MID)
-    D.text(s, 0.7, 3.2, 12, 1.4, d("meta.url"), 48, True, GREEN, NUM)
+    D.text(s, 0.7, 3.2, 8.2, 1.2, d("meta.url"), 38, True, GREEN, NUM)
+    D.text(s, 0.7, 4.3, 8.2, 0.8, "手機掃右邊的 QR code 就能開，現場可以自己按按看", 20, False, MID)
+    # QR code 由 Word 內建的 DISPLAYBARCODE 欄位產生，內容另外解碼核對過
+    D.picture(s, ROOT / "crates" / "dashboard" / "slides" / "img" / "qr-site.png", 9.2, 1.9, h=3.4)
 
     D.p.save(out)
     return D.ph

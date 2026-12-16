@@ -566,7 +566,7 @@
   <div class="card grow" style="--cc:var(--bad)"><h3 style="color:var(--bad)">限制要講</h3>
     <ul class="list sm" style="font-size:34px"><li>車流是模擬，比例是假設值</li><li>5 個種子，每次 600 秒</li><li>時相順序、左轉綠燈 15 秒是假設</li><li>Pi 實際拔網路線沒測 <span class="todo">待填</span></li></ul></div>
 </div>
-<div style="margin-top:28px;text-align:center"><p style="font-size:68px;font-weight:800;color:var(--net)" class="mono">traffic.kbs0830.com</p><p class="sm">現場可以自己開來按看看。QR code <span class="todo">待填</span></p></div></div>
+<div style="margin-top:24px;display:flex;align-items:center;justify-content:center;gap:44px"><img src="img/qr-site.png" width="200" height="200" alt="traffic.kbs0830.com 的 QR code" style="image-rendering:pixelated"><div><p style="font-size:68px;font-weight:800;color:var(--net)" class="mono">traffic.kbs0830.com</p><p class="sm">手機掃 QR code 就能開，現場可以自己按按看</p></div></div></div>
   <div class="ft"><span>SignalForge 訊號鍛造場</span><span class="spk">講者 林家羽<span class="pg"></span></span></div>
   <aside class="notes"><ul><li>延伸：Pi 加 YOLO 車輛偵測、多路口綠波、AI 配時預測、夜間閃黃燈、V2X 救護車提前請求</li><li>回頭扣特色：全棧 Rust、DTLS 1.3 沒有降級、三種通訊、數字現場量</li><li>限制：車流是模擬、種子 5 個、時相順序與左轉綠燈 15 秒是模型假設、右轉箭頭是我們的設計、Pi 實際拔網路線沒測（依最後狀態更新）</li><li>網址 traffic.kbs0830.com，現場可以開來按。謝謝各位</li></ul></aside>
 </section>
@@ -588,6 +588,7 @@
   </g>
 </svg>
   <p class="lead">謝謝各位。網址 <span class="mono" style="color:var(--net);font-weight:800">traffic.kbs0830.com</span></p>
+  <img src="img/qr-site.png" width="190" height="190" alt="traffic.kbs0830.com 的 QR code" style="image-rendering:pixelated;display:block;margin:20px auto 0">
 </div></div>
   <div class="ft"><span>SignalForge 訊號鍛造場</span><span class="spk">講者 全員<span class="pg"></span></span></div>
   <aside class="notes"><ul><li>為什麼不用 MQTT：規格禁用，MQTT 要多一個 broker，CoAP 是一問一答，Pi 這邊更輕</li><li>為什麼 DTLS 用憑證不用 PSK：dimpl 的 PSK 只支援 1.2，我們不降級</li><li>Pi 斷線時號誌怎麼辦：智慧模式改固定秒數繼續輪轉，恢復後再回動態配時</li><li>數字是不是挑過種子：5 個種子事先固定（20261222 到 20261226），全部列出，沒有挑</li><li>Pi 帶去學校怎麼辦：Pi 留在家裡，經 Tunnel 連線</li><li>改善後為什麼整體等待變長：推測是 4 時相、固定週期從 87 秒變 121 秒，沒另外驗證</li></ul></aside>
