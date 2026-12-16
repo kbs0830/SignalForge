@@ -219,8 +219,8 @@ impl FacilityGeom {
 
     /// 一台自行車要多往道路外側偏多少才會落在畫出來的自行車道上。
     ///
-    /// 核心模型在路口內走自行車專用動線（比車道中心再往外 `BIKE_SHIFT_M`），但進口與出口段只偏 `LATERAL_DRAW_M`，
-    /// 如果照原樣畫，車一進路口就橫跳 2.75 m。這裡只修畫面位置，不影響任何模擬數字。
+    /// 舊版核心在路口內走自行車專用動線、進出口段只偏 `LATERAL_DRAW_M`，車一進路口會橫跳，所以畫面要補償。
+    /// 現在核心的 `snapshot` 在進口、路口內、出口都把自行車畫在專用道中心線上，這裡固定回傳 0。
     pub fn bike_shift(&self, _pos: P, _heading_deg: f64, _drive_left: bool) -> P {
         // 核心模型現在直接把自行車畫在專用道中心線上（進口、路口內、出口連續），畫面不必再補償
         [0.0, 0.0]
@@ -294,18 +294,17 @@ mod tests {
     }
 
     #[test]
-    fn 自行車在路口內不偏移在進口段往外偏() {
+    fn 自行車畫面位置由核心連續給出_畫面不再補償() {
         let (g, _) = geom("nl_protected_intersection");
         // 路口內：自行車道中心線上的點
         let [a, b] = g.bike_cross[0];
         let mid = [(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0];
         let h = (b[1] - a[1]).atan2(b[0] - a[0]).to_degrees();
         assert_eq!(g.bike_shift(mid, h, false), [0.0, 0.0]);
-        // 進口段：離開自行車道的點要偏 2.75 m
+        // 進口段：核心已把自行車畫在專用道上，畫面補償為 0
         let d = g.bike_paths[0][0];
         let far = [d[0] + 1.0, d[1] + 1.0];
-        let s = g.bike_shift(far, h, false);
-        assert!((s[0].hypot(s[1]) - BIKE_SHIFT_M).abs() < 1e-9);
+        assert_eq!(g.bike_shift(far, h, false), [0.0, 0.0]);
     }
 
     #[test]
