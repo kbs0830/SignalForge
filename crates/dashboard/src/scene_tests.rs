@@ -6,7 +6,7 @@
 use std::collections::HashMap;
 
 use signalforge_shared::api::{ArmDeparture, LiveState};
-use signalforge_shared::geo::{Arm, Dest, Junction, Layout, Link, MoveSet, lane_count};
+use signalforge_shared::geo::{Arm, ArmSet, Dest, Junction, Layout, Link, MoveSet, lane_count};
 use signalforge_shared::sim::{Interchange, ReleaseSignal, SimConfig};
 use signalforge_shared::types::Scenario;
 
@@ -57,7 +57,7 @@ impl Backend {
         self.seq += 1;
         let mut st = live(self.seq, 0, vec![]);
         for j in Junction::ALL {
-            st.intersections[j.index()].release = Self::release(t, j);
+            st.intersections[j.index()].release = Self::release(t, j).arms();
         }
         st.server_ms = u64::from(self.seq) * 1000;
         for j in Junction::ALL {
