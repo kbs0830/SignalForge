@@ -22,59 +22,138 @@ fn delay_noise(a: f64, b: f64) -> f64 {
 /// 衝突差距要到 2 次以上才算有差（次數小，差 1 次是雜訊）。
 const CONFLICT_NOISE: u32 = 1;
 
+/// 差距句：`flat` 表示資料夠了但看不出差別。
+#[derive(Debug, Clone, PartialEq)]
+pub struct Gap {
+    pub text: String,
+    pub flat: bool,
+}
+
+/// `subject`：這一組主要看哪一類車（空字串＝全部車輛，「機車」＝只看機車，數字也要是機車的）。
 pub fn gap_sentence(
+    subject: &str,
     name_a: &str,
     name_b: &str,
     a: &Tally,
     b: &Tally,
     t_s: f64,
     same_flow: bool,
-) -> String {
+) -> Gap {
     let prefix = if same_flow {
         ""
     } else {
         "兩邊車流不同，數字不能直接比。"
     };
     if t_s < MIN_T_S || a.passed < MIN_PASSED || b.passed < MIN_PASSED {
-        return format!("{prefix}資料還不夠，再跑一會兒才有意義。");
+        return Gap {
+            text: format!("{prefix}資料還不夠，再跑一會兒才有意義。"),
+            flat: false,
+        };
     }
     let dd = a.delay_s - b.delay_s; // 正：A 等比較久
     let delay_diff = dd.abs() > delay_noise(a.delay_s, b.delay_s);
     let dc = i64::from(a.conflicts) - i64::from(b.conflicts); // 正：A 衝突比較多
     let conf_diff = dc.unsigned_abs() > u64::from(CONFLICT_NOISE);
     if !delay_diff && !conf_diff {
-        return format!("{prefix}到目前為止看不出差別。");
+        return Gap {
+            text: format!("{prefix}到目前為止{}看不出差別。", about(subject)),
+            flat: true,
+        };
     }
     // 等得比較少的一邊
     let wait_win = if dd < 0.0 { name_a } else { name_b };
     // 衝突比較少的一邊
     let conf_win = if dc < 0 { name_a } else { name_b };
+    let (wait_who, conf_who) = if subject.is_empty() {
+        (String::new(), "衝突".to_string())
+    } else {
+        (format!("的{subject}"), format!("涉及{subject}的衝突"))
+    };
     let body = match (delay_diff, conf_diff) {
         (true, true) if wait_win == conf_win => format!(
-            "到目前為止，{wait_win}平均少等 {:.1} 秒，衝突少 {} 次",
+            "到目前為止，{wait_win}{wait_who}平均少等 {:.1} 秒，{conf_who}少 {} 次",
             dd.abs(),
             dc.unsigned_abs()
         ),
         (true, true) => format!(
-            "到目前為止，{wait_win}平均少等 {:.1} 秒，但{conf_win}衝突少 {} 次",
+            "到目前為止，{wait_win}{wait_who}平均少等 {:.1} 秒，但{conf_win}{conf_who}少 {} 次",
             dd.abs(),
             dc.unsigned_abs()
         ),
         (true, false) => format!(
-            "到目前為止，{wait_win}平均少等 {:.1} 秒，衝突差不多",
+            "到目前為止，{wait_win}{wait_who}平均少等 {:.1} 秒，{conf_who}差不多",
             dd.abs()
         ),
         (false, _) => format!(
-            "到目前為止，{conf_win}衝突少 {} 次，平均等待差不多",
-            dc.unsigned_abs()
+            "到目前為止，{conf_win}{conf_who}少 {} 次，{}平均等待差不多",
+            dc.unsigned_abs(),
+            if subject.is_empty() {
+                String::new()
+            } else {
+                format!("{subject}的")
+            }
         ),
     };
-    format!("{prefix}{body}。")
+    Gap {
+        text: format!("{prefix}{body}。"),
+        flat: false,
+    }
+}
+
+fn about(subject: &str) -> String {
+    if subject.is_empty() {
+        String::new()
+    } else {
+        format!("，{subject}的平均等待與衝突")
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn gs(a: &str, b: &str, x: &Tally, y: &Tally, t: f64, same: bool) -> String {
+        gap_sentence("", a, b, x, y, t, same).text
+    }
+
+    #[test]
+    fn 機車那一組的句子與平手原因() {
+        let m = |p, d, c| Tally {
+            passed: p,
+            delay_s: d,
+            conflicts: c,
+        };
+        let g = gap_sentence(
+            "機車",
+            "兩段式",
+            "直接左轉",
+            &m(60, 12.4, 1),
+            &m(60, 12.0, 1),
+            300.0,
+            true,
+        );
+        assert!(
+            g.flat && g.text.contains("機車的平均等待與衝突"),
+            "{}",
+            g.text
+        );
+        let g = gap_sentence(
+            "機車",
+            "兩段式",
+            "直接左轉",
+            &m(60, 20.0, 4),
+            &m(60, 12.0, 0),
+            300.0,
+            true,
+        );
+        assert!(!g.flat);
+        assert!(
+            g.text.contains("直接左轉的機車平均少等 8.0 秒")
+                && g.text.contains("涉及機車的衝突少 4 次"),
+            "{}",
+            g.text
+        );
+    }
 
     fn t(passed: u32, delay_s: f64, conflicts: u32) -> Tally {
         Tally {
@@ -86,21 +165,21 @@ mod tests {
 
     #[test]
     fn 資料不足() {
-        let s = gap_sentence("甲", "乙", &t(5, 3.0, 0), &t(40, 9.0, 0), 200.0, true);
+        let s = gs("甲", "乙", &t(5, 3.0, 0), &t(40, 9.0, 0), 200.0, true);
         assert!(s.contains("資料還不夠"), "{s}");
-        let s = gap_sentence("甲", "乙", &t(50, 3.0, 0), &t(40, 9.0, 0), 30.0, true);
+        let s = gs("甲", "乙", &t(50, 3.0, 0), &t(40, 9.0, 0), 30.0, true);
         assert!(s.contains("資料還不夠"), "{s}");
     }
 
     #[test]
     fn 平手在雜訊內() {
-        let s = gap_sentence("甲", "乙", &t(60, 10.0, 3), &t(58, 10.4, 4), 300.0, true);
+        let s = gs("甲", "乙", &t(60, 10.0, 3), &t(58, 10.4, 4), 300.0, true);
         assert!(s.contains("看不出差別"), "{s}");
     }
 
     #[test]
     fn 甲比較好() {
-        let s = gap_sentence(
+        let s = gs(
             "專用道",
             "共用",
             &t(60, 8.0, 1),
@@ -113,7 +192,7 @@ mod tests {
 
     #[test]
     fn 乙比較好要照實寫反向() {
-        let s = gap_sentence(
+        let s = gs(
             "專用道",
             "共用",
             &t(60, 14.2, 4),
@@ -126,24 +205,24 @@ mod tests {
 
     #[test]
     fn 各有勝負() {
-        let s = gap_sentence("甲", "乙", &t(60, 8.0, 6), &t(58, 14.0, 1), 300.0, true);
+        let s = gs("甲", "乙", &t(60, 8.0, 6), &t(58, 14.0, 1), 300.0, true);
         assert!(s.contains("甲平均少等 6.0 秒，但乙衝突少 5 次"), "{s}");
     }
 
     #[test]
     fn 只有一項有差() {
-        let s = gap_sentence("甲", "乙", &t(60, 8.0, 2), &t(58, 14.0, 2), 300.0, true);
+        let s = gs("甲", "乙", &t(60, 8.0, 2), &t(58, 14.0, 2), 300.0, true);
         assert!(s.contains("衝突差不多"), "{s}");
-        let s = gap_sentence("甲", "乙", &t(60, 10.0, 0), &t(58, 10.2, 5), 300.0, true);
+        let s = gs("甲", "乙", &t(60, 10.0, 0), &t(58, 10.2, 5), 300.0, true);
         assert!(s.contains("乙") || s.contains("甲衝突少 5 次"), "{s}");
         assert!(s.contains("平均等待差不多"), "{s}");
     }
 
     #[test]
     fn 兩邊車流不同要先講() {
-        let s = gap_sentence("甲", "乙", &t(60, 8.0, 1), &t(58, 14.2, 4), 300.0, false);
+        let s = gs("甲", "乙", &t(60, 8.0, 1), &t(58, 14.2, 4), 300.0, false);
         assert!(s.starts_with("兩邊車流不同，數字不能直接比。"), "{s}");
-        let s = gap_sentence("甲", "乙", &t(1, 8.0, 1), &t(58, 14.2, 4), 300.0, false);
+        let s = gs("甲", "乙", &t(1, 8.0, 1), &t(58, 14.2, 4), 300.0, false);
         assert!(s.starts_with("兩邊車流不同"), "{s}");
     }
 }

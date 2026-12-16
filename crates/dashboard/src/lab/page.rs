@@ -16,7 +16,7 @@ use super::fields::CiteBox;
 use super::form_ui::CustomForm;
 use super::gap::{Tally, gap_sentence};
 use super::headline::{Claim, headline, headline_scenarios};
-use super::pairs::{PRESETS, Peak, TPL_GROUPS, template_label};
+use super::pairs::{Focus, PRESETS, Peak, TPL_GROUPS, preset, template_label};
 use super::runner::{AliveSv, Cmp, run_scenarios};
 use super::runtime::{Live, SideLive, SimCtl, drop_sim};
 use super::sources::tpl_key;
@@ -95,9 +95,9 @@ pub fn LabPage() -> impl IntoView {
     view! {
         <div class="min-h-dvh">
             <LabHeader />
-            <main class="mx-auto flex max-w-[1600px] flex-col gap-12 px-4 pb-16 pt-6 sm:px-6">
+            <main class="mx-auto flex max-w-[1600px] flex-col gap-12 px-4 pb-16 pt-3 sm:px-6 sm:pt-6">
                 <section class="blk" aria-labelledby="lab-compare">
-                    <h2 id="lab-compare" class="blk-title">
+                    <h2 id="lab-compare" class="blk-title max-sm:sr-only">
                         "同一批車，兩種設計"
                     </h2>
                     <PresetRow ctl=ctl />
@@ -106,7 +106,7 @@ pub fn LabPage() -> impl IntoView {
                     <GapStrip ctl=ctl />
                     <LegendLine ctl=ctl />
                 </section>
-                <Conclusion results=results status=head_status />
+                <Conclusion results=results status=head_status peak=ctl.peak />
                 <Folds ctl=ctl results=results />
             </main>
         </div>
@@ -117,7 +117,11 @@ pub fn LabPage() -> impl IntoView {
 
 #[component]
 fn PresetRow(ctl: SimCtl) -> impl IntoView {
-    let btn = move |(id, label): (&'static str, &'static str)| {
+    let pick = move |id: &'static str| {
+        ctl.preset.set(id);
+        ctl.select();
+    };
+    let btn = move |id: &'static str, label: &'static str| {
         view! {
             <button
                 type="button"
@@ -129,10 +133,7 @@ fn PresetRow(ctl: SimCtl) -> impl IntoView {
                     }
                 }
                 aria-pressed=move || (ctl.preset.get() == id).to_string()
-                on:click=move |_| {
-                    ctl.preset.set(id);
-                    ctl.select();
-                }
+                on:click=move |_| pick(id)
             >
                 {label}
             </button>
@@ -140,9 +141,36 @@ fn PresetRow(ctl: SimCtl) -> impl IntoView {
     };
     view! {
         <div class="mt-3">
-            <div class="grid grid-cols-1 gap-2 sm:grid-cols-2 xl:grid-cols-4">
-                {PRESETS.iter().copied().map(btn).collect_view()}
+            // 手機：一個下拉選單，省掉七顆直排的按鈕
+            <select
+                class="field w-full sm:hidden"
+                aria-label="要比什麼"
+                prop:value=move || ctl.preset.get()
+                on:change=move |ev| {
+                    let v = event_target_value(&ev);
+                    if let Some(p) = PRESETS.iter().find(|p| p.id == v) {
+                        pick(p.id);
+                    }
+                }
+            >
+                {PRESETS
+                    .iter()
+                    .map(|p| view! { <option value=p.id>{p.label}</option> })
+                    .collect_view()}
+                {move || {
+                    (ctl.preset.get() == "form")
+                        .then(|| view! { <option value="form">"自己設計的路口"</option> })
+                }}
+            </select>
+            <div class="hidden grid-cols-2 gap-2 sm:grid xl:grid-cols-4">
+                {PRESETS.iter().map(|p| btn(p.id, p.label)).collect_view()}
             </div>
+            <p class="mt-3 text-body">
+                {move || {
+                    preset(ctl.preset.get())
+                        .map_or("自己設計的路口放在右邊，和左邊原本的路口比。", |p| p.blurb)
+                }}
+            </p>
             {move || (ctl.preset.get() == "custom").then(|| view! { <PickTwo ctl=ctl /> })}
             {move || {
                 ctl.err.get().map(|e| view! { <p role="alert" class="strip strip-red mt-3">{e}</p> })
@@ -231,43 +259,53 @@ fn ControlRow(ctl: SimCtl) -> impl IntoView {
         }
     };
     view! {
-        <div class="mt-5 flex flex-wrap items-end gap-x-8 gap-y-3">
-            <div>
-                <p class="note mb-1">"車流"</p>
+        <div class="mt-3 flex flex-wrap items-end gap-x-8 gap-y-2 sm:mt-5 sm:gap-y-3">
+            <div class="max-sm:w-full">
+                <p class="note mb-1 max-sm:hidden">"車流"</p>
                 <div class="sw-group" role="group" aria-label="車流">
                     {Peak::ALL.into_iter().map(peak_btn).collect_view()}
                 </div>
             </div>
-            <div>
-                <p class="note mb-1">"速度"</p>
-                <div class="sw-group" role="group" aria-label="速度">
-                    {speed_btn("1×", 1.0)} {speed_btn("4×", 4.0)} {speed_btn("16×", 16.0)}
+            <div class="flex flex-wrap items-end gap-2 sm:gap-x-8">
+                <div>
+                    <p class="note mb-1 max-sm:hidden">"速度"</p>
+                    <div class="sw-group" role="group" aria-label="速度">
+                        {speed_btn("1×", 1.0)} {speed_btn("4×", 4.0)} {speed_btn("16×", 16.0)}
+                    </div>
                 </div>
-            </div>
-            <div class="flex flex-wrap gap-2">
-                <button
-                    type="button"
-                    class="quiet"
-                    aria-pressed=move || ctl.paused.get().to_string()
-                    on:click=move |_| ctl.paused.update(|p| *p = !*p)
-                >
-                    {move || if ctl.paused.get() { "繼續" } else { "暫停" }}
-                </button>
-                <button type="button" class="quiet" on:click=move |_| ctl.reload()>
-                    "重來"
-                </button>
-                <button
-                    type="button"
-                    class="quiet"
-                    disabled=move || ctl.view.get().is_default()
-                    on:click=move |_| gesture::reset(ctl.canvas_a.get_untracked(), ctl.view)
-                >
-                    "回到預設視角"
-                </button>
+                <div class="flex flex-wrap gap-2">
+                    <button
+                        type="button"
+                        class="quiet max-sm:!px-3"
+                        aria-pressed=move || ctl.paused.get().to_string()
+                        on:click=move |_| ctl.paused.update(|p| *p = !*p)
+                    >
+                        {move || if ctl.paused.get() { "繼續" } else { "暫停" }}
+                    </button>
+                    <button type="button" class="quiet max-sm:!px-3" on:click=move |_| ctl.reload()>
+                        "重來"
+                    </button>
+                    // 手機上只有縮放或平移過才出現，省一排空間
+                    <button
+                        type="button"
+                        class=move || {
+                            if ctl.view.get().is_default() {
+                                "quiet max-sm:hidden"
+                            } else {
+                                "quiet max-sm:!px-3"
+                            }
+                        }
+                        disabled=move || ctl.view.get().is_default()
+                        on:click=move |_| gesture::reset(ctl.canvas_a.get_untracked(), ctl.view)
+                    >
+                        "回到預設視角"
+                    </button>
+                </div>
             </div>
         </div>
         <p class="note mt-2">
-            "離峰＝模板流量 ×0.5、尖峰＝×1.3，是假設的倍率，不是實測；兩邊同一個種子、同一組車流、同步的模擬時間。"
+            "離峰＝模板流量 ×0.5、尖峰＝×1.3，是假設的倍率，不是實測。"
+            <span class="max-sm:hidden">"兩邊同一個種子、同一組車流、同步的模擬時間。"</span>
         </p>
     }
 }
@@ -296,13 +334,35 @@ fn SideView(ctl: SimCtl, idx: usize) -> impl IntoView {
         ("B", COLOR_B, ctl.canvas_b)
     };
     let name = move || ctl.titles.with(|t| t.names[idx].clone());
-    let kpi = move |label: &'static str, unit: &'static str, f: fn(&SideLive) -> String| {
+    // 數字列：機車那一組換成機車的指標，其餘看全部車輛
+    let kpi = move |n: usize| {
+        let focus = ctl.titles.with(|t| t.focus);
+        let (label, unit): (&'static str, &'static str) = match (focus, n) {
+            (Focus::All, 0) => ("已通過", "輛"),
+            (Focus::All, 1) => ("平均延滯", "秒"),
+            (Focus::All, 2) => ("目前排隊", "輛"),
+            (Focus::All, _) => ("衝突", "次"),
+            (Focus::Moto, 0) => ("機車數", "輛"),
+            (Focus::Moto, 1) => ("機車平均延滯", "秒"),
+            (Focus::Moto, 2) => ("機車排隊", "輛"),
+            (Focus::Moto, _) => ("涉機車衝突", "次"),
+        };
+        let val = move |s: &SideLive| match (focus, n) {
+            (Focus::All, 0) => s.passed.to_string(),
+            (Focus::All, 1) => format!("{:.1}", s.delay_s),
+            (Focus::All, 2) => s.queue.to_string(),
+            (Focus::All, _) => s.conflicts.to_string(),
+            (Focus::Moto, 0) => s.moto_n.to_string(),
+            (Focus::Moto, 1) => format!("{:.1}", s.moto_delay_s),
+            (Focus::Moto, 2) => s.moto_queue.to_string(),
+            (Focus::Moto, _) => s.moto_conflicts.to_string(),
+        };
         view! {
             <div class="kpi">
                 <p class="kpi-label">{label}</p>
                 <p>
                     <span class="kpi-val">
-                        {move || ctl.live.with(|l| l.as_ref().map_or_else(|| "—".to_string(), |l| f(&side_of(l, idx))))}
+                        {move || ctl.live.with(|l| l.as_ref().map_or_else(|| "—".to_string(), |l| val(&side_of(l, idx))))}
                     </span>
                     <span class="kpi-unit">{unit}</span>
                 </p>
@@ -326,10 +386,7 @@ fn SideView(ctl: SimCtl, idx: usize) -> impl IntoView {
                 ></canvas>
             </div>
             <div class="mt-3 grid grid-cols-2 gap-x-4 gap-y-3 sm:grid-cols-4">
-                {kpi("已通過", "輛", |s| s.passed.to_string())}
-                {kpi("平均延滯", "秒", |s| format!("{:.1}", s.delay_s))}
-                {kpi("目前排隊", "輛", |s| s.queue.to_string())}
-                {kpi("衝突", "次", |s| s.conflicts.to_string())}
+                {move || (0..4).map(kpi).collect_view()}
             </div>
         </div>
     }
@@ -338,19 +395,38 @@ fn SideView(ctl: SimCtl, idx: usize) -> impl IntoView {
 /// 目前差距：由兩邊即時數字算出的一句話。
 #[component]
 fn GapStrip(ctl: SimCtl) -> impl IntoView {
-    let text = move || {
+    let gap = move || {
         let t = ctl.titles.get();
         let (live_t, a, b) = ctl.live.with(|l| {
             l.map_or((0.0, Tally::default(), Tally::default()), |l| {
-                (l.t, l.a.tally(), l.b.tally())
+                (l.t, l.a.tally(t.focus), l.b.tally(t.focus))
             })
         });
-        gap_sentence(&t.names[0], &t.names[1], &a, &b, live_t, t.same_flow)
+        let subject = if t.focus == Focus::Moto { "機車" } else { "" };
+        gap_sentence(
+            subject,
+            &t.names[0],
+            &t.names[1],
+            &a,
+            &b,
+            live_t,
+            t.same_flow,
+        )
+    };
+    // 資料夠了卻看不出差別時，補上模型文件寫的原因
+    let why = move || {
+        let flat = gap().flat;
+        preset(ctl.preset.get())
+            .map(|p| p.why_flat)
+            .filter(|w| flat && !w.is_empty())
     };
     view! {
-        <p class="strip mt-6 text-lead font-bold" role="status" aria-live="off">
-            {text}
-        </p>
+        <div class="mt-6">
+            <p class="strip text-lead font-bold" role="status" aria-live="off">
+                {move || gap().text}
+            </p>
+            {move || why().map(|w| view! { <p class="note mt-2">{w}</p> })}
+        </div>
     }
 }
 
@@ -390,7 +466,11 @@ fn LegendLine(ctl: SimCtl) -> impl IntoView {
 // ---------------------------------------------------------------- 結論
 
 #[component]
-fn Conclusion(results: RwSignal<Vec<ScenarioResult>>, status: RwSignal<Cmp>) -> impl IntoView {
+fn Conclusion(
+    results: RwSignal<Vec<ScenarioResult>>,
+    status: RwSignal<Cmp>,
+    peak: RwSignal<Peak>,
+) -> impl IntoView {
     view! {
         <section class="blk" aria-labelledby="lab-conclusion">
             <h2 id="lab-conclusion" class="blk-title">
@@ -418,6 +498,19 @@ fn Conclusion(results: RwSignal<Vec<ScenarioResult>>, status: RwSignal<Cmp>) -> 
                 }
                 _ => ().into_any(),
             }}
+            // 上面的車流切到離峰或尖峰時，這裡的數字不會跟著變
+            <p class="note mt-3">
+                {move || match peak.get() {
+                    Peak::Normal => "結論用平常流量（×1.0）算。".to_string(),
+                    p => {
+                        format!(
+                            "上面的車流現在是{}（×{}），畫面和數字列用這個流量；這裡的結論仍然用平常流量（×1.0）算，不會跟著變。",
+                            p.label(),
+                            p.factor(),
+                        )
+                    }
+                }}
+            </p>
             {move || {
                 let h = results.with(|r| headline(r));
                 view! {
@@ -474,8 +567,14 @@ fn ClaimView(title: &'static str, claim: Option<Claim>) -> impl IntoView {
                         })
                         .collect_view();
                     let notes = c.notes.iter().map(|n| view! { <li>{n.clone()}</li> }).collect_view();
+                    let details = c
+                        .details
+                        .iter()
+                        .map(|d| view! { <li>{d.clone()}</li> })
+                        .collect_view();
                     view! {
                         <p class="mt-2 text-head font-bold">{c.text.clone()}</p>
+                        <ul class="mt-3 list-disc space-y-1 pl-5 text-body">{details}</ul>
                         <div class="mt-3">{rows}</div>
                         <ul class="note mt-3 list-disc space-y-1 pl-5">{notes}</ul>
                     }

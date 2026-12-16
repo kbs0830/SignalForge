@@ -466,13 +466,14 @@
   .lab-wrap {
     aspect-ratio: 16 / 10;
     width: 100%;
-    max-height: 44svh;
+    /* 視窗很高也不讓圖長高：高度上限固定，圖只依寬度與比例決定 */
+    max-height: min(44svh, 520px);
     background: #d2d8cf;
   }
   @media (max-width: 639px) {
     .lab-wrap {
-      aspect-ratio: 1 / 1;
-      max-height: none;
+      aspect-ratio: 4 / 3;
+      max-height: 320px;
     }
   }
 

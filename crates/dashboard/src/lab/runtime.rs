@@ -9,11 +9,12 @@ use std::sync::atomic::AtomicBool;
 use leptos::html;
 use leptos::prelude::*;
 use signalforge_shared::lab::LabSim;
+use signalforge_shared::lab::map::VehicleKind;
 use signalforge_shared::lab::micro::LabFrame;
 
 use super::form::SpecForm;
 use super::gap::Tally;
-use super::pairs::{self, DEFAULT_PRESET, LIVE_SEED, Peak, Side};
+use super::pairs::{self, DEFAULT_PRESET, Focus, LIVE_SEED, Peak, Side};
 use super::raf;
 use super::render::{FLASH_MS, Flash, Present, RScene, conflict_spot};
 use crate::anim::perf_now;
@@ -85,14 +86,27 @@ pub struct SideLive {
     pub delay_s: f64,
     pub queue: usize,
     pub conflicts: u32,
+    /// 機車：到目前為止進入的車數、平均延滯、目前停著的數量、涉及機車的衝突次數。
+    pub moto_n: u32,
+    pub moto_delay_s: f64,
+    pub moto_queue: usize,
+    pub moto_conflicts: u32,
 }
 
 impl SideLive {
-    pub fn tally(&self) -> Tally {
-        Tally {
-            passed: self.passed,
-            delay_s: self.delay_s,
-            conflicts: self.conflicts,
+    /// 差距句用的累計數字：機車那一組只算機車。
+    pub fn tally(&self, focus: Focus) -> Tally {
+        match focus {
+            Focus::All => Tally {
+                passed: self.passed,
+                delay_s: self.delay_s,
+                conflicts: self.conflicts,
+            },
+            Focus::Moto => Tally {
+                passed: self.moto_n,
+                delay_s: self.moto_delay_s,
+                conflicts: self.moto_conflicts,
+            },
         }
     }
 }
@@ -120,6 +134,8 @@ pub struct Titles {
     pub names: [String; 2],
     pub same_flow: bool,
     pub present: [Present; 2],
+    /// 這一組主要看哪一類車（決定數字列與差距句看什麼）。
+    pub focus: Focus,
 }
 
 /// 頁面上所有與模擬有關的 signal 與執行期狀態（全部 `Copy`，可直接搬進閉包）。
@@ -229,6 +245,8 @@ impl SimCtl {
                 }
             }
             titles.same_flow = (vph[0] - vph[1]).abs() < 1e-6;
+            titles.focus =
+                pairs::preset(self.preset.get_untracked()).map_or(Focus::All, |p| p.focus);
             r.reset_stats();
         });
         self.err.set(err);
@@ -313,11 +331,22 @@ impl SimCtl {
                 && let (Some(fa), Some(fb)) = (a.frame.as_ref(), b.frame.as_ref())
             {
                 r.last_live = ts;
-                let side = |o: &One, fr: &LabFrame| SideLive {
-                    passed: fr.finished,
-                    delay_s: o.sim.metrics().mean_delay_s,
-                    queue: fr.vehicles.iter().filter(|v| v.speed < 0.5).count(),
-                    conflicts: fr.conflicts,
+                let side = |o: &One, fr: &LabFrame| {
+                    let m = o.sim.metrics();
+                    SideLive {
+                        passed: fr.finished,
+                        delay_s: m.mean_delay_s,
+                        queue: fr.vehicles.iter().filter(|v| v.speed < 0.5).count(),
+                        conflicts: fr.conflicts,
+                        moto_n: m.n_moto as u32,
+                        moto_delay_s: m.delay_moto_s,
+                        moto_queue: fr
+                            .vehicles
+                            .iter()
+                            .filter(|v| v.kind == VehicleKind::Motorcycle && v.speed < 0.5)
+                            .count(),
+                        moto_conflicts: fr.conflicts_by_kind[1],
+                    }
                 };
                 let live = Live {
                     t: fa.t,
@@ -382,7 +411,7 @@ mod tests {
 
     #[test]
     fn 全部預設組跑二十秒不出錯() {
-        for (id, _) in PRESETS.iter().filter(|(i, _)| *i != "custom") {
+        for id in PRESETS.iter().map(|p| p.id).filter(|i| *i != "custom") {
             let (a, b) = build_preset(id).unwrap();
             for s in [a, b] {
                 let mut sim = LabSim::new(&s.map, &s.demand, LIVE_SEED).unwrap();
