@@ -119,12 +119,18 @@ impl HttpJwksSource {
 ///
 /// ureq 3 預設的 TLS 是 rustls；我們只開了 `native-tls` 功能，所以一定要明確指定，
 /// 否則一連 https 就 panic（2026-12-15 正式站實際發生：後台登入後一律 404）。
+///
+/// 根憑證也要明確指定用作業系統的（`PlatformVerifier`）。ureq 3 的預設是內附的 Mozilla 清單（`WebPki`），
+/// 搭配 native-tls 時會關掉系統內建的根憑證、只認那份清單；Windows 替 Cloudflare 組出來的憑證鏈，
+/// 收尾的根不在清單裡，就回「unable to find any user-specified roots in the final cert chain」，
+/// JWKS 抓不到，後台登入後一律被拒（2026-12-16 正式站實際發生，底下有要連網的測試可重現）。
 fn jwks_agent() -> ureq::Agent {
     ureq::Agent::config_builder()
         .timeout_global(Some(FETCH_TIMEOUT))
         .tls_config(
             ureq::tls::TlsConfig::builder()
                 .provider(ureq::tls::TlsProvider::NativeTls)
+                .root_certs(ureq::tls::RootCerts::PlatformVerifier)
                 .build(),
         )
         .build()
@@ -851,5 +857,22 @@ mod tests {
             .expect_err("沒人聽的埠應該連不上");
         let msg = err.to_string();
         assert!(!msg.contains("provider"), "TLS 設定有誤：{msg}");
+    }
+
+    /// 要連網，平常不跑：`cargo test -p signalforge-controller cloudflare_access -- --ignored`。
+    ///
+    /// 2026-12-16 正式站：根憑證沒指定時 ureq 用內附的 Mozilla 清單，Windows 的 schannel 回
+    /// 「unable to find any user-specified roots in the final cert chain」，JWKS 抓不到，後台登入後一律被拒。
+    /// 這裡連一個不存在的團隊網域，只看 TLS 過不過；HTTP 狀態碼（例如 404）不算失敗。
+    #[test]
+    #[ignore = "要連網"]
+    fn jwks_客戶端連得上_cloudflare_access() {
+        let res = jwks_agent()
+            .get("https://example.cloudflareaccess.com/cdn-cgi/access/certs")
+            .call();
+        match res {
+            Ok(_) | Err(ureq::Error::StatusCode(_)) => {}
+            Err(e) => panic!("TLS 或連線失敗：{e}"),
+        }
     }
 }
