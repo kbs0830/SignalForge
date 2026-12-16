@@ -58,8 +58,6 @@ pub const YELLOW: Rgb = (0xF6, 0xC2, 0x1C);
 pub const GREEN: Rgb = (0x1F, 0xA8, 0x5B);
 pub const AMB_RED: Rgb = (255, 59, 78);
 pub const AMB_BLUE: Rgb = (59, 130, 246);
-pub const W_COLOR: Rgb = (56, 189, 248);
-pub const E_COLOR: Rgb = (251, 146, 60);
 
 pub fn rgba((r, g, b): Rgb, a: f64) -> String {
     format!("rgba({r},{g},{b},{a:.3})")

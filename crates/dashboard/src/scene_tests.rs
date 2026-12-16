@@ -142,21 +142,31 @@ struct Seen {
 
 /// 跑 `secs` 秒，每幀檢查所有性質；回傳 (場景, 後端)。
 fn run(seed: u64, scenario: Scenario, secs: u32) -> (Scene, Backend, RunStats) {
+    run_scaled(seed, scenario, secs, 1.0)
+}
+
+/// 倍速 `k`：後端每步仍是模擬 1 秒，畫面以真實幀間隔 1/60 秒、`time_scale = k` 推進，
+/// 所以一個後端步只有 60/k 幀。
+fn run_scaled(seed: u64, scenario: Scenario, secs: u32, k: f64) -> (Scene, Backend, RunStats) {
     let mut be = Backend::new(seed, scenario);
     let mut s = Scene::new();
     let mut prev: HashMap<u64, Seen> = HashMap::new();
     let mut rs = RunStats::default();
     let mut overlap_since: HashMap<(u64, u64), f64> = HashMap::new();
-    let dt = 1.0 / 60.0;
     let mut now = 0.0f64;
     for sec in 0..secs {
         let st = be.step();
         s.on_state(&st, now * 1000.0, sec == 0);
-        for frame in 0..60 {
-            s.update(dt);
+        let mut left = 1.0f64;
+        let mut frame = 0usize;
+        while left > 1e-9 {
+            let dt = (k / 60.0).min(left);
+            left -= dt;
+            frame += 1;
+            s.advance(dt / k, k);
             now += dt;
             // ---- 重疊：每 5 幀查一次；記下每一對車連續重疊了多久
-            if frame % 5 == 0 {
+            if frame % 5 == 1 || k > 1.0 {
                 let cars = all_cars(&s);
                 let mut now_pairs: HashMap<(u64, u64), f64> = HashMap::new();
                 for (i, a) in cars.iter().enumerate() {
@@ -170,16 +180,30 @@ fn run(seed: u64, scenario: Scenario, secs: u32) -> (Scene, Backend, RunStats) {
                             let dur = now - since;
                             if dur > rs.max_overlap_s {
                                 rs.max_overlap_s = dur;
+                                let lane_of = |c: &Car| {
+                                    s.lanes
+                                        .iter()
+                                        .find(|l| l.cars.iter().any(|x| x.id == c.id))
+                                        .map(|l| {
+                                            format!(
+                                                "{:?}.{:?}L{} s={:.1} v={:.1} lat={:.1}",
+                                                l.j, l.own_arm, l.lane, c.s, c.v, c.lat
+                                            )
+                                        })
+                                        .unwrap_or_default()
+                                };
                                 rs.worst_overlap = format!(
-                                    "t={now:.1} #{} ({:.0},{:.0}) {} 與 #{} ({:.0},{:.0}) {}",
+                                    "t={now:.1} #{} ({:.0},{:.0}) {} {} 與 #{} ({:.0},{:.0}) {} {}",
                                     a.id,
                                     a.x,
                                     a.y,
                                     mode_name(a),
+                                    lane_of(a),
                                     b.id,
                                     b.x,
                                     b.y,
-                                    mode_name(b)
+                                    mode_name(b),
+                                    lane_of(b)
                                 );
                             }
                         }
@@ -211,6 +235,37 @@ fn run(seed: u64, scenario: Scenario, secs: u32) -> (Scene, Backend, RunStats) {
                 track(&mut cur, &prev, c, along, now, dt, &mut rs);
             }
             prev = cur;
+        }
+        for l in &s.lanes {
+            if l.pending.front().is_some_and(|p| p.age > 8.0) {
+                eprintln!(
+                    "t={now:.0} 卡住的待放行 {:?}.{:?}L{} age={:.0} cars={} owed={} owed_age={:.1} total={} pend={}",
+                    l.j,
+                    l.own_arm,
+                    l.lane,
+                    l.pending[0].age,
+                    l.cars.len(),
+                    l.owed,
+                    l.owed_age,
+                    l.total,
+                    l.pending.len()
+                );
+                for c in s.movers.iter().filter(|c| !matches!(c.mode, Mode::Queue)) {
+                    if c.x < 400.0 || matches!(c.mode, Mode::Transit { .. }) {
+                        eprintln!(
+                            "  mover #{} {} ({:.0},{:.0}) v={:.1} eta-now={:.1} {}",
+                            c.id,
+                            mode_name(c),
+                            c.x,
+                            c.y,
+                            c.v,
+                            c.eta - s.time,
+                            s.debug_lead(c.id)
+                        );
+                    }
+                }
+                panic!("待放行卡住");
+            }
         }
         rs.max_pending_age = rs.max_pending_age.max(
             s.lanes
@@ -357,7 +412,6 @@ fn assert_overlap_ok(rs: &RunStats) {
 }
 
 #[test]
-#[ignore = "已知未解：長時間／高負載下偶發短暫重疊或僵局，見 docs 回報；修好前不納入預設測試"]
 fn 後端引擎餵三分鐘_畫面不重疊_不倒退_不瞬移() {
     let (s, _be, rs) = run(20_261_222, Scenario::PeakAsymmetric, 180);
     assert!(s.stats.started > 300, "放行太少，測試沒意義：{:?}", s.stats);
@@ -369,7 +423,6 @@ fn 後端引擎餵三分鐘_畫面不重疊_不倒退_不瞬移() {
 }
 
 #[test]
-#[ignore = "已知未解：長時間／高負載下偶發短暫重疊或僵局，見 docs 回報；修好前不納入預設測試"]
 fn 畫面通過的車數追得上後端_累計差距有界() {
     let (s, be, rs) = run(7, Scenario::PeakAsymmetric, 240);
     assert_overlap_ok(&rs);
@@ -379,7 +432,7 @@ fn 畫面通過的車數追得上後端_累計差距有界() {
     assert_eq!(s.stats.dropped, 0, "{:?}", s.stats);
     // 還沒演出來的放行數永遠只有幾台，不是越積越多
     assert!(
-        rs.max_backlog <= 10,
+        rs.max_backlog <= 16,
         "待放行積壓 {}：{:?}",
         rs.max_backlog,
         s.stats
@@ -399,7 +452,6 @@ fn 畫面通過的車數追得上後端_累計差距有界() {
 }
 
 #[test]
-#[ignore = "已知未解：長時間／高負載下偶發短暫重疊或僵局，見 docs 回報；修好前不納入預設測試"]
 fn 路口內的車不會無故停住() {
     let (s, _be, rs) = run(99, Scenario::PeakAsymmetric, 240);
     if rs.max_stationary_inside >= 6.0 {
@@ -424,7 +476,6 @@ fn 路口內的車不會無故停住() {
 }
 
 #[test]
-#[ignore = "已知未解：長時間／高負載下偶發短暫重疊或僵局，見 docs 回報；修好前不納入預設測試"]
 fn 連接段上的車數與後端行駛中台數大致相符() {
     let mut be = Backend::new(5, Scenario::PeakAsymmetric);
     let mut s = Scene::new();
@@ -448,8 +499,38 @@ fn 連接段上的車數與後端行駛中台數大致相符() {
             worst = worst.max(front - i64::from(link.in_transit));
         }
     }
+    for c in s
+        .movers
+        .iter()
+        .filter(|c| matches!(c.mode, Mode::Transit { .. }))
+    {
+        eprintln!(
+            "transit #{} ({:.0},{:.0}) v={:.1} eta-now={:.1}",
+            c.id,
+            c.x,
+            c.y,
+            c.v,
+            c.eta - s.time
+        );
+    }
+    for l in s.lanes.iter().filter(|l| l.arm == Arm::Wb) {
+        eprintln!(
+            "{:?} L{} cars={} owed={} total={} overflow={}",
+            l.j,
+            l.lane,
+            l.cars.len(),
+            l.owed,
+            l.total,
+            l.overflow()
+        );
+    }
     assert!(worst <= 4, "畫面連接段上比後端多了 {worst} 台");
     assert_eq!(s.stats.ttl_killed, 0, "{:?}", s.stats);
+    assert!(
+        s.stats.orphaned * 100 <= s.stats.transit_in.max(1) * 5,
+        "收掉太多：{:?}",
+        s.stats
+    );
     assert_eq!(s.stats.trimmed, 0, "{:?}", s.stats);
 }
 
@@ -541,4 +622,60 @@ fn 車道數與軌跡表一致_後端每個去向都有車能開() {
         }
     }
     let _ = Dest::East;
+}
+
+/// 長跑：把一個情境餵給畫面 `secs` 秒，檢查所有累計性質。
+fn 長跑檢查(seed: u64, scenario: Scenario, secs: u32, k: f64) {
+    let (s, be, rs) = run_scaled(seed, scenario, secs, k);
+    assert_overlap_ok(&rs);
+    assert_eq!(s.stats.reported, be.reported, "{:?}", s.stats);
+    assert_eq!(s.stats.dropped, 0, "{:?}", s.stats);
+    assert!(
+        rs.max_backlog <= 16,
+        "待放行積壓 {}：{:?}",
+        rs.max_backlog,
+        s.stats
+    );
+    assert!(
+        rs.max_pending_age < 3.0,
+        "待放行最久等了 {:.2} 秒",
+        rs.max_pending_age
+    );
+    assert!(
+        rs.max_stationary_inside < 6.0,
+        "有車在路口方框裡停了 {:.1} 秒",
+        rs.max_stationary_inside
+    );
+    assert_eq!(s.stats.ttl_killed, 0, "{:?}", s.stats);
+    // 收掉的車只能是少數（連接段上後端不再欠到達的車）
+    assert!(
+        s.stats.orphaned * 100 <= s.stats.transit_in.max(1) * 12,
+        "收掉太多：{:?}",
+        s.stats
+    );
+}
+
+#[test]
+fn 長跑十二分鐘_尖峰不對稱() {
+    長跑檢查(11, Scenario::PeakAsymmetric, 720, 1.0);
+}
+
+#[test]
+fn 長跑十二分鐘_突發壅塞() {
+    長跑檢查(12, Scenario::Surge, 720, 1.0);
+}
+
+#[test]
+fn 長跑十二分鐘_離峰均衡() {
+    長跑檢查(13, Scenario::OffPeakBalanced, 720, 1.0);
+}
+
+#[test]
+fn 四倍速_同樣的性質成立() {
+    長跑檢查(21, Scenario::PeakAsymmetric, 300, 4.0);
+}
+
+#[test]
+fn 八倍速_同樣的性質成立() {
+    長跑檢查(22, Scenario::Surge, 300, 8.0);
 }

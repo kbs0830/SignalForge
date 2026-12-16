@@ -225,24 +225,6 @@ impl Path {
 }
 
 impl Path {
-    /// 兩條軌跡會不會實際重疊或交會（任兩點距離小於車身寬加餘裕）。路口裡只有這樣的兩條才需要互相讓。
-    pub fn conflicts_with(&self, other: &Path) -> bool {
-        const STEP: f64 = 6.0;
-        const R: f64 = CAR_W + 5.0;
-        let n = (self.len / STEP).ceil().max(1.0) as usize;
-        let m = (other.len / STEP).ceil().max(1.0) as usize;
-        let bs: Vec<(f64, f64)> = (0..=m)
-            .map(|k| {
-                let (x, y, _) = other.at(k as f64 * STEP);
-                (x, y)
-            })
-            .collect();
-        (0..=n).any(|i| {
-            let (x, y, _) = self.at(i as f64 * STEP);
-            bs.iter().any(|(bx, by)| (bx - x).hypot(by - y) < R)
-        })
-    }
-
     /// 同 `at`，但 `d < 0`（還在起點後面的車道上）時沿第一段往回延伸，不夾在起點。
     pub fn at_ext(&self, d: f64) -> (f64, f64, f64) {
         if d >= 0.0 {
