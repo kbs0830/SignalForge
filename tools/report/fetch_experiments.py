@@ -1,94 +1,141 @@
-"""從 controller 的 GET /api/experiments（只讀）取最新對照實驗，寫進 data.json 的 experiments 區塊。
-同一組（情境、配置、種子、時長）只取 id 最大的一筆，再對種子平均。
-用法：python3 fetch_experiments.py [網址，預設本機 8787]"""
+"""重產 data.json 裡由實驗結果算出來的區塊：experiments、leftphase、longrun、recover。
+
+來源（都是 repo 內有紀錄、已審過的）：
+  1. 對照實驗：正式站 GET /api/experiments（只讀），取實驗編號 45–64（2026-12-16 加入左轉專用時相、新到達率後在正式站重跑的 20 組）。
+     離線或網路不通時改用 --file 讀 docs/experiments/interchange-multiseed-2026-12-16-left-phase.json（同一批資料的原始備份）。
+  2. 彙整一律用 tools/experiments/summarize.py 的 summarize()，與 PLAN §9.12 的數字同一個算法。
+  3. 左轉車等待、left 被跳過比例、一小時對照、過載恢復：解析 docs/experiments/ 下檔名含 left-phase 的三個文字檔。
+  4. 舊→新對照用 docs/experiments/interchange-multiseed-2026-12-16.json（加入左轉專用時相之前的 12-16 版）。
+
+用法：python3 fetch_experiments.py [網址] [--ids 45-64] [--file 路徑]
+網址預設 https://traffic.kbs0830.com；只送 GET。"""
+import argparse
 import json
+import re
 import sys
 import urllib.request
-from collections import defaultdict
 from datetime import datetime
 
-from common import DATA
+from common import DATA, ROOT
 
-BASE = sys.argv[1] if len(sys.argv) > 1 else "http://localhost:8787"
+sys.path.insert(0, str(ROOT / "tools" / "experiments"))
+import summarize as S  # noqa: E402
+
+EXP_DIR = ROOT / "docs" / "experiments"
+NEW_FILE = EXP_DIR / "interchange-multiseed-2026-12-16-left-phase.json"
+OLD_FILE = EXP_DIR / "interchange-multiseed-2026-12-16.json"
+TABLES = EXP_DIR / "left-phase-tables-2026-12-16.txt"
+LONGRUN = EXP_DIR / "overload-longrun-2026-12-16-left-phase.txt"
+RECOVER = EXP_DIR / "overload-recover-2026-12-16-left-phase.txt"
+
+SC = {"PeakAsymmetric": "peak_asymmetric", "OffPeakBalanced": "off_peak_balanced"}
+LAY = {"Before": "before", "After": "after"}
+MODE = {"固定": "fixed", "智慧": "smart"}
 
 
-def mean(xs):
-    xs = [x for x in xs if x is not None]
-    return sum(xs) / len(xs) if xs else None
+def fetch_runs(base, lo, hi):
+    req = urllib.request.Request(base.rstrip("/") + "/api/experiments", headers={"User-Agent": "curl/8"})
+    body = json.load(urllib.request.urlopen(req, timeout=30))
+    rows = [e for e in body["experiments"] if lo <= e["id"] <= hi and e.get("model") == "interchange" and e["duration_s"] == 600]
+    if sorted(e["id"] for e in rows) != list(range(lo, hi + 1)):
+        raise SystemExit(f"正式站沒有完整的編號 {lo}–{hi}（取到 {sorted(e['id'] for e in rows)}）")
+    return rows
+
+
+def pct(s):
+    return float(s.strip().rstrip("%"))
+
+
+def parse_tables():
+    out = {"600": {}, "3600": {}}
+    for line in TABLES.read_text(encoding="utf-8").splitlines():
+        m = re.match(r"TABLE(600|3600) (\w+) (\w+) (固定|智慧) \| (.*)", line)
+        if not m:
+            continue
+        dur, sc, lay, mode, rest = m.groups()
+        c = [x.strip() for x in rest.split("|")]
+        lw = re.match(r"([\d.]+)（([\d.]+)）", c[6])
+        out[dur].setdefault(SC[sc], {}).setdefault(LAY[lay], {})[MODE[mode]] = {
+            "avg_wait": float(c[0]), "p90": float(c[1]), "max_queue": float(c[2]), "end_queue": float(c[3]),
+            "passed": float(c[4]), "weaving": float(c[5]), "left_wait": float(lw.group(1)), "left_n": float(lw.group(2)),
+            "left_skipped_pct": pct(c[7]), "left_occupy_pct": pct(c[8]),
+        }
+    return out
+
+
+def parse_longrun():
+    out = {}
+    for line in LONGRUN.read_text(encoding="utf-8").splitlines():
+        m = re.match(r"(\w+) (\w+)\s+(\d+)s \| 平均等待\s+([\d.]+)/\s*([\d.]+) \| p90\s+([\d.]+)/\s*([\d.]+) \| 結束佇列\s+([\d.]+)/\s*([\d.]+) \| 未駛離\s+([\d.]+)/\s*([\d.]+)", line)
+        if not m or m.group(1) not in SC:
+            continue
+        g = m.groups()
+        out.setdefault(SC[g[0]], {}).setdefault(LAY[g[1]], {})[g[2]] = {
+            "avg_wait": [float(g[3]), float(g[4])], "p90": [float(g[5]), float(g[6])],
+            "end_queue": [float(g[7]), float(g[8])], "unfinished": [float(g[9]), float(g[10])],
+        }
+    return out
+
+
+def parse_recover():
+    def opt(s):
+        m = re.match(r"Some\((\d+)\)", s)
+        return int(m.group(1)) if m else None
+
+    out = {}
+    for line in RECOVER.read_text(encoding="utf-8").splitlines():
+        m = re.match(r"RECOVER (\w+) 種子 (\d+) \| 智慧：峰值 (\d+) 結束 (\d+) 降到一半 (\S+) 秒 回到平常 (\S+) 秒 \| 固定：峰值 (\d+) 結束 (\d+) 降到一半 (\S+) 秒 回到平常 (\S+) 秒", line)
+        if not m:
+            continue
+        g = m.groups()
+        row = {"seed": int(g[1])}
+        row["smart"] = {"peak": int(g[2]), "end": int(g[3]), "half_s": opt(g[4]), "calm_s": opt(g[5])}
+        row["fixed"] = {"peak": int(g[6]), "end": int(g[7]), "half_s": opt(g[8]), "calm_s": opt(g[9])}
+        out.setdefault(LAY[g[0]], []).append(row)
+    return out
 
 
 def main():
-    req = urllib.request.Request(BASE + "/api/experiments", headers={"User-Agent": "curl/8"})
-    body = json.load(urllib.request.urlopen(req, timeout=20))
-    rows = [e for e in body["experiments"] if e.get("model") == "interchange"]
-    latest = {}
-    for e in rows:
-        k = (e["scenario"], e["layout"], e["seed"], e["duration_s"])
-        if k not in latest or e["id"] > latest[k]["id"]:
-            latest[k] = e
-    groups = defaultdict(list)
-    for (sc, lay, seed, dur), e in latest.items():
-        groups[(sc, lay, dur)].append(e)
-
-    cells = {}
-    meta = {"fetched": datetime.now().strftime("%Y-%m-%d %H:%M"), "source": "GET /api/experiments（只讀）",
-            "rule": "同一組（情境、配置、種子、時長）取 id 最大一筆，再對種子平均", "groups": {}}
-    for (sc, lay, dur), es in groups.items():
-        es.sort(key=lambda e: e["seed"])
-        meta["groups"][f"{sc}/{lay}/{dur}"] = {"seeds": [e["seed"] for e in es], "ids": [e["id"] for e in es]}
-        for mode in ("fixed", "smart"):
-            ms = [e[mode] for e in es]
-            wf = lambda cls: mean([next((r["avg_wait_s"] for r in m["avg_wait_by_route"] if r["class"] == cls), None) for m in ms])
-            cell = {
-                "avg_wait": mean([m["avg_wait_s"] for m in ms]),
-                "avg_wait_min": min(m["avg_wait_s"] for m in ms),
-                "avg_wait_max": max(m["avg_wait_s"] for m in ms),
-                "p90": mean([m["p90_wait_s"] for m in ms]),
-                "max_wait": mean([m["max_wait_s"] for m in ms]),
-                "unfinished": mean([m["unfinished"] for m in ms]),
-                "passed": mean([m["passed"] for m in ms]),
-                "arrived": mean([m["arrived"] for m in ms]),
-                "weaving": mean([m["weaving_conflicts"] for m in ms]),
-                "weaving_min": min(m["weaving_conflicts"] for m in ms),
-                "weaving_max": max(m["weaving_conflicts"] for m in ms),
-                "amb_avg": mean([m["ambulance_avg_s"] for m in ms]),
-                "w_max_queue": mean([m["max_queue_by_junction"]["w"] for m in ms]),
-                "link_full": mean([m["link_full_s"]["eastbound"] + m["link_full_s"]["westbound"] for m in ms]),
-                "route_frontage_on_ramp": wf("w_frontage_on_ramp"),
-                "route_off_ramp_right": wf("w_off_ramp_right"),
-                "route_w_eb": wf("w_eb"),
-            }
-            cells.setdefault(sc, {}).setdefault(lay, {})[mode] = cell
-    # 逐組比較：智慧是否都比固定短
-    smart_better = 0
-    total = 0
-    for (sc, lay, dur), es in groups.items():
-        for e in es:
-            total += 1
-            smart_better += e["smart"]["avg_wait_s"] < e["fixed"]["avg_wait_s"]
-    after_longer = 0
-    pairs = 0
-    for (sc, lay, dur), es in groups.items():
-        if lay != "after":
-            continue
-        for e in es:
-            b = latest.get((sc, "before", e["seed"], dur))
-            if not b:
-                continue
-            for mode in ("fixed", "smart"):
-                pairs += 1
-                after_longer += e[mode]["avg_wait_s"] > b[mode]["avg_wait_s"]
-    weave_zero = sum(1 for (sc, lay, dur), es in groups.items() if lay == "after" for e in es for m in ("fixed", "smart") if e[m]["weaving_conflicts"] == 0)
-    weave_n = sum(1 for (sc, lay, dur), es in groups.items() if lay == "after" for e in es for m in ("fixed", "smart"))
-    meta["tally"] = {"smart_shorter": smart_better, "smart_total": total, "after_longer": after_longer, "after_pairs": pairs,
-                     "weave_zero": weave_zero, "weave_total": weave_n}
-
+    ap = argparse.ArgumentParser()
+    ap.add_argument("base", nargs="?", default="https://traffic.kbs0830.com")
+    ap.add_argument("--ids", default="45-64")
+    ap.add_argument("--file", help="改讀原始結果檔（不連線）")
+    a = ap.parse_args()
+    lo, hi = (int(x) for x in a.ids.split("-"))
+    if a.file:
+        runs = json.load(open(a.file, encoding="utf-8"))["runs"]
+        source = f"檔案 {a.file}（同一批實驗編號 {lo}–{hi} 的原始備份）"
+    else:
+        runs = fetch_runs(a.base, lo, hi)
+        source = f"GET /api/experiments（只讀），實驗編號 {lo}–{hi}"
+    sm = S.summarize(runs)
+    old = S.summarize(S.load(OLD_FILE))
+    # 與 repo 內的原始備份核對：同一批資料，彙整結果應該完全相同
+    chk = S.summarize(S.load(NEW_FILE))
+    same = all(abs(sm[k][f]["mean"] - chk[k][f]["mean"]) < 1e-9 for k in sm if not k.startswith("_") for f in ("avg_wait", "p90", "weaving", "unfinished"))
+    weave_zero = sum(1 for r in runs if r["layout"] == "after" for m in ("fixed", "smart") if r[m]["weaving_conflicts"] == 0)
+    weave_n = sum(1 for r in runs if r["layout"] == "after" for m in ("fixed", "smart"))
+    meta = {
+        "fetched": datetime.now().strftime("%Y-%m-%d"), "source": source,
+        "ids": sorted(r["id"] for r in runs), "seeds": sorted(sm["peak_asymmetric/before/fixed"]["seeds"]),
+        "matches_repo_backup": same,
+        "rule": "5 個種子平均（彙整用 tools/experiments/summarize.py），600 秒，救護車每 120 秒",
+        "tally": {"smart_shorter": sm["_smart_shorter"]["yes"], "smart_total": sm["_smart_shorter"]["total"],
+                  "after_longer": sm["_after_longer"]["yes"], "after_pairs": sm["_after_longer"]["total"],
+                  "weave_zero": weave_zero, "weave_total": weave_n},
+    }
+    cells = {k: v for k, v in sm.items() if not k.startswith("_")}
+    prev = {k: {"avg_wait": v["avg_wait"]["mean"]} for k, v in old.items() if not k.startswith("_")}
     data = json.loads(DATA.read_text(encoding="utf-8"))
-    data["experiments"] = {"meta": meta, "cells": cells}
+    data["experiments"] = {"meta": meta, "cells": cells, "prev": prev,
+                           "prev_source": "docs/experiments/interchange-multiseed-2026-12-16.json（加入左轉專用時相與新到達率之前的 12-16 版）"}
+    data["leftphase"] = {"source": "docs/experiments/left-phase-tables-2026-12-16.txt（PLAN §9.12，commit 795d8af，debug 測試版，與正式站結果同一批種子）", "tables": parse_tables()}
+    data["longrun"] = {"source": "docs/experiments/overload-longrun-2026-12-16-left-phase.txt（PLAN §9.12）；每格 [固定, 智慧]", "cells": parse_longrun()}
+    data["recover"] = {"source": "docs/experiments/overload-recover-2026-12-16-left-phase.txt（PLAN §9.12）；calm_s＝兩路口合計排隊連續 60 秒不超過 100 台，null＝2 小時內沒達到", "rows": parse_recover()}
     DATA.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+    print("來源", source, "；與 repo 備份相同：", same)
     print("tally", meta["tally"])
-    for g, v in meta["groups"].items():
-        print(g, v["seeds"][0], "-", v["seeds"][-1], "ids", v["ids"])
+    print("ids", meta["ids"][0], "-", meta["ids"][-1], "種子", meta["seeds"])
 
 
 if __name__ == "__main__":

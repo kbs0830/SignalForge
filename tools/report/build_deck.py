@@ -9,7 +9,7 @@ from pptx.util import Emu, Inches, Pt
 from pptx.oxml.ns import qn
 from lxml import etree
 
-from common import FIG, ROOT, d, exp, exp_meta, read_members
+from common import FIG, ROOT, d, exp, exp_meta, exp_route, raw, read_members
 from shots import SHOTS
 
 INK, GREEN, YEL, BLUE = "24272B", "0A6B4A", "F4B400", "114B9B"
@@ -107,7 +107,7 @@ class Deck:
             s.shapes.add_picture(str(f), Inches(x), Inches(y), height=Inches(h))
             return
         self.ph.append(key)
-        name, url, view, _ = SHOTS[key]
+        name, url, view = SHOTS[key][:3]
         sh = self.rect(s, x, y, w, h, "F6F7F5", MID, lw=1.5)
         sh.line.dash_style = 4
         self.text(s, x + 0.2, y + 0.2, w - 0.4, h - 0.4, "", 18, False, MID, anchor="m", align="c", lines=[f"畫面截圖：{name}", f"網址：{url}", f"視角：{view}"])
@@ -247,17 +247,18 @@ def build(out):
     D.text(s, 0.7, 4.8, 12, 1.8, "", 20, lines=["Rust 600 秒模擬中位數 44 ms，Python 7,949 ms（簡化單一路口）", "Pi 與 Python 的記憶體是不同機器量的，只能比量級"])
 
     # 9 控制邏輯
-    s = D.slide("智慧配時依各來向最長車道的排隊決定綠燈秒數", "號誌控制",
-                "固定配時每時相 30 秒。智慧配時綠燈等於 10 加排隊乘 2，限制在 10 到上限之間，需求為 0 的時相跳過。另外有回堵感知、連接段優先與公平保護。救護車優先時先黃燈再全紅，再給綠燈。")
+    ar = raw()["arrival"]["cycle"]
+    s = D.slide("智慧配時依各時相最長車道的排隊決定綠燈秒數", "號誌控制",
+                "放行單位是動線，現況 3 個時相、改善後 4 個時相，都有左轉專用時相。時相順序與左轉專用綠燈 15 秒是模型假設，沒有取得交通局的時制計畫；右轉箭頭與左轉時相重疊是本專題的設計，不是現場現況。固定配時每個時相 30 秒、左轉 15 秒，週期現況 87 秒、改善後 121 秒。智慧配時綠燈等於 10 加排隊乘 2，限制在 10 到上限之間，需求為 0 的時相跳過。另外有回堵感知、連接段優先與公平保護。救護車優先時先黃燈再全紅，再給綠燈。")
     D.box(s, 0.7, 1.8, 6.0, 1.4, "", 22, GREY, lines=["綠燈秒數 = 10 + 關鍵車道排隊 × 2", "限制在 10 到上限 60 秒"], bold=True)
     D.text(s, 0.7, 3.5, 6.0, 3.0, "", 20, lines=["需求為 0 的時相直接跳過", "連接段滿了就不放車進去", "被跳過的時相下一輪補上"])
-    D.box(s, 7.2, 1.8, 2.7, 1.4, "", 20, GREY, lines=["改善前", "2 時相 · 68 秒"])
-    D.box(s, 10.1, 1.8, 2.7, 1.4, "", 20, GREY, lines=["改善後", "3 時相 · 102 秒"])
-    D.text(s, 7.2, 3.5, 5.6, 3.0, "", 20, lines=["救護車：黃燈 3 秒、全紅 1 秒，再給綠燈", "離線時改固定秒數輪轉"])
+    D.box(s, 7.2, 1.8, 2.7, 1.4, "", 20, GREY, lines=["現況", f"3 時相 · {ar['before_new']} 秒"])
+    D.box(s, 10.1, 1.8, 2.7, 1.4, "", 20, GREY, lines=["改善後", f"4 時相 · {ar['after_new']} 秒"])
+    D.text(s, 7.2, 3.5, 5.6, 3.3, "", 20, lines=["現況：直行、左轉專用、平面側車道＋下匝道", "改善後：直行、左轉專用＋右轉箭頭、平面側車道、下匝道", "救護車：黃燈 3 秒、全紅 1 秒，再給綠燈", "時相順序與左轉綠燈 15 秒是模型假設"], space=4)
 
     # 10 儀表板
-    s = D.slide("儀表板即時顯示兩個路口的狀態與排隊", "應用層", "儀表板是 Leptos 編成 WASM，畫面全部用 Canvas 畫，經 SSE 即時更新。新版畫面還在改，截圖待補。")
-    D.shot(s, "dash_desktop", 0.7, 1.7, 7.4, 4.9)
+    s = D.slide("儀表板即時顯示兩個路口的狀態與排隊", "應用層", "儀表板是 Leptos 編成 WASM，畫面全部用 Canvas 畫，經 SSE 即時更新。畫面上的燈頭有圓形燈與左轉、右轉箭頭燈，資訊牌是時相列。截圖是 2026-12-16 換版後的正式站畫面。")
+    D.shot(s, "dash_desktop", 0.7, 1.7, 7.4, 4.6)
     D.shot(s, "dash_mobile", 8.5, 1.7, 4.2, 4.9)
 
     # 11 影片
@@ -266,12 +267,42 @@ def build(out):
 
     # 12 實驗結果
     s = D.slide("智慧配時在四種情境都比固定配時等得短", "實驗",
-                f"2 情境、2 配置、5 個事先固定的種子，每次 600 秒。智慧在 {tl['smart_total']} 次比較裡有 {tl['smart_shorter']} 次較短。改善後整體等待反而變長，{tl['after_pairs']} 次裡有 {tl['after_longer']} 次，原因我們推測是週期從 68 秒變 102 秒，沒有另外驗證。這個結果我們如實報告。")
-    cats = ["尖峰 改善前", "尖峰 改善後", "離峰 改善前", "離峰 改善後"]
+                f"2 情境、2 配置、5 個事先固定的種子，每次 600 秒，共 20 組。智慧在 {tl['smart_total']} 次比較裡有 {tl['smart_shorter']} 次較短。改善後整體等待反而變長，{tl['after_pairs']} 次裡有 {tl['after_longer']} 次，原因我們推測是多了一個時相、週期從 87 秒變 121 秒，沒有另外驗證。到達率是依 v/c 目標反推的假設值，因週期變長乘 68 除以 87 重新推導。這個結果我們如實報告。")
+    cats = ["尖峰 現況", "尖峰 改善後", "離峰 現況", "離峰 改善後"]
     fx = [pk("before", "fixed"), pk("after", "fixed"), om("before", "fixed"), om("after", "fixed")]
     sm = [pk("before", "smart"), pk("after", "smart"), om("before", "smart"), om("after", "smart")]
     D.bar_chart(s, 0.6, 1.6, 8.2, 5.1, cats, [("固定配時", [round(v, 1) for v in fx]), ("智慧配時", [round(v, 1) for v in sm])], [MID, GREEN], title="平均等待（秒，5 種子平均）")
-    D.text(s, 9.2, 1.8, 3.8, 4.8, "", 20, lines=[f"智慧較短：{tl['smart_shorter']}／{tl['smart_total']}", f"交織衝突歸零：{tl['weave_zero']}／{tl['weave_total']}", f"改善後整體較長：{tl['after_longer']}／{tl['after_pairs']}", "救護車通過約 2 到 3 秒，固定是 12 或 41 秒"])
+    amb_s = [exp(sc, lay, "smart", "amb_avg") for sc in ("peak_asymmetric", "off_peak_balanced") for lay in ("before", "after")]
+    D.text(s, 9.2, 1.8, 3.8, 4.8, "", 20, lines=[f"智慧較短：{tl['smart_shorter']}／{tl['smart_total']}", f"交織衝突歸零：{tl['weave_zero']}／{tl['weave_total']}（改善後）", f"改善後整體較長：{tl['after_longer']}／{tl['after_pairs']}", f"救護車通過 {min(amb_s):.1f} 到 {max(amb_s):.1f} 秒，固定是 {exp('peak_asymmetric','before','fixed','amb_avg'):.0f} 或 {exp('peak_asymmetric','after','fixed','amb_avg'):.0f} 秒"])
+
+    # 12b 兩件事各管一件
+    rec = raw()["recover"]["rows"]
+    n_s = sum(1 for lay in rec for r in rec[lay] if r["smart"]["calm_s"] is not None)
+    n_f = sum(1 for lay in rec for r in rec[lay] if r["fixed"]["calm_s"] is not None)
+    n_all = sum(len(rec[lay]) for lay in rec)
+    red = lambda sc, lay: 1 - exp(sc, lay, "smart", "avg_wait") / exp(sc, lay, "fixed", "avg_wait")
+    pr = [red("peak_asymmetric", "before"), red("peak_asymmetric", "after"), red("off_peak_balanced", "before"), red("off_peak_balanced", "after")]
+    s = D.slide("標誌標線決定交織衝突，燈號控制決定等待與恢復", "結論",
+                f"這是要讓大家帶走的結論。標誌標線，也就是改善後的車道配置：交織衝突 20 次改善後的模擬全部歸零，尖峰固定配時 {pk('before','fixed','weaving'):.1f} 次到 0。右轉箭頭與分流讓西側下匝道右轉的等待從 {exp_route('peak_asymmetric','before','fixed','w_off_ramp_right'):.1f} 降到 {exp_route('peak_asymmetric','after','fixed','w_off_ramp_right'):.1f} 秒，這一項同時包含箭頭、分流和匯入間隔三個改動，沒有逐項隔離。這是標線與分流消除的，智慧配時做不到：現況配置下智慧配時的交織衝突是 {pk('before','smart','weaving'):.1f} 次，和固定配時的 {pk('before','fixed','weaving'):.1f} 次差不多。燈號控制：智慧配時 20 組平均等待都比固定短，五種子平均少 {min(pr)*100:.0f} 到 {max(pr)*100:.0f}%；200% 車流過載十分鐘後，智慧配時 {n_s} 次全部回到平常水位，固定配時只有 {n_f} 次。假設：時相順序與左轉綠燈 15 秒是模型假設，右轉箭頭是我們的設計；車流是模擬、到達率是假設值。")
+    D.box(s, 0.7, 1.7, 5.9, 0.6, "標誌標線", 24, GREEN, WHITE, bold=True)
+    D.box(s, 6.9, 1.7, 5.9, 0.6, "燈號控制", 24, BLUE, WHITE, bold=True)
+    D.big(s, 0.7, 2.4, 5.9, f"{pk('before','fixed','weaving'):.1f} → 0", "交織衝突（尖峰、固定配時），改善後 20／20 歸零", GREEN, 44)
+    D.big(s, 0.7, 4.3, 5.9, f"{exp_route('peak_asymmetric','before','fixed','w_off_ramp_right'):.1f} → {exp_route('peak_asymmetric','after','fixed','w_off_ramp_right'):.1f} 秒", "西側下匝道右轉的等待（尖峰、固定配時）", GREEN, 44)
+    D.big(s, 6.9, 2.4, 5.9, f"{tl['smart_shorter']}／{tl['smart_total']}", f"智慧配時的平均等待都比固定短（少 {min(pr)*100:.0f} 到 {max(pr)*100:.0f}%）", BLUE, 44)
+    D.big(s, 6.9, 4.3, 5.9, f"{n_s}／{n_all} 對 {n_f}／{n_all}", "200% 車流過載後回得來：智慧對固定", BLUE, 44)
+    D.text(s, 0.7, 6.2, 12.1, 0.7, "交織衝突是標線與分流消除的；等待與過載後的恢復，是燈號控制決定的。", 22, True, INK)
+
+    # 12c 代價
+    LP = raw()["leftphase"]["tables"]
+    lp_longer = sum(1 for dur in ("600", "3600") for sc in LP[dur] for lay in LP[dur][sc] if LP[dur][sc][lay]["smart"]["left_wait"] > LP[dur][sc][lay]["fixed"]["left_wait"])
+    s = D.slide("代價，照實講：改善後整體等得更久，智慧配時也有弱點", "結論",
+                f"改善後的整體平均等待 20 組都比現況長，尖峰固定 {pk('before','fixed'):.1f} 變 {pk('after','fixed'):.1f} 秒、離峰固定 {om('before','fixed'):.1f} 變 {om('after','fixed'):.1f} 秒，推測是週期變長，沒有驗證。智慧配時沒有減少現況的交織衝突。左轉車自己的等待在智慧配時下八格有 {lp_longer} 格較長，推測是沒有左轉需求時整個左轉時相被跳過，這是推測，沒有隔離驗證。同時採用標線與智慧配時，比現況固定配時短（尖峰 {pk('after','smart'):.1f} 對 {pk('before','fixed'):.1f} 秒、離峰 {om('after','smart'):.1f} 對 {om('before','fixed'):.1f} 秒），但比只換智慧配時的現況（{pk('before','smart'):.1f}、{om('before','smart'):.1f} 秒）長。固定配時一小時後只有尖峰現況持續累積。")
+    D.big(s, 0.7, 1.7, 4.0, f"{tl['after_longer']}／{tl['after_pairs']}", "改善後整體平均等待比現況長", BLUE, 54)
+    D.big(s, 4.9, 1.7, 3.8, f"{pk('before','smart','weaving'):.1f}", f"現況智慧配時的交織衝突（固定 {pk('before','fixed','weaving'):.1f}）", BLUE, 54)
+    D.big(s, 8.9, 1.7, 3.9, f"{lp_longer}／8", "左轉車的等待，智慧比固定長的格數", BLUE, 54)
+    D.text(s, 0.7, 4.3, 12.1, 2.6, "", 22, lines=[f"尖峰：現況固定 {pk('before','fixed'):.1f}、智慧 {pk('before','smart'):.1f}；改善後固定 {pk('after','fixed'):.1f}、智慧 {pk('after','smart'):.1f} 秒",
+                                                  f"同時採標線加智慧配時（{pk('after','smart'):.1f} 秒）比現況固定（{pk('before','fixed'):.1f} 秒）短，但比只換智慧配時（{pk('before','smart'):.1f} 秒）長",
+                                                  "假設：時相順序與左轉 15 秒是模型假設，右轉箭頭是我們的設計，到達率是假設值"], space=8)
 
     # 13 標誌標線
     lane, sign = d("lab.lane"), d("lab.sign")
@@ -288,15 +319,18 @@ def build(out):
     D.bar_chart(s, 7.2, 1.6, 5.6, 5.1, [sh(r[0]) for r in lf], [("平均延滯（秒）", [r[2] for r in lf])], [GREEN], legend=False, title="左轉時相：平均延滯（秒）")
 
     # 15 過載
-    s = D.slide("過載之後智慧配時退不回來的缺陷，在報告前一天修掉", "困難",
-                "正式站跑 6.5 小時後發現佇列只增不減。原因是兩個時相都擠時，每個時相只拿最短綠燈，剛好等於到達量。修法是只有本時相不擠才提前切換。600 秒實驗從空路口開始，所以看不到。")
-    ch = D.bar_chart(s, 0.6, 1.6, 6.6, 5.1, ["現況配置", "改善後配置"],
-                     [("修正前", [d('ctl.overload_old_smart_before_min'), 120]), ("修正後", [d('ctl.overload_new_smart_before_min'), d('ctl.overload_new_smart_after_min')])],
-                     [MID, GREEN], fmt='0', title="退回平常水準所需分鐘（120 表示超過）")
-    D.text(s, 7.5, 1.8, 5.3, 4.8, "", 20, lines=["現象：佇列只增不減，下匝道排到 1,261 輛", "原因：每個時相只拿最短綠燈 10 秒", "修法：本時相不擠才提前切換", "600 秒實驗從空路口開始，看不到"])
+    s = D.slide(f"過載 200% 之後，智慧配時 {n_s}／{n_all} 回得來，固定配時只有 {n_f}／{n_all}", "燈號控制",
+                "車流調到 200% 跑 10 分鐘再回 100%，再跑兩小時，看兩路口合計排隊是否回到 100 台以下（連續 60 秒）。智慧配時 10 次都回到，現況 871 到 1342 秒、改善後 1025 到 1680 秒；固定配時現況 0 次、改善後 4 次，要 5060 到 7038 秒。這之前正式站曾經發現智慧配時退不回來的缺陷：兩個時相都擠時每個時相只拿最短綠燈，剛好等於到達量。修法是只有本時相不擠才提前切換。那是加入左轉專用時相之前的紀錄，這張圖是加入之後重新量的。")
+    cnt = lambda lay, mode: sum(1 for r in rec[lay] if r[mode]["calm_s"] is not None)
+    D.bar_chart(s, 0.6, 1.6, 6.6, 5.1, ["現況配置", "改善後配置"],
+                [("智慧配時", [cnt("before", "smart"), cnt("after", "smart")]), ("固定配時", [cnt("before", "fixed"), cnt("after", "fixed")])],
+                [GREEN, MID], fmt='0', maxv=5, title="2 小時內回到平常水位的種子數（共 5 個）")
+    sm_calm = [r["smart"]["calm_s"] for lay in rec for r in rec[lay]]
+    fx_calm = [r["fixed"]["calm_s"] for lay in rec for r in rec[lay] if r["fixed"]["calm_s"] is not None]
+    D.text(s, 7.5, 1.8, 5.3, 4.8, "", 20, lines=[f"智慧配時：回到平常 {min(sm_calm)} 到 {max(sm_calm)} 秒", f"固定配時：只有改善後 4 次回得來，要 {min(fx_calm)} 到 {max(fx_calm)} 秒", "回到平常＝兩路口合計排隊連續 60 秒不超過 100 台", "5 個種子，尖峰、不放救護車"])
 
     # 16 困難
-    s = D.slide("開發中最痛的三個問題都靠先量再改解掉", "困難", "挑三個講。完整 26 筆在文件附錄。")
+    s = D.slide("開發中最痛的三個問題都靠先量再改解掉", "困難", f"挑三個講。完整 {d('issues.total')} 筆在文件附錄。這一輪另外有：加了左轉專用時相後同樣到達率變過飽和，不放寬測試、改依原定法重新推導；桌機編譯吃滿 CPU 造成 Pi 重連，之後編譯一律低優先權。")
     for i, (a, b, c) in enumerate([("開發建置蓋掉正式站首頁", "共用同一個輸出資料夾", "改成專用資料夾，先建暫存再搬"),
                                    ("DTLS 洪水測試好時壞", "debug 密碼運算太慢，握手先過期", "release 全過，CI 開最佳化，只對它允許重跑"),
                                    ("Pi 重連後連線細節空白", "握手事件在訂閱之前就發出", "bind 時先預訂接收端，寫了重現測試")]):
@@ -307,10 +341,10 @@ def build(out):
     D.text(s, 0.7, 1.35, 3.6, 0.35, "現象", 14, True, MID); D.text(s, 4.5, 1.35, 4.0, 0.35, "原因", 14, True, MID); D.text(s, 8.7, 1.35, 4.0, 0.35, "處理", 14, True, MID)
 
     # 17 結論
-    s = D.slide("結論：網路層可以全程加密，但改善方案是有代價的", "結論",
-                "總結。限制要說：車流是模擬、種子只有 5 個、實驗室參數多是假設、Pi 拔線與手機行動網路沒測。後續有 YOLO 偵測、綠波、AI 預測配時、夜間閃黃燈、V2X。")
-    D.text(s, 0.7, 1.7, 6.0, 4.9, "", 20, lines=["做到的", "CoAP over DTLS 1.3 加 CBOR，擷取證實無明文", "桌機不開埠，Tunnel 對外", f"智慧配時 {tl['smart_shorter']}／{tl['smart_total']} 次等待較短", "分隔島消除交織衝突"])
-    D.text(s, 7.0, 1.7, 5.8, 4.9, "", 20, lines=["限制與後續", "車流是模擬，5 個種子，沒做檢定", "改善後整體等待變長", "實驗室參數多為假設", "延伸：YOLO、綠波、AI 預測、V2X"])
+    s = D.slide("結論：標誌標線與燈號控制各管一件事，也各有代價", "結論",
+                "總結。限制要說：車流是模擬、種子只有 5 個、時相順序與左轉 15 秒是模型假設、右轉箭頭是我們的設計、實驗室參數多是假設、Pi 拔線與手機行動網路沒測。後續有 YOLO 偵測、綠波、AI 預測配時、夜間閃黃燈、V2X。")
+    D.text(s, 0.7, 1.7, 6.0, 4.9, "", 20, lines=["做到的", "CoAP over DTLS 1.3 加 CBOR，擷取證實無明文", "桌機不開埠，Tunnel 對外", f"標線與分流：交織衝突 {tl['weave_zero']}／{tl['weave_total']} 歸零", f"智慧配時：{tl['smart_shorter']}／{tl['smart_total']} 次等待較短，過載後 {n_s}／{n_all} 回得來"])
+    D.text(s, 7.0, 1.7, 5.8, 4.9, "", 20, lines=["代價與限制", f"改善後整體等待變長（{tl['after_longer']}／{tl['after_pairs']}）", "智慧配時沒減少現況的交織，左轉車等待多數較長", "車流是模擬，5 個種子，時相與到達率是假設", "延伸：YOLO、綠波、AI 預測、V2X"])
 
     # 18 分工
     s = D.slide("五位組員各負責一段，實驗與報告兩人共同", "分工", "介紹組員與分工。")
@@ -321,7 +355,7 @@ def build(out):
         D.box(s, 4.1, y, 8.6, 0.8, m[1], 20, "F6F7F5", line=GREY)
 
     # 19 Q&A
-    s = D.slide("Q&A　歡迎提問", "Q&A", "答題備查。我們沒量 WebSocket 或 MQTT。改善後整體等待變長是真的，原因推測是週期變長。實驗室參數多為假設。公開網址 traffic.kbs0830.com。")
+    s = D.slide("Q&A　歡迎提問", "Q&A", "答題備查。我們沒量 WebSocket 或 MQTT。改善後整體等待變長是真的，原因推測是多一個時相、週期變長。時相順序與左轉 15 秒是模型假設，右轉箭頭是我們的設計。實驗室參數多為假設。公開網址 traffic.kbs0830.com。")
     D.text(s, 0.7, 2.2, 12, 1.2, "公開展示網址", 28, False, MID)
     D.text(s, 0.7, 3.2, 12, 1.4, d("meta.url"), 48, True, GREEN, NUM)
 

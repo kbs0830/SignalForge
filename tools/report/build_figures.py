@@ -4,7 +4,7 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 from matplotlib.patches import FancyBboxPatch, FancyArrowPatch
 
-from common import FIG, d, exp, raw
+from common import FIG, d, exp, exp_range, raw
 
 C_GREEN, C_YELLOW, C_BLUE, C_GREY, C_INK, C_BG = "#0A6B4A", "#F4B400", "#114B9B", "#8A8F94", "#24272B", "#E9EBE8"
 plt.rcParams.update({
@@ -118,7 +118,7 @@ def fig_wait():
         for lay, ln in [("before", "改善前"), ("after", "改善後")]:
             for j, (mode, col, mn) in enumerate([("fixed", C_GREY, "固定"), ("smart", C_GREEN, "智慧")]):
                 c = exp(sc, lay, mode, "avg_wait")
-                lo, hi = exp(sc, lay, mode, "avg_wait_min"), exp(sc, lay, mode, "avg_wait_max")
+                lo, hi = exp_range(sc, lay, mode, "avg_wait")
                 xx = k + (j - 0.5) * 0.36
                 ax.bar(xx, c, 0.34, color=col, label=mn if k == 0 else None)
                 ax.errorbar(xx, c, yerr=[[c - lo], [hi - c]], color=C_INK, capsize=3, lw=1)
@@ -126,7 +126,7 @@ def fig_wait():
             k += 1
         ax.set_xticks([0, 1]); ax.set_xticklabels(["改善前", "改善後"]); ax.set_title(title, fontsize=11.5)
     axs[0].set_ylabel("平均等待（秒）"); axs[0].legend(frameon=False, loc="upper left")
-    axs[0].set_ylim(0, 60)
+    axs[0].set_ylim(0, 58)
     fig.tight_layout()
     save(fig, "fig_wait.png")
 
@@ -158,20 +158,45 @@ def fig_conflict_amb():
 
 
 def fig_overload():
-    fig, ax = plt.subplots(figsize=(7.2, 3.5))
-    cats = ["現況配置", "改善後配置"]
-    old = [d("ctl.overload_old_smart_before_min"), 120]
-    new = [d("ctl.overload_new_smart_before_min"), d("ctl.overload_new_smart_after_min")]
-    w = 0.34
-    b1 = ax.bar([-w / 2, 1 - w / 2], old, w, color=C_GREY, label="修正前")
-    b2 = ax.bar([w / 2, 1 + w / 2], new, w, color=C_GREEN, label="修正後")
-    ax.text(0 - w / 2, old[0] + 2, f"{old[0]}", ha="center", fontsize=10)
-    ax.text(1 - w / 2, 123, "大於 120（2 小時內沒退回）", ha="center", fontsize=9, color=C_INK)
-    for b in b2:
-        ax.text(b.get_x() + b.get_width() / 2, b.get_height() + 2, f"{int(b.get_height())}", ha="center", fontsize=10)
-    ax.set_xticks([0, 1]); ax.set_xticklabels(cats); ax.set_ylabel("退回平常水準所需分鐘")
-    ax.set_ylim(0, 145); ax.legend(frameon=False, loc="upper left")
+    """過載 200% 跑 10 分鐘再回 100%：每個種子回到平常水位（兩路口合計排隊 100 台以下）要多久。
+    資料來自 data.json 的 recover（docs/experiments/overload-recover-2026-12-16-left-phase.txt）。2 小時內沒回到的標在頂端。"""
+    rows = raw()["recover"]["rows"]
+    groups = [("現況\n智慧", "before", "smart", C_GREEN), ("現況\n固定", "before", "fixed", C_GREY),
+              ("改善後\n智慧", "after", "smart", C_GREEN), ("改善後\n固定", "after", "fixed", C_GREY)]
+    fig, ax = plt.subplots(figsize=(7.4, 3.8))
+    top = 125
+    for i, (name, lay, mode, col) in enumerate(groups):
+        vals = [r[mode]["calm_s"] for r in rows[lay]]
+        got = [v / 60 for v in vals if v is not None]
+        miss = sum(v is None for v in vals)
+        ax.scatter([i + (j - len(got) / 2) * 0.07 for j in range(len(got))], got, s=46, color=col, zorder=3)
+        if miss:
+            ax.scatter([i + (j - miss / 2) * 0.07 for j in range(miss)], [top] * miss, s=60, marker="^", color=C_YELLOW, edgecolor=C_INK, zorder=3)
+        ax.text(i, top + 6, f"回到 {len(got)}／{len(vals)}", ha="center", fontsize=9.5)
+    ax.axhline(120, color=C_INK, lw=0.8, ls=":")
+    ax.text(3.45, 121.5, "2 小時", fontsize=8.5, ha="right")
+    ax.set_xticks(range(4)); ax.set_xticklabels([g[0] for g in groups])
+    ax.set_ylabel("回到平常水位所需分鐘"); ax.set_ylim(0, 140); ax.set_xlim(-0.5, 3.5)
+    ax.text(-0.45, 133, "三角形＝2 小時內沒有回到", fontsize=9, va="center")
     save(fig, "fig_overload.png")
+
+
+def fig_phases():
+    """固定配時的時相與週期：現況 3 個、改善後 4 個。每個時相綠燈加黃燈 3 秒加全紅 1 秒。"""
+    ph = raw()["phases"]
+    fig, ax = plt.subplots(figsize=(10.5, 2.5))
+    cols = {"main": C_BLUE, "left": C_YELLOW, "side": C_GREY, "frontage": C_GREY, "off_ramp": "#5C6670"}
+    for row, (lay, name) in enumerate([("before", "現況"), ("after", "改善後")]):
+        x = 0
+        for key, label, _, g in ph[lay]:
+            w = g + 4
+            ax.barh(row, w, left=x, color=cols[key], edgecolor="white", height=0.62)
+            ax.text(x + w / 2, row, f"{label}\n{g} 秒", ha="center", va="center", fontsize=9.2, color=C_INK if key == "left" else "white")
+            x += w
+        ax.text(x + 2, row, f"週期 {x} 秒", va="center", fontsize=10.5)
+    ax.set_yticks([0, 1]); ax.set_yticklabels(["現況", "改善後"]); ax.invert_yaxis()
+    ax.set_xlim(0, 150); ax.set_xlabel("秒（每段長度＝綠燈＋黃燈 3 秒＋全紅 1 秒）")
+    save(fig, "fig_phases.png")
 
 
 def delay_bars(ax, rows, colors, title, xmax=None):
@@ -212,6 +237,6 @@ def fig_lab_b():
 
 
 if __name__ == "__main__":
-    for f in (fig_arch, fig_bench, fig_payload, fig_export, fig_wait, fig_conflict_amb, fig_overload, fig_lab_a, fig_lab_b):
+    for f in (fig_phases, fig_arch, fig_bench, fig_payload, fig_export, fig_wait, fig_conflict_amb, fig_overload, fig_lab_a, fig_lab_b):
         f()
     print("figures ->", FIG)
