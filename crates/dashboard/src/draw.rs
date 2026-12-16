@@ -7,7 +7,10 @@
 use std::f64::consts::PI;
 
 use signalforge_shared::api::{IntersectionState, LiveState};
-use signalforge_shared::geo::{Arm, Dest, Junction, Layout, Link, lane_count, lane_dests};
+use signalforge_shared::geo::{
+    Arm, Dest, HeadAspect, HeadDef, HeadKind, Junction, Layout, Link, head_aspect, heads,
+    lane_count, lane_dests,
+};
 use signalforge_shared::types::SignalState;
 use wasm_bindgen::JsValue;
 use web_sys::{CanvasRenderingContext2d, HtmlCanvasElement};
@@ -21,8 +24,8 @@ use crate::state::View;
 use crate::viewctl::UserView;
 use crate::world::{
     self, BOX_B, BOX_L, BOX_R, BOX_T, CAR_L, CAR_W, CX, CY, EB_STOP, Frame, GAP, LW, MED, N_STOP,
-    ROAD_Y, WB_STOP, WORLD_BOTTOM, WORLD_H, WORLD_TOP, WORLD_W, XW, XWALK, build_path, guide_rgb,
-    lane_lat, merge_len, merge_taper_start_x, y_eb, y_wb,
+    ROAD_Y, WB_STOP, WORLD_BOTTOM, WORLD_H, WORLD_TOP, WORLD_W, XW, XWALK, arm_heading, build_path,
+    guide_rgb, lane_lat, merge_len, merge_taper_start_x, y_eb, y_wb,
 };
 
 // 配色集中在 `gfx::PAL`（路面、標線、文字）與 `gfx::{RED, YELLOW, GREEN}`（燈號）；
@@ -763,21 +766,58 @@ enum Lamp {
     Amb,
 }
 
-fn arm_lamp(inter: &IntersectionState, arm: Arm) -> Lamp {
-    match inter.signal {
-        SignalState::Green { .. } if inter.release.contains(arm) => Lamp::Green,
-        SignalState::Ambulance { .. } if inter.release.contains(arm) => Lamp::Amb,
-        SignalState::Yellow { phase, .. }
-            if inter
-                .phases
-                .get(usize::from(phase))
-                .is_some_and(|p| p.arms.contains(&arm)) =>
-        {
-            Lamp::Yellow
-        }
-        _ => Lamp::Red,
+/// 一個燈頭現在的燈色（燈頭定義與顏色都由 `shared::geo` 決定，這裡只轉成畫圖用的 `Lamp`）。
+fn head_lamp(j: Junction, layout: Layout, h: &HeadDef, inter: &IntersectionState) -> Lamp {
+    match head_aspect(j, layout, h, &inter.signal) {
+        HeadAspect::Green if matches!(inter.signal, SignalState::Ambulance { .. }) => Lamp::Amb,
+        HeadAspect::Green => Lamp::Green,
+        HeadAspect::Yellow => Lamp::Yellow,
+        HeadAspect::Red => Lamp::Red,
     }
 }
+
+/// 一個來向「整體」的燈色：有任何燈頭亮綠就是綠，其次黃，否則紅（資訊牌上的小圓點用）。
+fn arm_lamp(j: Junction, layout: Layout, inter: &IntersectionState, arm: Arm) -> Lamp {
+    let ls: Vec<Lamp> = heads(j, layout)
+        .iter()
+        .filter(|h| h.arm == arm)
+        .map(|h| head_lamp(j, layout, h, inter))
+        .collect();
+    ls.iter()
+        .find(|l| matches!(l, Lamp::Green | Lamp::Amb))
+        .or_else(|| ls.iter().find(|l| **l == Lamp::Yellow))
+        .copied()
+        .unwrap_or(Lamp::Red)
+}
+
+/// 燈頭在本地座標（西側路口）的位置與倒數數字的位置。`i` 是這個來向的第幾個燈頭。
+///
+/// 每個燈頭貼著它管的來向、停止線外側的路緣；同一個來向的多個燈頭沿路緣排開（北側往下、
+/// 南側往下、東側往右），倒數數字放在第一個燈頭的外側。位置挑過，讓四個來向的燈頭
+/// 與數字互不重疊（`head_boxes_do_not_overlap` 測試鎖住）。
+fn head_slot(local: Arm, i: usize) -> (f64, f64) {
+    let step = 18.0 * i as f64;
+    match local {
+        Arm::Frontage => (XW - 51.0 - 22.0, N_STOP - 34.0 + step),
+        Arm::OffRamp => (XW + 51.0 + 22.0, N_STOP - 34.0 + step),
+        Arm::Eb => (EB_STOP - 8.0, BOX_B + 24.0 + step),
+        Arm::Wb => (WB_STOP + 36.0 + 46.0 * i as f64, WB_EDGE - 26.0),
+    }
+}
+
+/// 倒數數字的中心（本地座標）：北、南側放在路外那一側，東側放在第一個燈頭正下方。
+fn countdown_slot(local: Arm) -> (f64, f64) {
+    let (x, y) = head_slot(local, 0);
+    match local {
+        Arm::Frontage | Arm::Eb => (x - 34.0, y),
+        Arm::OffRamp => (x + 34.0, y),
+        Arm::Wb => (x, y + 17.0),
+    }
+}
+
+/// 燈頭的外框（本地座標的 x0, y0, x1, y1）。
+const HEAD_W: f64 = 40.0;
+const HEAD_H: f64 = 15.0;
 
 fn lamp_rgb(l: Lamp) -> Rgb {
     match l {
@@ -880,6 +920,24 @@ fn paint_link(ctx: &CanvasRenderingContext2d, st: &LiveState, time: f64, scale: 
             d.capacity,
             if full { " 滿載" } else { "" }
         );
+        // 小畫布：字放大後牌子會壓到燈箱，改放橋下正中央並拿掉箭頭與「滿載」字樣
+        let (text, label_x) = if scale < 0.55 {
+            (
+                format!(
+                    "{} {}/{}",
+                    if link == Link::Eastbound {
+                        "東行"
+                    } else {
+                        "西行"
+                    },
+                    d.occupancy,
+                    d.capacity
+                ),
+                CX,
+            )
+        } else {
+            (text, label_x)
+        };
         chip(ctx, &text, label_x, label_y, full, ratio, scale);
     }
 }
@@ -947,9 +1005,10 @@ fn paint_signals(
     let rem_f = (f64::from(inter.signal.remaining()) - elapsed).max(0.0);
     // 倒數數字以螢幕像素定字級（至少 13px）
     let nfs = (MIN_PX / scale.max(0.1)).clamp(MIN_PX, 19.0);
+    let layout = st.layout;
+    let all = heads(j, layout);
     for own in Arm::ALL {
         let local = f.arm(own);
-        let lamp = arm_lamp(inter, own);
         // 行人觸動：W 的右轉車道暫停（停止線改紅）
         if j == Junction::W && inter.ped_hold_s > 0 && matches!(own, Arm::Frontage | Arm::OffRamp) {
             let lat = lane_lat(local, 2);
@@ -959,39 +1018,43 @@ fn paint_signals(
             ctx.line_to(lat + LW / 2.0 - 1.0, N_STOP);
             ctx.stroke();
         }
-        // 橫式燈箱與倒數
-        let anchor = match local {
-            // 每個燈箱貼著它管的來向、停止線外側的路緣；北側兩個放高一點，避免和
-            // 東側（連接段）來向的燈箱在路口東北角疊在一起（兩個之間至少隔 30 px）。
-            Arm::Frontage => (XW - 51.0 - 22.0, N_STOP - 38.0),
-            Arm::OffRamp => (XW + 51.0 + 22.0, N_STOP - 38.0),
-            Arm::Eb => (EB_STOP - 8.0, BOX_B + 24.0),
-            Arm::Wb => (WB_STOP + 36.0, WB_EDGE - 26.0),
-        };
-        let (hx, hy) = f.pt(anchor);
-        paint_head(
-            ctx,
-            hx,
-            hy,
-            lamp,
-            rem_f,
-            matches!(lamp, Lamp::Green | Lamp::Yellow | Lamp::Amb),
-            nfs,
-        );
+        // 燈頭：每個來向實際有的燈頭（圓形、左轉箭頭、右轉箭頭），顏色由 head_aspect 決定
+        let mut show = false;
+        for (i, h) in all.iter().filter(|h| h.arm == own).enumerate() {
+            let lamp = head_lamp(j, layout, h, inter);
+            show |= matches!(lamp, Lamp::Green | Lamp::Yellow | Lamp::Amb);
+            let (hx, hy) = f.pt(head_slot(local, i));
+            // 箭頭指向：本地座標的行進方向往左或往右轉 90 度，再轉成畫面座標
+            let th = arm_heading(local);
+            let dir_local = match h.kind {
+                HeadKind::LeftArrow => Some((th.sin(), -th.cos())),
+                HeadKind::RightArrow => Some((-th.sin(), th.cos())),
+                HeadKind::Round => None,
+            };
+            let o = f.pt((0.0, 0.0));
+            let dir = dir_local.map(|(dx, dy)| {
+                let p = f.pt((dx, dy));
+                (p.0 - o.0, p.1 - o.1)
+            });
+            paint_head(ctx, hx, hy, lamp, dir);
+        }
+        if show {
+            let (nx, ny) = f.pt(countdown_slot(local));
+            paint_countdown(ctx, nx, ny, rem_f, nfs);
+        }
     }
 }
 
-/// 台灣式橫式三燈箱：左紅、中黃、右綠；不亮的燈暗色，亮的燈帶柔和外暈；下方是倒數秒數（數字字型）。
+/// 台灣式橫式三燈箱：左紅、中黃、右綠；不亮的燈暗色，亮的燈帶柔和外暈。
+/// `arrow` 有值時是箭頭燈：三顆燈都畫成指向該方向的箭頭（左轉箭頭、右轉箭頭），不是圓點。
 fn paint_head(
     ctx: &CanvasRenderingContext2d,
     x: f64,
     y: f64,
     lamp: Lamp,
-    rem: f64,
-    show: bool,
-    nfs: f64,
+    arrow: Option<(f64, f64)>,
 ) {
-    let (w, h) = (40.0, 15.0);
+    let (w, h) = (HEAD_W, HEAD_H);
     ctx.fill_rrect("#1B1E22", x - w / 2.0, y - h / 2.0, w, h, 5.0);
     ctx.stroke_c("rgba(255,255,255,0.4)", 1.0);
     ctx.rrect_path(x - w / 2.0, y - h / 2.0, w, h, 5.0);
@@ -1009,23 +1072,51 @@ fn paint_head(
         if on {
             ctx.glow(cx, y, 15.0, rgb, 0.55);
         }
-        ctx.fill_circle(&rgba(rgb, if on { 1.0 } else { 0.18 }), cx, y, 4.4);
-        if on {
-            ctx.fill_circle("rgba(255,255,255,0.35)", cx - 1.2, y - 1.2, 1.4);
+        let color = rgba(rgb, if on { 1.0 } else { 0.18 });
+        match arrow {
+            None => {
+                ctx.fill_circle(&color, cx, y, 4.4);
+                if on {
+                    ctx.fill_circle("rgba(255,255,255,0.35)", cx - 1.2, y - 1.2, 1.4);
+                }
+            }
+            Some((dx, dy)) => paint_arrow(ctx, &color, cx, y, dx, dy),
         }
     }
-    if show {
-        let s = format!("{}", rem.ceil() as i64);
-        let ty = y + h / 2.0 + nfs * 0.62 + 2.0;
-        ctx.set_font(&format!("700 {nfs:.1}px {}", crate::gfx::FONT_NUM));
-        ctx.set_text_align("center");
-        ctx.set_text_baseline("middle");
-        ctx.set_line_join("round");
-        ctx.set_stroke_style_str(PAL.halo);
-        ctx.set_line_width(3.2);
-        let _ = ctx.stroke_text(&s, x, ty);
-        ctx.text_num(&s, x, ty, nfs, "700", PAL.text, "center");
-    }
+}
+
+/// 以 (cx, cy) 為中心、指向 (dx, dy) 的實心箭頭（長約 10 px）。
+fn paint_arrow(ctx: &CanvasRenderingContext2d, color: &str, cx: f64, cy: f64, dx: f64, dy: f64) {
+    let n = dx.hypot(dy).max(1e-9);
+    let (ux, uy) = (dx / n, dy / n);
+    let (px, py) = (-uy, ux);
+    let pt = |a: f64, b: f64| (cx + ux * a + px * b, cy + uy * a + py * b);
+    // 箭桿與箭頭：桿從 -4.5 到 0.5，頭從 0.5 到 5
+    let pts = [
+        pt(-4.5, -1.1),
+        pt(0.5, -1.1),
+        pt(0.5, -3.4),
+        pt(5.0, 0.0),
+        pt(0.5, 3.4),
+        pt(0.5, 1.1),
+        pt(-4.5, 1.1),
+    ];
+    path_poly(ctx, &pts);
+    ctx.fill_c(color);
+    ctx.fill();
+}
+
+/// 倒數秒數（數字字型，白色描邊字）。
+fn paint_countdown(ctx: &CanvasRenderingContext2d, x: f64, y: f64, rem: f64, nfs: f64) {
+    let s = format!("{}", rem.ceil() as i64);
+    ctx.set_font(&format!("700 {nfs:.1}px {}", crate::gfx::FONT_NUM));
+    ctx.set_text_align("center");
+    ctx.set_text_baseline("middle");
+    ctx.set_line_join("round");
+    ctx.set_stroke_style_str(PAL.halo);
+    ctx.set_line_width(3.2);
+    let _ = ctx.stroke_text(&s, x, y);
+    ctx.text_num(&s, x, y, nfs, "700", PAL.text, "center");
 }
 
 fn paint_car(ctx: &CanvasRenderingContext2d, c: &Car, scene: &Scene) {
@@ -1269,20 +1360,13 @@ fn paint_peds(ctx: &CanvasRenderingContext2d, scene: &Scene, st: &LiveState) {
 
 // ---------------------------------------------------------------- 疊加層（高架橋之上）
 
-fn signal_text(inter: &IntersectionState, ped_hold: bool) -> String {
-    let phase_label = |p: u8| {
-        inter
-            .phases
-            .get(usize::from(p))
-            .map_or("", |p| p.label.as_str())
-            .to_owned()
-    };
+fn signal_text(inter: &IntersectionState, ped_hold: bool, cur_label: &str) -> String {
     let mut s = match inter.signal {
-        SignalState::Green { phase, .. } => format!("綠燈・{}", phase_label(phase)),
-        SignalState::Yellow { phase, .. } => format!("黃燈・{}", phase_label(phase)),
+        SignalState::Green { .. } => format!("綠燈・{cur_label}"),
+        SignalState::Yellow { .. } => format!("黃燈・{cur_label}"),
         SignalState::AllRed { .. } => "全紅清空".to_owned(),
         SignalState::Pedestrian { .. } => "行人時相（四向紅燈）".to_owned(),
-        SignalState::Ambulance { phase, .. } => format!("救護車優先・{}", phase_label(phase)),
+        SignalState::Ambulance { .. } => format!("救護車優先・{cur_label}"),
     };
     if ped_hold {
         s.push_str("・右轉暫停");
@@ -1319,7 +1403,7 @@ fn paint_overlay(ctx: &CanvasRenderingContext2d, scene: &Scene, now_ms: f64, sca
             let lamp = inter
                 .arms
                 .iter()
-                .map(|a| arm_lamp(inter, a.arm))
+                .map(|a| arm_lamp(j, st.layout, inter, a.arm))
                 .find(|l| *l != Lamp::Red)
                 .unwrap_or(Lamp::Red);
             let name = j.label();
@@ -1354,62 +1438,114 @@ fn paint_overlay(ctx: &CanvasRenderingContext2d, scene: &Scene, now_ms: f64, sca
             );
             continue;
         }
-        // 狀態牌：W 在西側街廓下半，E 在東側街廓上半（點對稱）
-        let (w, h) = (236.0, 52.0);
+        // 狀態牌：W 在西側街廓，E 在東側街廓（點對稱）。字以螢幕 13 px 為下限（放大到 1.35 倍為止）
+        let kf = (1.0 / scale.max(0.1)).clamp(1.0, 1.35);
+        let fs = MIN_PX * kf;
+        let (w, h) = (236.0, 60.0 * kf);
         let (x, y) = match j {
-            Junction::W => (12.0, 340.0),
-            Junction::E => (2.0 * CX - 12.0 - w, 2.0 * CY - 340.0 - h),
+            Junction::W => (12.0, 322.0),
+            Junction::E => (2.0 * CX - 12.0 - w, 2.0 * CY - 322.0 - h),
         };
-        ctx.fill_rrect(CARD_BG, x, y, w, h, 8.0);
+        ctx.fill_rrect(CARD_BG, x, y, w, h, 2.0);
         ctx.stroke_c(CARD_EDGE, 1.0);
-        ctx.rrect_path(x, y, w, h, 8.0);
+        ctx.rrect_path(x, y, w, h, 2.0);
         ctx.stroke();
         let lamp = inter
             .arms
             .iter()
-            .map(|a| arm_lamp(inter, a.arm))
+            .map(|a| arm_lamp(j, st.layout, inter, a.arm))
             .find(|l| *l != Lamp::Red)
             .unwrap_or(Lamp::Red);
         let rgb = lamp_rgb(lamp);
-        ctx.fill_circle(&rgba(rgb, 1.0), x + 13.0, y + 16.0, 5.0);
-        ctx.text_at(
-            j.label(),
-            x + 25.0,
-            y + 16.0,
-            MIN_PX,
-            "700",
-            PAL.text,
-            "left",
-        );
         let rem = (f64::from(inter.signal.remaining()) - elapsed).max(0.0);
+        let ry = y + 15.0 * kf;
+        ctx.fill_circle(&rgba(rgb, 1.0), x + 12.0 * kf, ry, 5.0 * kf);
+        ctx.text_at(j.label(), x + 24.0 * kf, ry, fs, "700", PAL.text, "left");
         ctx.text_num(
             &format!("{} 秒", rem.ceil() as i64),
             x + w - 10.0,
-            y + 16.0,
-            17.0,
+            ry,
+            17.0 * kf,
             "700",
             PAL.text,
             "right",
         );
-        ctx.text_at(
-            &signal_text(inter, inter.ped_hold_s > 0),
-            x + 10.0,
-            y + 35.0,
-            MIN_PX,
-            "500",
-            TEXT_SUB,
-            "left",
-        );
+        // 時相列：每個時相一格（目前的格子依剩餘秒數走滿），被跳過的畫成空心虛線
         let total = f64::from(inter.total_s).max(1.0);
-        let frac = (rem / total).clamp(0.0, 1.0);
-        ctx.fill_rect_c("rgba(36,39,43,0.12)", x + 8.0, y + h - 6.0, w - 16.0, 3.0);
-        ctx.fill_rect_c(
-            &rgba(rgb, 1.0),
-            x + 8.0,
-            y + h - 6.0,
-            (w - 16.0) * frac,
-            3.0,
+        let frac = (1.0 - rem / total).clamp(0.0, 1.0);
+        paint_phase_strip(
+            ctx,
+            (x + 8.0, y + 29.0 * kf, w - 16.0, 6.0 * kf),
+            inter,
+            &scene.phase_track[j.index()],
+            rgb,
+            frac,
         );
+        let (cur, next) = phase_cur_next(inter, &scene.phase_track[j.index()]);
+        let label = |i: Option<usize>| {
+            i.and_then(|i| inter.phases.get(i))
+                .map_or("", |p| p.label.as_str())
+                .to_owned()
+        };
+        let mut head = signal_text(inter, inter.ped_hold_s > 0, &label(cur));
+        let nxt = label(next);
+        let tail = format!("　→ {nxt}");
+        let maxw = w - 20.0;
+        if !nxt.is_empty() && ctx.text_width(&format!("{head}{tail}"), fs, "500") <= maxw {
+            head.push_str(&tail);
+        } else if ctx.text_width(&head, fs, "500") > maxw {
+            // 太長：「＋右轉箭頭」這類補充只留前半
+            if let Some((a, _)) = head.split_once('＋') {
+                head = a.to_owned();
+            }
+        }
+        ctx.text_at(&head, x + 10.0, y + 46.0 * kf, fs, "500", TEXT_SUB, "left");
+    }
+}
+
+/// 目前時相與下一個時相的索引：綠燈、黃燈用目前的時相；全紅（`phase_index` 為空）用最後走過的那一個。
+fn phase_cur_next(
+    inter: &IntersectionState,
+    t: &crate::scene::PhaseTrack,
+) -> (Option<usize>, Option<usize>) {
+    let n = inter.phases.len();
+    let cur = inter.phase_index.or(t.last);
+    let next = cur.filter(|_| n > 0).map(|c| (c + 1) % n);
+    (cur, next)
+}
+
+/// 時相列：每個時相一格。本輪已走過＝實心深色；目前＝依剩餘秒數走滿的燈色；
+/// 被跳過＝空心虛線；還沒到＝空心實線。
+fn paint_phase_strip(
+    ctx: &CanvasRenderingContext2d,
+    (x, y, w, h): (f64, f64, f64, f64),
+    inter: &IntersectionState,
+    t: &crate::scene::PhaseTrack,
+    rgb: Rgb,
+    frac: f64,
+) {
+    let n = inter.phases.len().max(1);
+    let gap = 4.0;
+    let cw = (w - gap * (n as f64 - 1.0)) / n as f64;
+    let cur = inter.phase_index;
+    for i in 0..n {
+        let cx = x + i as f64 * (cw + gap);
+        let skipped = t.skipped.get(i).copied().unwrap_or(false);
+        let visited = t.visited.get(i).copied().unwrap_or(false);
+        if cur == Some(i) {
+            ctx.fill_rect_c("rgba(36,39,43,0.14)", cx, y, cw, h);
+            ctx.fill_rect_c(&rgba(rgb, 1.0), cx, y, cw * frac, h);
+        } else if skipped {
+            dash(ctx, 3.0, 3.0);
+            ctx.stroke_c("rgba(36,39,43,0.55)", 1.2);
+            ctx.stroke_rect(cx + 0.6, y + 0.6, cw - 1.2, h - 1.2);
+            no_dash(ctx);
+        } else if visited {
+            ctx.fill_rect_c("rgba(36,39,43,0.62)", cx, y, cw, h);
+        } else {
+            ctx.stroke_c("rgba(36,39,43,0.55)", 1.2);
+            ctx.stroke_rect(cx + 0.6, y + 0.6, cw - 1.2, h - 1.2);
+        }
     }
 }
 
@@ -1580,6 +1716,45 @@ fn paint_ambulance_edge(ctx: &CanvasRenderingContext2d, scene: &Scene, fit: Fit,
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 同一個視角（兩個路口一起看）裡，所有燈頭與倒數數字的外框兩兩不重疊；
+    /// 現況與改善後都檢查。倒數數字以最寬的三位數、19 px 估外框。
+    #[test]
+    fn 燈頭與倒數數字兩兩不重疊() {
+        for layout in [Layout::Before, Layout::After] {
+            let mut boxes: Vec<(String, [f64; 4])> = Vec::new();
+            for j in Junction::ALL {
+                let f = Frame::of(j);
+                let hs = heads(j, layout);
+                for own in Arm::ALL {
+                    let local = f.arm(own);
+                    for (i, _) in hs.iter().filter(|h| h.arm == own).enumerate() {
+                        let (x, y) = f.pt(head_slot(local, i));
+                        boxes.push((
+                            format!("{layout:?} {j:?}.{own:?} 燈頭{i}"),
+                            [
+                                x - HEAD_W / 2.0,
+                                y - HEAD_H / 2.0,
+                                x + HEAD_W / 2.0,
+                                y + HEAD_H / 2.0,
+                            ],
+                        ));
+                    }
+                    let (x, y) = f.pt(countdown_slot(local));
+                    boxes.push((
+                        format!("{layout:?} {j:?}.{own:?} 倒數"),
+                        [x - 14.0, y - 9.5, x + 14.0, y + 9.5],
+                    ));
+                }
+            }
+            for (a, (na, ra)) in boxes.iter().enumerate() {
+                for (nb, rb) in &boxes[a + 1..] {
+                    let overlap = ra[0] < rb[2] && rb[0] < ra[2] && ra[1] < rb[3] && rb[1] < ra[3];
+                    assert!(!overlap, "{na} 與 {nb} 重疊：{ra:?} {rb:?}");
+                }
+            }
+        }
+    }
 
     /// 道路對齊：同一條路在路口兩側的車道線共線、停止線貼齊斑馬線外緣、
     /// 分隔線落在相鄰車道中心的正中間。

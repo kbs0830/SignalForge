@@ -247,7 +247,7 @@ fn run_scaled(seed: u64, scenario: Scenario, secs: u32, k: f64) -> (Scene, Backe
                                 inside_box(c)
                                     && matches!(&c.mode, Mode::Depart { rot: r, .. } if *r == rot)
                             })
-                            .map(|c| mode_name(c))
+                            .map(mode_name)
                             .collect();
                         rs.left_conflict_first = format!("t={now:.1} rot={rot} {desc:?}");
                     }

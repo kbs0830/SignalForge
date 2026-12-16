@@ -155,6 +155,52 @@ pub struct Lane {
     pub owed_age: f64,
 }
 
+/// 一個路口這一輪時相走到哪：智慧配時沒有左轉需求時會整個跳過 `left`，
+/// 時相列要看得出來，所以記「走過」與「被跳過」。
+#[derive(Debug, Clone, Default)]
+pub struct PhaseTrack {
+    /// 最後一個綠燈／黃燈所屬的時相。
+    pub last: Option<usize>,
+    pub visited: Vec<bool>,
+    pub skipped: Vec<bool>,
+}
+
+impl PhaseTrack {
+    /// 收到新的狀態：`phase` 是目前綠燈／黃燈的時相（全紅、行人時相為 `None`），`n` 是時相數。
+    pub fn observe(&mut self, phase: Option<usize>, n: usize) {
+        if self.visited.len() != n {
+            self.visited = vec![false; n];
+            self.skipped = vec![false; n];
+            self.last = None;
+        }
+        let Some(q) = phase.filter(|q| *q < n) else {
+            return;
+        };
+        if self.last == Some(q) {
+            return;
+        }
+        match self.last {
+            // 往後走：中間沒走到的算跳過
+            Some(p) if q > p => {
+                self.skipped[p + 1..q].fill(true);
+            }
+            // 回到前面（或第一次看到）＝新的一輪：重來，這一輪在 q 之前的時相算跳過
+            Some(_) => {
+                self.visited.fill(false);
+                self.skipped.fill(false);
+                self.skipped[..q].fill(true);
+            }
+            None => {
+                self.visited.fill(false);
+                self.skipped.fill(false);
+            }
+        }
+        self.visited[q] = true;
+        self.skipped[q] = false;
+        self.last = Some(q);
+    }
+}
+
 /// 後端回報放行、畫面還沒讓它起步的一台車。
 #[derive(Debug, Clone, Copy)]
 pub struct Pending {
@@ -245,6 +291,8 @@ pub struct Scene {
     pub stats: Stats,
     /// 各路口各來向（路口自己的來向編號）綠燈放行開始的場景時間；沒在放行為 `None`。
     move_since: [[[Option<f64>; 4]; 4]; 2],
+    /// 各路口的時相走到哪、哪些被跳過（時相列用）。
+    pub phase_track: [PhaseTrack; 2],
     /// 兩條連接段（東行、西行）是否滿載：滿載時通往連接段的隊首不預先起步（後端不會放行）。
     link_full: [bool; 2],
     paths: HashMap<(u8, u8, u8, bool), Rc<Path>>,
@@ -316,6 +364,7 @@ impl Scene {
             link_travel_s: 8.0,
             stats: Stats::default(),
             move_since: [[[None; 4]; 4]; 2],
+            phase_track: [PhaseTrack::default(), PhaseTrack::default()],
             link_full: [false; 2],
             paths: HashMap::new(),
             last_seq: None,
@@ -402,6 +451,7 @@ impl Scene {
         for j in Junction::ALL {
             let f = Frame::of(j);
             let inter = st.intersection(j);
+            self.phase_track[j.index()].observe(inter.phase_index, inter.phases.len());
             // 放行以「動線」為單位（release_moves），不是來向遮罩：改善後的左轉專用時相
             // 來向遮罩會同時含 Wb、平面側車道、下匝道，但只有左轉與兩個右轉箭頭能走
             let moves = release_moves(j, st.layout, &inter.signal);
@@ -1483,6 +1533,23 @@ pub mod tests_support {
 
 #[cfg(test)]
 pub mod tests {
+    #[test]
+    fn 時相追蹤_跳過的時相標出來_新一輪重來() {
+        let mut t = PhaseTrack::default();
+        t.observe(Some(0), 4);
+        t.observe(None, 4);
+        t.observe(Some(2), 4); // 跳過 left
+        assert_eq!(t.skipped, [false, true, false, false]);
+        assert_eq!(t.visited, [true, false, true, false]);
+        t.observe(Some(3), 4);
+        t.observe(Some(0), 4); // 新一輪
+        assert_eq!(t.skipped, [false; 4]);
+        assert_eq!(t.visited, [true, false, false, false]);
+        t.observe(Some(1), 4); // 這一輪有走左轉
+        assert_eq!(t.skipped, [false; 4]);
+        assert_eq!(t.visited, [true, true, false, false]);
+    }
+
     use super::*;
     use signalforge_shared::api::*;
     use signalforge_shared::geo::{ArmSet, Link, phases};
