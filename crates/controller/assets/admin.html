@@ -49,6 +49,7 @@ header.top{max-width:1600px;margin:0 auto;padding:16px 24px 0;display:flex;flex-
 .spacer{flex:1}
 #lockBtn,#labBtn{min-width:280px;min-height:48px;padding:.3rem 1.2rem;border-radius:4px;border:2px solid var(--asphalt);background:var(--paint);color:var(--asphalt);cursor:pointer;font-weight:700;font-size:15px;display:flex;align-items:center;justify-content:center;gap:10px}
 #lockBtn:disabled,#labBtn:disabled{opacity:.55;cursor:wait}
+body.ro .demo-lock,body.ro .demo-lock *{cursor:default !important}
 #lockBtn.locked,#labBtn.locked{border-color:var(--red);color:var(--red)}
 #lockBtn.unlocked,#labBtn.unlocked{border-color:var(--green);color:var(--green)}
 
@@ -421,7 +422,7 @@ function scn(s) { return { peak_asymmetric: "尖峰不對稱", off_peak_balanced
 function renderLock(o) {
   const locked = o.engine.controls_locked;
   const b = $("lockBtn");
-  b.className = locked ? "locked" : "unlocked";
+  b.classList.toggle("locked", locked); b.classList.toggle("unlocked", !locked); // 不可整個覆蓋 className：會弄掉 demo-lock，唯讀攔截就攔不到
   b.setAttribute("aria-pressed", String(locked));
   b.disabled = busy.lock;
   $("lockDot").className = "dot " + (locked ? "bad" : "ok");
@@ -432,7 +433,7 @@ function renderLab(o) {
   // 舊版 controller 沒有這個欄位時當作開放
   const open = o.engine.lab_open !== false;
   const b = $("labBtn");
-  b.className = open ? "unlocked" : "locked";
+  b.classList.toggle("unlocked", open); b.classList.toggle("locked", !open); // 同上，保留 demo-lock
   b.setAttribute("aria-pressed", String(!open));
   b.disabled = busy.lab;
   $("labDot").className = "dot " + (open ? "ok" : "bad");
@@ -465,6 +466,7 @@ function render(o) {
   $("who").title = o.identity.kind === "owner" ? "站長" : o.identity.kind === "nkust" ? "學校帳號" : "本機直接連線";
   const isOwner = o.identity.role === "owner";
   readOnly = !isOwner;
+  document.body.classList.toggle("ro", readOnly);
   $("roleTag").textContent = o.identity.kind === "local" ? "" : isOwner ? "（站長）" : "（操作員）";
   $("demoTag").textContent = isOwner ? "後台操作不受 20 秒冷卻，同一種操作 2 秒內不重複" : "展示：這些只有站長能操作";
   applyAccess(o);
