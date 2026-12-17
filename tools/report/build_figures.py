@@ -112,54 +112,59 @@ def fig_export():
 
 
 def fig_wait():
-    fig, axs = plt.subplots(1, 2, figsize=(10.5, 3.8), sharey=True)
-    for ax, sc, title in zip(axs, ["peak_asymmetric", "off_peak_balanced"], ["尖峰不對稱", "離峰均衡"]):
-        labels, k = [], 0
-        for lay, ln in [("before", "改善前"), ("after", "改善後")]:
-            for j, (mode, col, mn) in enumerate([("fixed", C_GREY, "固定"), ("smart", C_GREEN, "智慧")]):
-                c = exp(sc, lay, mode, "avg_wait")
-                lo, hi = exp_range(sc, lay, mode, "avg_wait")
-                xx = k + (j - 0.5) * 0.36
-                ax.bar(xx, c, 0.34, color=col, label=mn if k == 0 else None)
-                ax.errorbar(xx, c, yerr=[[c - lo], [hi - c]], color=C_INK, capsize=3, lw=1)
-                ax.text(xx, hi + 1.2, f"{c:.1f}", ha="center", fontsize=9.5)
-            k += 1
-        ax.set_xticks([0, 1]); ax.set_xticklabels(["改善前", "改善後"]); ax.set_title(title, fontsize=11.5)
-    axs[0].set_ylabel("平均等待（秒）"); axs[0].legend(frameon=False, loc="upper left")
-    axs[0].set_ylim(0, 58)
+    """平均等待：上排 600 秒、下排 3600 秒；左右是尖峰與離峰。長條上的線是 5 個種子的最小到最大。"""
+    fig, axs = plt.subplots(2, 2, figsize=(10.5, 6.0), sharey="row")
+    for r, (cells, dur) in enumerate([("cells", "600 秒"), ("cells3600", "3600 秒")]):
+        for ax, sc, title in zip(axs[r], ["peak_asymmetric", "off_peak_balanced"], ["尖峰不對稱", "離峰均衡"]):
+            k = 0
+            for lay, ln in [("before", "改善前"), ("after", "改善後")]:
+                for j, (mode, col, mn) in enumerate([("fixed", C_GREY, "固定"), ("smart", C_GREEN, "智慧")]):
+                    c = exp(sc, lay, mode, "avg_wait", cells)
+                    lo, hi = exp_range(sc, lay, mode, "avg_wait", cells)
+                    xx = k + (j - 0.5) * 0.36
+                    ax.bar(xx, c, 0.34, color=col, label=mn if k == 0 else None)
+                    ax.errorbar(xx, c, yerr=[[c - lo], [hi - c]], color=C_INK, capsize=3, lw=1)
+                    ax.text(xx, hi + 1.2, f"{c:.1f}", ha="center", fontsize=9.5)
+                k += 1
+            ax.set_xticks([0, 1]); ax.set_xticklabels(["改善前", "改善後"]); ax.set_title(f"{title}（{dur}）", fontsize=11.5)
+        axs[r][0].set_ylabel("平均等待（秒）")
+    axs[0][0].legend(frameon=False, loc="upper right")
+    axs[0][0].set_ylim(0, 72); axs[1][0].set_ylim(0, 85)
     fig.tight_layout()
     save(fig, "fig_wait.png")
 
 
-def fig_conflict_amb():
-    fig, axs = plt.subplots(1, 2, figsize=(10.5, 3.6))
-    ax = axs[0]
+def fig_ramp_amb():
+    """左、中：下匝道排隊超過停等區容量的累計秒數（兩路口合計）；右：救護車平均通過秒數（600 秒）。"""
+    fig, axs = plt.subplots(1, 3, figsize=(10.8, 3.7), gridspec_kw={"width_ratios": [1, 1, 1]})
     cats = [("peak_asymmetric", "before"), ("peak_asymmetric", "after"), ("off_peak_balanced", "before"), ("off_peak_balanced", "after")]
     names = ["尖峰\n改善前", "尖峰\n改善後", "離峰\n改善前", "離峰\n改善後"]
-    for j, (mode, col, mn) in enumerate([("fixed", C_GREY, "固定"), ("smart", C_GREEN, "智慧")]):
-        vals = [exp(s, l, mode, "weaving") for s, l in cats]
-        xs = [i + (j - 0.5) * 0.36 for i in range(4)]
-        ax.bar(xs, vals, 0.34, color=col, label=mn)
-        for x, v in zip(xs, vals):
-            ax.text(x, v + 1.5, f"{v:.1f}", ha="center", fontsize=9)
-    ax.set_xticks(range(4)); ax.set_xticklabels(names); ax.set_ylabel("交織衝突（次，600 秒）")
-    ax.set_title("交織衝突次數", fontsize=11.5); ax.legend(frameon=False); ax.set_ylim(0, 105)
-    ax = axs[1]
+    for ax, cells, dur, top in [(axs[0], "cells", "600 秒", 150), (axs[1], "cells3600", "3600 秒", 3200)]:
+        for j, (mode, col, mn) in enumerate([("fixed", C_GREY, "固定"), ("smart", C_GREEN, "智慧")]):
+            vals = [exp(s, l, mode, "ramp_total", cells) for s, l in cats]
+            xs = [i + (j - 0.5) * 0.36 for i in range(4)]
+            ax.bar(xs, vals, 0.34, color=col, label=mn)
+            for x, v in zip(xs, vals):
+                ax.text(x, v + top * 0.015, f"{v:,.1f}", ha="center", fontsize=8.8)
+        ax.set_xticks(range(4)); ax.set_xticklabels(names, fontsize=9.5); ax.set_ylim(0, top)
+        ax.set_title(f"匝道回堵秒數（{dur}）", fontsize=11.5)
+    axs[0].set_ylabel("下匝道排隊超過停等區的累計秒數"); axs[0].legend(frameon=False, loc="upper right")
+    ax = axs[2]
     for j, (mode, col, mn) in enumerate([("fixed", C_GREY, "固定"), ("smart", C_GREEN, "智慧")]):
         vals = [exp(s, l, mode, "amb_avg") for s, l in cats]
         xs = [i + (j - 0.5) * 0.36 for i in range(4)]
         ax.bar(xs, vals, 0.34, color=col, label=mn)
         for x, v in zip(xs, vals):
             ax.text(x, v + 0.8, f"{v:.1f}", ha="center", fontsize=9)
-    ax.set_xticks(range(4)); ax.set_xticklabels(names); ax.set_ylabel("救護車平均通過（秒）")
-    ax.set_title("救護車平均通過秒數", fontsize=11.5); ax.set_ylim(0, 50)
-    fig.tight_layout(w_pad=2.5)
-    save(fig, "fig_conflict_amb.png")
+    ax.set_xticks(range(4)); ax.set_xticklabels(names, fontsize=9.5); ax.set_ylabel("救護車平均通過（秒）")
+    ax.set_title("救護車平均通過（600 秒）", fontsize=11.5); ax.set_ylim(0, 56)
+    fig.tight_layout(w_pad=2.0)
+    save(fig, "fig_ramp_amb.png")
 
 
 def fig_overload():
     """過載 200% 跑 10 分鐘再回 100%：每個種子回到平常水位（兩路口合計排隊 100 台以下）要多久。
-    資料來自 data.json 的 recover（docs/experiments/overload-recover-2026-12-16-left-phase.txt）。2 小時內沒回到的標在頂端。"""
+    資料來自 data.json 的 recover（docs/experiments/overload-recover-2026-12-17-ramp.txt）。2 小時內沒回到的標在頂端。"""
     rows = raw()["recover"]["rows"]
     groups = [("現況\n智慧", "before", "smart", C_GREEN), ("現況\n固定", "before", "fixed", C_GREY),
               ("改善後\n智慧", "after", "smart", C_GREEN), ("改善後\n固定", "after", "fixed", C_GREY)]
@@ -182,10 +187,10 @@ def fig_overload():
 
 
 def fig_phases():
-    """固定配時的時相與週期：現況 3 個、改善後 4 個。每個時相綠燈加黃燈 3 秒加全紅 1 秒。"""
+    """固定配時的時相與週期：現況與改善後都是 4 個。每個時相綠燈加黃燈 3 秒加全紅 1 秒。"""
     ph = raw()["phases"]
     fig, ax = plt.subplots(figsize=(10.5, 2.5))
-    cols = {"main": C_BLUE, "left": C_YELLOW, "side": C_GREY, "frontage": C_GREY, "off_ramp": "#5C6670"}
+    cols = {"main": C_BLUE, "left": C_YELLOW, "frontage": C_GREY, "off_ramp": "#5C6670"}
     for row, (lay, name) in enumerate([("before", "現況"), ("after", "改善後")]):
         x = 0
         for key, label, _, g in ph[lay]:
@@ -277,6 +282,6 @@ def fig_h3():
 
 
 if __name__ == "__main__":
-    for f in (fig_phases, fig_arch, fig_bench, fig_payload, fig_export, fig_wait, fig_conflict_amb, fig_overload, fig_lab_a, fig_lab_b, fig_h3):
+    for f in (fig_phases, fig_arch, fig_bench, fig_payload, fig_export, fig_wait, fig_ramp_amb, fig_overload, fig_lab_a, fig_lab_b, fig_h3):
         f()
     print("figures ->", FIG)

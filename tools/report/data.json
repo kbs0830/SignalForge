@@ -1,5 +1,5 @@
 {
- "_說明": "格式：鍵 -> [值, 來源, 狀態（可省略）]。狀態「待更新」代表專案還在改，定稿前要重新核對。experiments、leftphase、longrun、recover 四個區塊由 fetch_experiments.py 從正式站 GET /api/experiments（編號 45–64）與 docs/experiments/ 的文字檔重新產生，不要手改。arrival、phases、load_sweep 是照 PLAN 抄的數字，出處寫在各自的 source。",
+ "_說明": "格式：鍵 -> [值, 來源, 狀態（可省略）]。狀態「待更新」代表專案還在改，定稿前要重新核對。experiments、leftphase、longrun、recover 四個區塊由 fetch_experiments.py 從正式站 GET /api/experiments（編號 65–104）與 docs/experiments/ 的 2026-12-17-ramp 文字檔重新產生，不要手改。arrival、phases、model 是照程式（crates/shared/src/{sim,geo}.rs、crates/controller/src/machine.rs）與 PLAN 抄的數字，出處寫在各自的 source。2026-12-17 新模型：舊模型專用的 ctl.*（過載缺陷案例）與 load_sweep（車流倍率掃描）已移除，新模型下未重測。",
  "meta.course": [
   "智聯網系統設計與應用實務",
   "課程名稱（使用者提供）"
@@ -251,76 +251,6 @@
  "tests.total": [
   465,
   "PLAN §11 2026-12-16 下午：controller 196、shared 153、link 57＋6＋17＋12、simulator 21＋3（不含儀表板 149 項，也不含 12 個 ignored 的 lab 列印測試）"
- ],
- "ctl.overload_old_smart_after_min": [
-  ">120",
-  "ISSUES-LOG #26：改善後智慧配時，過載 200% x 10 分鐘後 2 小時內沒退回（結束時還排 772 輛）",
-  "歷史紀錄（加入左轉專用時相之前）"
- ],
- "ctl.overload_old_queue_end": [
-  772,
-  "ISSUES-LOG #26",
-  "歷史紀錄（加入左轉專用時相之前）"
- ],
- "ctl.overload_new_smart_after_min": [
-  47,
-  "ISSUES-LOG #26：修正後約 47 分鐘退回平常水準",
-  "歷史紀錄（加入左轉專用時相之前）"
- ],
- "ctl.overload_old_smart_before_min": [
-  60,
-  "ISSUES-LOG #26：現況配置，修正前 60 分鐘",
-  "歷史紀錄（加入左轉專用時相之前）"
- ],
- "ctl.overload_new_smart_before_min": [
-  25,
-  "ISSUES-LOG #26：現況配置，修正後 25 分鐘",
-  "歷史紀錄（加入左轉專用時相之前）"
- ],
- "ctl.stuck_hours": [
-  6.5,
-  "ISSUES-LOG #26 正式站連跑時數",
-  "歷史紀錄（加入左轉專用時相之前）"
- ],
- "ctl.stuck_wait_s": [
-  551,
-  "ISSUES-LOG #26 平均等待",
-  "歷史紀錄（加入左轉專用時相之前）"
- ],
- "ctl.cycle_stuck_s": [
-  42,
-  "ISSUES-LOG #26 一輪約 42 秒",
-  "歷史紀錄（加入左轉專用時相之前）"
- ],
- "ctl.stuck_discharge": [
-  0.36,
-  "ISSUES-LOG #26 下匝道一輪最多放行約 0.36 輛每秒",
-  "歷史紀錄（加入左轉專用時相之前）"
- ],
- "ctl.stuck_arrival": [
-  1.4,
-  "ISSUES-LOG #26 西側到達 1.40 輛每秒（通過 1.235 輛每秒）",
-  "歷史紀錄（加入左轉專用時相之前）"
- ],
- "ctl.sat_ratio_pct": [
-  125,
-  "PLAN 9.4：流量倍率約 124 至 127% 以上結構性過飽和",
-  "歷史紀錄（加入左轉專用時相之前）"
- ],
- "ctl.Y_before": [
-  0.74,
-  "PLAN 9.4 關鍵流量比總和（改善前）",
-  "歷史紀錄（加入左轉專用時相之前）"
- ],
- "ctl.Y_after": [
-  0.75,
-  "PLAN 9.4 關鍵流量比總和（改善後）",
-  "歷史紀錄（加入左轉專用時相之前）"
- ],
- "ctl.Y_limit": [
-  0.94,
-  "PLAN 9.4 最長綠週期可用的比值",
-  "歷史紀錄（加入左轉專用時相之前）"
  ],
  "lab.lane": [
   [
@@ -595,29 +525,51 @@
  ],
  "experiments": {
   "meta": {
-   "fetched": "2026-12-16",
-   "source": "GET /api/experiments（只讀），實驗編號 45–64",
+   "fetched": "2026-12-17",
+   "source": "GET /api/experiments（只讀），實驗編號 65–84（600 秒）與 85–104（3600 秒）",
    "ids": [
-    45,
-    46,
-    47,
-    48,
-    49,
-    50,
-    51,
-    52,
-    53,
-    54,
-    55,
-    56,
-    57,
-    58,
-    59,
-    60,
-    61,
-    62,
-    63,
-    64
+    65,
+    66,
+    67,
+    68,
+    69,
+    70,
+    71,
+    72,
+    73,
+    74,
+    75,
+    76,
+    77,
+    78,
+    79,
+    80,
+    81,
+    82,
+    83,
+    84
+   ],
+   "ids3600": [
+    85,
+    86,
+    87,
+    88,
+    89,
+    90,
+    91,
+    92,
+    93,
+    94,
+    95,
+    96,
+    97,
+    98,
+    99,
+    100,
+    101,
+    102,
+    103,
+    104
    ],
    "seeds": [
     20261222,
@@ -627,76 +579,120 @@
     20261226
    ],
    "matches_repo_backup": true,
-   "rule": "5 個種子平均（彙整用 tools/experiments/summarize.py），600 秒，救護車每 120 秒",
+   "rule": "5 個種子平均，600 秒與 3600 秒各 20 組，救護車每 120 秒",
    "tally": {
     "smart_shorter": 20,
     "smart_total": 20,
-    "after_longer": 20,
+    "after_longer": 1,
     "after_pairs": 20,
-    "weave_zero": 20,
-    "weave_total": 20
+    "ramp_runs_fixed": 5,
+    "ramp_runs_smart": 1,
+    "ramp_runs_after": 0,
+    "weave_nonzero": 0,
+    "amb_all_passed": true
+   },
+   "tally3600": {
+    "smart_shorter": 20,
+    "smart_total": 20,
+    "after_longer": 0,
+    "after_pairs": 20,
+    "ramp_runs_fixed": 5,
+    "ramp_runs_smart": 4,
+    "ramp_runs_after": 0,
+    "weave_nonzero": 0,
+    "amb_all_passed": true
    }
   },
   "cells": {
    "peak_asymmetric/before/fixed": {
     "avg_wait": {
-     "mean": 36.435629155844154,
-     "min": 31.76277850589777,
-     "max": 38.74504623513871,
+     "mean": 56.05779922781959,
+     "min": 52.45631067961165,
+     "max": 58.75102599179207,
      "n": 5
     },
     "p90": {
-     "mean": 69.03999999999999,
-     "min": 58.0,
-     "max": 75.19999999999993,
+     "mean": 109.08,
+     "min": 94.0,
+     "max": 124.39999999999998,
      "n": 5
     },
     "max_wait": {
-     "mean": 131.4,
-     "min": 93,
-     "max": 159,
+     "mean": 190.4,
+     "min": 142,
+     "max": 234,
      "n": 5
     },
     "unfinished": {
-     "mean": 60.2,
-     "min": 44,
-     "max": 77,
+     "mean": 96.4,
+     "min": 85,
+     "max": 118,
+     "n": 5
+    },
+    "passed": {
+     "mean": 752.8,
+     "min": 721,
+     "max": 807,
      "n": 5
     },
     "weaving": {
-     "mean": 70.6,
-     "min": 65,
-     "max": 76,
-     "n": 5
-    },
-    "amb_avg": {
-     "mean": 32.0,
-     "min": 32.0,
-     "max": 32.0,
-     "n": 5
-    },
-    "amb_max": {
-     "mean": 44.0,
-     "min": 44,
-     "max": 44,
-     "n": 5
-    },
-    "queue_w": {
-     "mean": 72.6,
-     "min": 53,
-     "max": 82,
-     "n": 5
-    },
-    "queue_e": {
-     "mean": 30.0,
-     "min": 26,
-     "max": 33,
-     "n": 5
-    },
-    "link_full": {
      "mean": 0.0,
      "min": 0,
      "max": 0,
+     "n": 5
+    },
+    "amb_avg": {
+     "mean": 46.5,
+     "min": 46.5,
+     "max": 46.5,
+     "n": 5
+    },
+    "amb_max": {
+     "mean": 66.0,
+     "min": 66,
+     "max": 66,
+     "n": 5
+    },
+    "queue_w": {
+     "mean": 83.6,
+     "min": 67,
+     "max": 94,
+     "n": 5
+    },
+    "queue_e": {
+     "mean": 49.2,
+     "min": 40,
+     "max": 56,
+     "n": 5
+    },
+    "link_full": {
+     "mean": 42.8,
+     "min": 0,
+     "max": 130,
+     "n": 5
+    },
+    "ramp_w": {
+     "mean": 111.4,
+     "min": 15,
+     "max": 224,
+     "n": 5
+    },
+    "ramp_e": {
+     "mean": 0.0,
+     "min": 0,
+     "max": 0,
+     "n": 5
+    },
+    "ramp_total": {
+     "mean": 111.4,
+     "min": 15,
+     "max": 224,
+     "n": 5
+    },
+    "max_ramp_w": {
+     "mean": 8.0,
+     "min": 1,
+     "max": 16,
      "n": 5
     },
     "seeds": [
@@ -709,125 +705,155 @@
     "routes": {
      "w_eb": {
       "label": "中正一路東行（西側進入）",
-      "mean": 28.087012393723562,
+      "mean": 50.18080212716507,
       "n_seeds": 5
      },
      "e_wb": {
       "label": "中正一路西行（東側進入）",
-      "mean": 42.18256743256743,
+      "mean": 91.82149780465323,
       "n_seeds": 5
      },
      "w_off_ramp_right": {
       "label": "西側下匝道右轉中正一路",
-      "mean": 54.46240939911153,
+      "mean": 64.1979148987783,
       "n_seeds": 5
      },
      "w_off_ramp_straight": {
       "label": "西側下匝道直行平面道路",
-      "mean": 26.389302836467017,
+      "mean": 40.0285316475639,
       "n_seeds": 5
      },
      "w_frontage_on_ramp": {
       "label": "西側平面側車道直行上國道",
-      "mean": 53.775176160981324,
+      "mean": 37.15264379535056,
       "n_seeds": 5
      },
      "w_frontage_straight": {
       "label": "西側平面側車道直行平面道路",
-      "mean": 25.43844070961718,
+      "mean": 39.01391595868732,
       "n_seeds": 5
      },
      "w_frontage_right": {
       "label": "西側平面側車道右轉中正一路",
-      "mean": 19.179166666666667,
+      "mean": 40.03090909090909,
       "n_seeds": 5
      },
      "e_off_ramp_right": {
       "label": "東側下匝道右轉中正一路",
-      "mean": 27.195104211897522,
+      "mean": 39.32396280496231,
       "n_seeds": 5
      },
      "e_off_ramp_straight": {
       "label": "東側下匝道直行平面道路",
-      "mean": 23.41743016225775,
+      "mean": 38.56704517704517,
       "n_seeds": 5
      },
      "e_frontage_on_ramp": {
       "label": "東側平面側車道直行上國道",
-      "mean": 24.810678078237526,
+      "mean": 35.63187808568243,
       "n_seeds": 5
      },
      "e_frontage_straight": {
       "label": "東側平面側車道直行平面道路",
-      "mean": 21.088655462184875,
+      "mean": 41.55817793317793,
       "n_seeds": 5
      },
      "e_frontage_right": {
       "label": "東側平面側車道右轉中正一路",
-      "mean": 19.109285714285715,
+      "mean": 35.50571428571429,
       "n_seeds": 5
      }
     }
    },
    "peak_asymmetric/before/smart": {
     "avg_wait": {
-     "mean": 28.650360223392635,
-     "min": 24.303896103896104,
-     "max": 31.845208845208845,
+     "mean": 41.43774088409657,
+     "min": 32.69466666666667,
+     "max": 45.957417582417584,
      "n": 5
     },
     "p90": {
-     "mean": 56.14000000000001,
-     "min": 49.10000000000002,
-     "max": 65.70000000000005,
+     "mean": 80.7,
+     "min": 61.0,
+     "max": 96.0,
      "n": 5
     },
     "max_wait": {
-     "mean": 99.4,
-     "min": 81,
-     "max": 122,
+     "mean": 148.0,
+     "min": 112,
+     "max": 163,
      "n": 5
     },
     "unfinished": {
-     "mean": 43.6,
-     "min": 28,
-     "max": 62,
+     "mean": 85.2,
+     "min": 61,
+     "max": 109,
+     "n": 5
+    },
+    "passed": {
+     "mean": 764.0,
+     "min": 728,
+     "max": 806,
      "n": 5
     },
     "weaving": {
-     "mean": 71.0,
-     "min": 65,
-     "max": 74,
+     "mean": 0.0,
+     "min": 0,
+     "max": 0,
      "n": 5
     },
     "amb_avg": {
-     "mean": 2.7,
-     "min": 2.0,
-     "max": 4.0,
+     "mean": 0.0,
+     "min": 0.0,
+     "max": 0.0,
      "n": 5
     },
     "amb_max": {
-     "mean": 4.0,
-     "min": 4,
-     "max": 4,
+     "mean": 0.0,
+     "min": 0,
+     "max": 0,
      "n": 5
     },
     "queue_w": {
-     "mean": 57.6,
-     "min": 42,
-     "max": 75,
+     "mean": 77.4,
+     "min": 59,
+     "max": 88,
      "n": 5
     },
     "queue_e": {
-     "mean": 34.0,
-     "min": 28,
-     "max": 40,
+     "mean": 52.6,
+     "min": 42,
+     "max": 63,
      "n": 5
     },
     "link_full": {
-     "mean": 2.0,
+     "mean": 64.4,
+     "min": 11,
+     "max": 121,
+     "n": 5
+    },
+    "ramp_w": {
+     "mean": 0.4,
      "min": 0,
-     "max": 10,
+     "max": 2,
+     "n": 5
+    },
+    "ramp_e": {
+     "mean": 0.0,
+     "min": 0,
+     "max": 0,
+     "n": 5
+    },
+    "ramp_total": {
+     "mean": 0.4,
+     "min": 0,
+     "max": 2,
+     "n": 5
+    },
+    "max_ramp_w": {
+     "mean": 0.2,
+     "min": 0,
+     "max": 1,
      "n": 5
     },
     "seeds": [
@@ -840,71 +866,71 @@
     "routes": {
      "w_eb": {
       "label": "中正一路東行（西側進入）",
-      "mean": 32.66868483969116,
+      "mean": 44.64387951242996,
       "n_seeds": 5
      },
      "e_wb": {
       "label": "中正一路西行（東側進入）",
-      "mean": 33.341770982236035,
+      "mean": 55.328549638058256,
       "n_seeds": 5
      },
      "w_off_ramp_right": {
       "label": "西側下匝道右轉中正一路",
-      "mean": 37.28276620121733,
+      "mean": 36.52707666813076,
       "n_seeds": 5
      },
      "w_off_ramp_straight": {
       "label": "西側下匝道直行平面道路",
-      "mean": 15.955590342064866,
+      "mean": 26.29240432453119,
       "n_seeds": 5
      },
      "w_frontage_on_ramp": {
       "label": "西側平面側車道直行上國道",
-      "mean": 36.701738653487304,
+      "mean": 52.396809970191086,
       "n_seeds": 5
      },
      "w_frontage_straight": {
       "label": "西側平面側車道直行平面道路",
-      "mean": 15.987756365498303,
+      "mean": 46.23259824046921,
       "n_seeds": 5
      },
      "w_frontage_right": {
       "label": "西側平面側車道右轉中正一路",
-      "mean": 16.308636363636364,
+      "mean": 48.135000000000005,
       "n_seeds": 5
      },
      "e_off_ramp_right": {
       "label": "東側下匝道右轉中正一路",
-      "mean": 17.25069253623509,
+      "mean": 24.668408527006445,
       "n_seeds": 5
      },
      "e_off_ramp_straight": {
       "label": "東側下匝道直行平面道路",
-      "mean": 13.125661375661375,
+      "mean": 20.904962522203903,
       "n_seeds": 5
      },
      "e_frontage_on_ramp": {
       "label": "東側平面側車道直行上國道",
-      "mean": 15.222281024730526,
+      "mean": 22.88807117315532,
       "n_seeds": 5
      },
      "e_frontage_straight": {
       "label": "東側平面側車道直行平面道路",
-      "mean": 14.576355996944233,
+      "mean": 23.28752228163993,
       "n_seeds": 5
      },
      "e_frontage_right": {
       "label": "東側平面側車道右轉中正一路",
-      "mean": 14.930714285714284,
+      "mean": 20.164285714285715,
       "n_seeds": 5
      }
     }
    },
    "peak_asymmetric/after/fixed": {
     "avg_wait": {
-     "mean": 45.76402073931683,
+     "mean": 45.7459094844656,
      "min": 43.622770919067214,
-     "max": 47.292367399741266,
+     "max": 47.20181112548512,
      "n": 5
     },
     "p90": {
@@ -925,6 +951,12 @@
      "max": 103,
      "n": 5
     },
+    "passed": {
+     "mean": 764.0,
+     "min": 729,
+     "max": 809,
+     "n": 5
+    },
     "weaving": {
      "mean": 0.0,
      "min": 0,
@@ -932,25 +964,25 @@
      "n": 5
     },
     "amb_avg": {
-     "mean": 47.0,
-     "min": 47.0,
-     "max": 47.0,
+     "mean": 40.5,
+     "min": 40.5,
+     "max": 40.5,
      "n": 5
     },
     "amb_max": {
-     "mean": 90.0,
-     "min": 90,
-     "max": 90,
+     "mean": 82.0,
+     "min": 82,
+     "max": 82,
      "n": 5
     },
     "queue_w": {
-     "mean": 69.0,
+     "mean": 68.8,
      "min": 56,
      "max": 76,
      "n": 5
     },
     "queue_e": {
-     "mean": 49.2,
+     "mean": 49.0,
      "min": 48,
      "max": 52,
      "n": 5
@@ -959,6 +991,30 @@
      "mean": 35.2,
      "min": 0,
      "max": 111,
+     "n": 5
+    },
+    "ramp_w": {
+     "mean": 0.0,
+     "min": 0,
+     "max": 0,
+     "n": 5
+    },
+    "ramp_e": {
+     "mean": 0.0,
+     "min": 0,
+     "max": 0,
+     "n": 5
+    },
+    "ramp_total": {
+     "mean": 0.0,
+     "min": 0,
+     "max": 0,
+     "n": 5
+    },
+    "max_ramp_w": {
+     "mean": 0.0,
+     "min": 0,
+     "max": 0,
      "n": 5
     },
     "seeds": [
@@ -981,12 +1037,12 @@
      },
      "w_off_ramp_right": {
       "label": "西側下匝道右轉中正一路",
-      "mean": 20.50914718509045,
+      "mean": 20.392166053014975,
       "n_seeds": 5
      },
      "w_off_ramp_straight": {
       "label": "西側下匝道直行平面道路",
-      "mean": 39.14604844629313,
+      "mean": 39.12319130343598,
       "n_seeds": 5
      },
      "w_frontage_on_ramp": {
@@ -1033,27 +1089,33 @@
    },
    "peak_asymmetric/after/smart": {
     "avg_wait": {
-     "mean": 34.16612561820158,
-     "min": 31.011764705882353,
-     "max": 37.66064981949459,
+     "mean": 32.4046579369308,
+     "min": 29.817708333333332,
+     "max": 34.05562130177515,
      "n": 5
     },
     "p90": {
-     "mean": 68.72,
-     "min": 63.60000000000002,
-     "max": 77.0,
+     "mean": 63.66000000000001,
+     "min": 56.30000000000007,
+     "max": 68.0,
      "n": 5
     },
     "max_wait": {
-     "mean": 138.6,
-     "min": 110,
-     "max": 168,
+     "mean": 119.6,
+     "min": 106,
+     "max": 145,
      "n": 5
     },
     "unfinished": {
-     "mean": 52.4,
-     "min": 35,
-     "max": 75,
+     "mean": 45.2,
+     "min": 27,
+     "max": 61,
+     "n": 5
+    },
+    "passed": {
+     "mean": 804.0,
+     "min": 768,
+     "max": 845,
      "n": 5
     },
     "weaving": {
@@ -1063,33 +1125,57 @@
      "n": 5
     },
     "amb_avg": {
-     "mean": 2.5,
-     "min": 2.0,
-     "max": 3.0,
+     "mean": 0.0,
+     "min": 0.0,
+     "max": 0.0,
      "n": 5
     },
     "amb_max": {
-     "mean": 4.0,
-     "min": 4,
-     "max": 4,
+     "mean": 0.0,
+     "min": 0,
+     "max": 0,
      "n": 5
     },
     "queue_w": {
-     "mean": 60.8,
-     "min": 56,
-     "max": 66,
+     "mean": 58.0,
+     "min": 52,
+     "max": 69,
      "n": 5
     },
     "queue_e": {
-     "mean": 45.8,
-     "min": 41,
-     "max": 58,
+     "mean": 40.4,
+     "min": 36,
+     "max": 46,
      "n": 5
     },
     "link_full": {
-     "mean": 24.4,
-     "min": 8,
-     "max": 52,
+     "mean": 15.0,
+     "min": 0,
+     "max": 30,
+     "n": 5
+    },
+    "ramp_w": {
+     "mean": 0.0,
+     "min": 0,
+     "max": 0,
+     "n": 5
+    },
+    "ramp_e": {
+     "mean": 0.0,
+     "min": 0,
+     "max": 0,
+     "n": 5
+    },
+    "ramp_total": {
+     "mean": 0.0,
+     "min": 0,
+     "max": 0,
+     "n": 5
+    },
+    "max_ramp_w": {
+     "mean": 0.0,
+     "min": 0,
+     "max": 0,
      "n": 5
     },
     "seeds": [
@@ -1102,122 +1188,152 @@
     "routes": {
      "w_eb": {
       "label": "中正一路東行（西側進入）",
-      "mean": 39.37929308380559,
+      "mean": 37.24006469377177,
       "n_seeds": 5
      },
      "e_wb": {
       "label": "中正一路西行（東側進入）",
-      "mean": 51.61581575647491,
+      "mean": 47.0060211672025,
       "n_seeds": 5
      },
      "w_off_ramp_right": {
       "label": "西側下匝道右轉中正一路",
-      "mean": 22.40481879450135,
+      "mean": 18.621224567511696,
       "n_seeds": 5
      },
      "w_off_ramp_straight": {
       "label": "西側下匝道直行平面道路",
-      "mean": 39.118445685139235,
+      "mean": 31.9006586898303,
       "n_seeds": 5
      },
      "w_frontage_on_ramp": {
       "label": "西側平面側車道直行上國道",
-      "mean": 30.068916683072132,
+      "mean": 33.33545678809429,
       "n_seeds": 5
      },
      "w_frontage_straight": {
       "label": "西側平面側車道直行平面道路",
-      "mean": 25.126156436156435,
+      "mean": 27.56095238095238,
       "n_seeds": 5
      },
      "w_frontage_right": {
       "label": "西側平面側車道右轉中正一路",
-      "mean": 20.60770202020202,
+      "mean": 24.3895202020202,
       "n_seeds": 5
      },
      "e_off_ramp_right": {
       "label": "東側下匝道右轉中正一路",
-      "mean": 11.218218550578126,
+      "mean": 11.664800944874788,
       "n_seeds": 5
      },
      "e_off_ramp_straight": {
       "label": "東側下匝道直行平面道路",
-      "mean": 20.20329965054103,
+      "mean": 21.868253968253967,
       "n_seeds": 5
      },
      "e_frontage_on_ramp": {
       "label": "東側平面側車道直行上國道",
-      "mean": 23.566585147806624,
+      "mean": 23.76408851447556,
       "n_seeds": 5
      },
      "e_frontage_straight": {
       "label": "東側平面側車道直行平面道路",
-      "mean": 17.146615737203973,
+      "mean": 22.813257575757575,
       "n_seeds": 5
      },
      "e_frontage_right": {
       "label": "東側平面側車道右轉中正一路",
-      "mean": 13.68857142857143,
+      "mean": 12.559285714285714,
       "n_seeds": 5
      }
     }
    },
    "off_peak_balanced/before/fixed": {
     "avg_wait": {
-     "mean": 25.66760223719667,
-     "min": 23.886649874055415,
-     "max": 27.20048309178744,
+     "mean": 41.09203501249912,
+     "min": 39.318734793187346,
+     "max": 43.12376237623762,
      "n": 5
     },
     "p90": {
-     "mean": 53.38000000000001,
-     "min": 52.0,
-     "max": 54.0,
+     "mean": 84.53999999999999,
+     "min": 81.0,
+     "max": 87.0,
      "n": 5
     },
     "max_wait": {
-     "mean": 82.0,
-     "min": 71,
-     "max": 92,
+     "mean": 121.2,
+     "min": 115,
+     "max": 128,
      "n": 5
     },
     "unfinished": {
-     "mean": 15.6,
-     "min": 12,
-     "max": 20,
+     "mean": 31.8,
+     "min": 24,
+     "max": 37,
+     "n": 5
+    },
+    "passed": {
+     "mean": 395.6,
+     "min": 372,
+     "max": 411,
      "n": 5
     },
     "weaving": {
-     "mean": 31.0,
-     "min": 29,
-     "max": 35,
+     "mean": 0.0,
+     "min": 0,
+     "max": 0,
      "n": 5
     },
     "amb_avg": {
-     "mean": 32.0,
-     "min": 32.0,
-     "max": 32.0,
+     "mean": 46.5,
+     "min": 46.5,
+     "max": 46.5,
      "n": 5
     },
     "amb_max": {
-     "mean": 44.0,
-     "min": 44,
-     "max": 44,
+     "mean": 66.0,
+     "min": 66,
+     "max": 66,
      "n": 5
     },
     "queue_w": {
-     "mean": 26.8,
-     "min": 24,
-     "max": 29,
+     "mean": 33.2,
+     "min": 31,
+     "max": 35,
      "n": 5
     },
     "queue_e": {
-     "mean": 19.8,
-     "min": 16,
-     "max": 23,
+     "mean": 26.4,
+     "min": 25,
+     "max": 30,
      "n": 5
     },
     "link_full": {
+     "mean": 0.0,
+     "min": 0,
+     "max": 0,
+     "n": 5
+    },
+    "ramp_w": {
+     "mean": 0.0,
+     "min": 0,
+     "max": 0,
+     "n": 5
+    },
+    "ramp_e": {
+     "mean": 0.0,
+     "min": 0,
+     "max": 0,
+     "n": 5
+    },
+    "ramp_total": {
+     "mean": 0.0,
+     "min": 0,
+     "max": 0,
+     "n": 5
+    },
+    "max_ramp_w": {
      "mean": 0.0,
      "min": 0,
      "max": 0,
@@ -1233,122 +1349,152 @@
     "routes": {
      "w_eb": {
       "label": "中正一路東行（西側進入）",
-      "mean": 25.403752879560237,
+      "mean": 41.705237609562914,
       "n_seeds": 5
      },
      "e_wb": {
       "label": "中正一路西行（東側進入）",
-      "mean": 31.13454535430743,
+      "mean": 52.39342826708328,
       "n_seeds": 5
      },
      "w_off_ramp_right": {
       "label": "西側下匝道右轉中正一路",
-      "mean": 23.921056277056277,
+      "mean": 39.6641324383891,
       "n_seeds": 5
      },
      "w_off_ramp_straight": {
       "label": "西側下匝道直行平面道路",
-      "mean": 22.656503748125935,
+      "mean": 33.730126293995866,
       "n_seeds": 5
      },
      "w_frontage_on_ramp": {
       "label": "西側平面側車道直行上國道",
-      "mean": 25.52696046534556,
+      "mean": 37.82325572325572,
       "n_seeds": 5
      },
      "w_frontage_straight": {
       "label": "西側平面側車道直行平面道路",
-      "mean": 21.677289377289377,
+      "mean": 29.83023088023088,
       "n_seeds": 5
      },
      "w_frontage_right": {
       "label": "西側平面側車道右轉中正一路",
-      "mean": 21.47222222222222,
+      "mean": 36.58833333333333,
       "n_seeds": 5
      },
      "e_off_ramp_right": {
       "label": "東側下匝道右轉中正一路",
-      "mean": 24.200195684277464,
+      "mean": 36.70772077643007,
       "n_seeds": 5
      },
      "e_off_ramp_straight": {
       "label": "東側下匝道直行平面道路",
-      "mean": 22.815220744168112,
+      "mean": 33.71282087714313,
       "n_seeds": 5
      },
      "e_frontage_on_ramp": {
       "label": "東側平面側車道直行上國道",
-      "mean": 23.32585975609756,
+      "mean": 31.804565358013633,
       "n_seeds": 5
      },
      "e_frontage_straight": {
       "label": "東側平面側車道直行平面道路",
-      "mean": 21.26787878787879,
+      "mean": 38.55594405594405,
       "n_seeds": 5
      },
      "e_frontage_right": {
       "label": "東側平面側車道右轉中正一路",
-      "mean": 19.108333333333334,
+      "mean": 39.1,
       "n_seeds": 4
      }
     }
    },
    "off_peak_balanced/before/smart": {
     "avg_wait": {
-     "mean": 15.893030434840165,
-     "min": 14.631979695431472,
-     "max": 18.41355140186916,
+     "mean": 24.51475840343291,
+     "min": 23.608695652173914,
+     "max": 26.234375,
      "n": 5
     },
     "p90": {
-     "mean": 33.0,
-     "min": 32.0,
-     "max": 36.0,
+     "mean": 48.1,
+     "min": 46.0,
+     "max": 50.0,
      "n": 5
     },
     "max_wait": {
-     "mean": 59.8,
-     "min": 53,
-     "max": 69,
+     "mean": 86.2,
+     "min": 76,
+     "max": 103,
      "n": 5
     },
     "unfinished": {
-     "mean": 12.6,
-     "min": 8,
-     "max": 19,
+     "mean": 19.8,
+     "min": 14,
+     "max": 24,
+     "n": 5
+    },
+    "passed": {
+     "mean": 407.6,
+     "min": 384,
+     "max": 425,
      "n": 5
     },
     "weaving": {
-     "mean": 32.8,
-     "min": 27,
-     "max": 37,
+     "mean": 0.0,
+     "min": 0,
+     "max": 0,
      "n": 5
     },
     "amb_avg": {
-     "mean": 2.2,
-     "min": 1.25,
-     "max": 3.0,
+     "mean": 0.0,
+     "min": 0.0,
+     "max": 0.0,
      "n": 5
     },
     "amb_max": {
-     "mean": 4.0,
-     "min": 4,
-     "max": 4,
+     "mean": 0.0,
+     "min": 0,
+     "max": 0,
      "n": 5
     },
     "queue_w": {
-     "mean": 20.6,
-     "min": 14,
-     "max": 30,
+     "mean": 22.6,
+     "min": 18,
+     "max": 24,
      "n": 5
     },
     "queue_e": {
-     "mean": 16.2,
-     "min": 14,
-     "max": 20,
+     "mean": 22.2,
+     "min": 18,
+     "max": 26,
      "n": 5
     },
     "link_full": {
+     "mean": 0.0,
+     "min": 0,
+     "max": 0,
+     "n": 5
+    },
+    "ramp_w": {
+     "mean": 0.0,
+     "min": 0,
+     "max": 0,
+     "n": 5
+    },
+    "ramp_e": {
+     "mean": 0.0,
+     "min": 0,
+     "max": 0,
+     "n": 5
+    },
+    "ramp_total": {
+     "mean": 0.0,
+     "min": 0,
+     "max": 0,
+     "n": 5
+    },
+    "max_ramp_w": {
      "mean": 0.0,
      "min": 0,
      "max": 0,
@@ -1364,69 +1510,69 @@
     "routes": {
      "w_eb": {
       "label": "中正一路東行（西側進入）",
-      "mean": 21.55026257975202,
+      "mean": 30.824352792760294,
       "n_seeds": 5
      },
      "e_wb": {
       "label": "中正一路西行（東側進入）",
-      "mean": 20.144483348837333,
+      "mean": 32.68436925450642,
       "n_seeds": 5
      },
      "w_off_ramp_right": {
       "label": "西側下匝道右轉中正一路",
-      "mean": 14.622750463821893,
+      "mean": 20.926279465647657,
       "n_seeds": 5
      },
      "w_off_ramp_straight": {
       "label": "西側下匝道直行平面道路",
-      "mean": 9.625676323676323,
+      "mean": 17.32613380178598,
       "n_seeds": 5
      },
      "w_frontage_on_ramp": {
       "label": "西側平面側車道直行上國道",
-      "mean": 13.99107717679146,
+      "mean": 18.4846580202743,
       "n_seeds": 5
      },
      "w_frontage_straight": {
       "label": "西側平面側車道直行平面道路",
-      "mean": 10.346410256410255,
+      "mean": 17.544049284049283,
       "n_seeds": 5
      },
      "w_frontage_right": {
       "label": "西側平面側車道右轉中正一路",
-      "mean": 12.938888888888888,
+      "mean": 15.14,
       "n_seeds": 5
      },
      "e_off_ramp_right": {
       "label": "東側下匝道右轉中正一路",
-      "mean": 12.349532967032967,
+      "mean": 19.54062897628687,
       "n_seeds": 5
      },
      "e_off_ramp_straight": {
       "label": "東側下匝道直行平面道路",
-      "mean": 11.24624183006536,
+      "mean": 21.453968253968252,
       "n_seeds": 5
      },
      "e_frontage_on_ramp": {
       "label": "東側平面側車道直行上國道",
-      "mean": 10.657893052040478,
+      "mean": 19.237839651506516,
       "n_seeds": 5
      },
      "e_frontage_straight": {
       "label": "東側平面側車道直行平面道路",
-      "mean": 8.738888888888889,
+      "mean": 19.57439393939394,
       "n_seeds": 5
      },
      "e_frontage_right": {
       "label": "東側平面側車道右轉中正一路",
-      "mean": 12.6625,
+      "mean": 17.7375,
       "n_seeds": 4
      }
     }
    },
    "off_peak_balanced/after/fixed": {
     "avg_wait": {
-     "mean": 36.096266221896244,
+     "mean": 36.00809901726872,
      "min": 34.36543209876543,
      "max": 39.04914004914005,
      "n": 5
@@ -1449,6 +1595,12 @@
      "max": 40,
      "n": 5
     },
+    "passed": {
+     "mean": 395.8,
+     "min": 375,
+     "max": 415,
+     "n": 5
+    },
     "weaving": {
      "mean": 0.0,
      "min": 0,
@@ -1456,30 +1608,54 @@
      "n": 5
     },
     "amb_avg": {
-     "mean": 47.0,
-     "min": 47.0,
-     "max": 47.0,
+     "mean": 40.5,
+     "min": 40.5,
+     "max": 40.5,
      "n": 5
     },
     "amb_max": {
-     "mean": 90.0,
-     "min": 90,
-     "max": 90,
+     "mean": 82.0,
+     "min": 82,
+     "max": 82,
      "n": 5
     },
     "queue_w": {
-     "mean": 28.2,
-     "min": 23,
-     "max": 38,
+     "mean": 27.8,
+     "min": 22,
+     "max": 37,
      "n": 5
     },
     "queue_e": {
-     "mean": 26.4,
+     "mean": 26.2,
      "min": 21,
      "max": 29,
      "n": 5
     },
     "link_full": {
+     "mean": 0.0,
+     "min": 0,
+     "max": 0,
+     "n": 5
+    },
+    "ramp_w": {
+     "mean": 0.0,
+     "min": 0,
+     "max": 0,
+     "n": 5
+    },
+    "ramp_e": {
+     "mean": 0.0,
+     "min": 0,
+     "max": 0,
+     "n": 5
+    },
+    "ramp_total": {
+     "mean": 0.0,
+     "min": 0,
+     "max": 0,
+     "n": 5
+    },
+    "max_ramp_w": {
      "mean": 0.0,
      "min": 0,
      "max": 0,
@@ -1505,12 +1681,12 @@
      },
      "w_off_ramp_right": {
       "label": "西側下匝道右轉中正一路",
-      "mean": 17.655284271284273,
+      "mean": 16.93839538239538,
       "n_seeds": 5
      },
      "w_off_ramp_straight": {
       "label": "西側下匝道直行平面道路",
-      "mean": 37.53231784107946,
+      "mean": 37.461145427286354,
       "n_seeds": 5
      },
      "w_frontage_on_ramp": {
@@ -1557,27 +1733,33 @@
    },
    "off_peak_balanced/after/smart": {
     "avg_wait": {
-     "mean": 23.04526201352433,
-     "min": 21.19764705882353,
-     "max": 26.00943396226415,
+     "mean": 22.434117059068477,
+     "min": 20.584541062801932,
+     "max": 25.425882352941176,
      "n": 5
     },
     "p90": {
-     "mean": 48.54,
-     "min": 45.0,
-     "max": 54.69999999999999,
+     "mean": 48.260000000000005,
+     "min": 46.0,
+     "max": 54.60000000000002,
      "n": 5
     },
     "max_wait": {
-     "mean": 80.6,
-     "min": 70,
-     "max": 92,
+     "mean": 80.4,
+     "min": 74,
+     "max": 87,
      "n": 5
     },
     "unfinished": {
-     "mean": 18.0,
+     "mean": 18.4,
      "min": 14,
-     "max": 23,
+     "max": 22,
+     "n": 5
+    },
+    "passed": {
+     "mean": 409.0,
+     "min": 388,
+     "max": 425,
      "n": 5
     },
     "weaving": {
@@ -1587,30 +1769,54 @@
      "n": 5
     },
     "amb_avg": {
-     "mean": 2.95,
-     "min": 2.0,
-     "max": 4.0,
+     "mean": 0.0,
+     "min": 0.0,
+     "max": 0.0,
      "n": 5
     },
     "amb_max": {
-     "mean": 4.0,
-     "min": 4,
-     "max": 4,
+     "mean": 0.0,
+     "min": 0,
+     "max": 0,
      "n": 5
     },
     "queue_w": {
-     "mean": 22.6,
+     "mean": 21.4,
      "min": 19,
-     "max": 25,
+     "max": 24,
      "n": 5
     },
     "queue_e": {
-     "mean": 20.6,
-     "min": 18,
-     "max": 25,
+     "mean": 20.2,
+     "min": 17,
+     "max": 24,
      "n": 5
     },
     "link_full": {
+     "mean": 0.0,
+     "min": 0,
+     "max": 0,
+     "n": 5
+    },
+    "ramp_w": {
+     "mean": 0.0,
+     "min": 0,
+     "max": 0,
+     "n": 5
+    },
+    "ramp_e": {
+     "mean": 0.0,
+     "min": 0,
+     "max": 0,
+     "n": 5
+    },
+    "ramp_total": {
+     "mean": 0.0,
+     "min": 0,
+     "max": 0,
+     "n": 5
+    },
+    "max_ramp_w": {
      "mean": 0.0,
      "min": 0,
      "max": 0,
@@ -1626,131 +1832,1519 @@
     "routes": {
      "w_eb": {
       "label": "中正一路東行（西側進入）",
-      "mean": 32.274991895819355,
+      "mean": 34.42338404323649,
       "n_seeds": 5
      },
      "e_wb": {
       "label": "中正一路西行（東側進入）",
-      "mean": 30.512288141764646,
+      "mean": 30.01447340168386,
       "n_seeds": 5
      },
      "w_off_ramp_right": {
       "label": "西側下匝道右轉中正一路",
-      "mean": 13.296103896103896,
+      "mean": 10.507248917748917,
       "n_seeds": 5
      },
      "w_off_ramp_straight": {
       "label": "西側下匝道直行平面道路",
-      "mean": 21.701536231884056,
+      "mean": 18.43226050611058,
       "n_seeds": 5
      },
      "w_frontage_on_ramp": {
       "label": "西側平面側車道直行上國道",
-      "mean": 18.912777777777777,
+      "mean": 19.399025346313373,
       "n_seeds": 5
      },
      "w_frontage_straight": {
       "label": "西側平面側車道直行平面道路",
-      "mean": 19.906703296703295,
+      "mean": 19.345151515151514,
       "n_seeds": 5
      },
      "w_frontage_right": {
       "label": "西側平面側車道右轉中正一路",
-      "mean": 16.533333333333335,
+      "mean": 12.466666666666667,
       "n_seeds": 5
      },
      "e_off_ramp_right": {
       "label": "東側下匝道右轉中正一路",
-      "mean": 10.860306514196116,
+      "mean": 10.775667846085803,
       "n_seeds": 5
      },
      "e_off_ramp_straight": {
       "label": "東側下匝道直行平面道路",
-      "mean": 21.862254901960785,
+      "mean": 18.335645272601795,
       "n_seeds": 5
      },
      "e_frontage_on_ramp": {
       "label": "東側平面側車道直行上國道",
-      "mean": 17.85610181929008,
+      "mean": 16.578880741753643,
       "n_seeds": 5
      },
      "e_frontage_straight": {
       "label": "東側平面側車道直行平面道路",
-      "mean": 16.7739898989899,
+      "mean": 14.875126262626262,
       "n_seeds": 5
      },
      "e_frontage_right": {
       "label": "東側平面側車道右轉中正一路",
-      "mean": 17.1,
+      "mean": 8.954166666666667,
       "n_seeds": 4
+     }
+    }
+   }
+  },
+  "cells3600": {
+   "peak_asymmetric/before/fixed": {
+    "avg_wait": {
+     "mean": 68.55676824871713,
+     "min": 64.19491185897436,
+     "max": 74.67410086397429,
+     "n": 5
+    },
+    "p90": {
+     "mean": 136.4,
+     "min": 128.0,
+     "max": 151.0,
+     "n": 5
+    },
+    "max_wait": {
+     "mean": 281.4,
+     "min": 223,
+     "max": 395,
+     "n": 5
+    },
+    "unfinished": {
+     "mean": 98.6,
+     "min": 88,
+     "max": 120,
+     "n": 5
+    },
+    "passed": {
+     "mean": 4945.6,
+     "min": 4870,
+     "max": 4992,
+     "n": 5
+    },
+    "weaving": {
+     "mean": 0.0,
+     "min": 0,
+     "max": 0,
+     "n": 5
+    },
+    "amb_avg": {
+     "mean": 58.37931034482758,
+     "min": 58.37931034482759,
+     "max": 58.37931034482759,
+     "n": 5
+    },
+    "amb_max": {
+     "mean": 90.0,
+     "min": 90,
+     "max": 90,
+     "n": 5
+    },
+    "queue_w": {
+     "mean": 108.4,
+     "min": 99,
+     "max": 129,
+     "n": 5
+    },
+    "queue_e": {
+     "mean": 55.6,
+     "min": 52,
+     "max": 63,
+     "n": 5
+    },
+    "link_full": {
+     "mean": 179.0,
+     "min": 43,
+     "max": 442,
+     "n": 5
+    },
+    "ramp_w": {
+     "mean": 2383.6,
+     "min": 1863,
+     "max": 2763,
+     "n": 5
+    },
+    "ramp_e": {
+     "mean": 0.0,
+     "min": 0,
+     "max": 0,
+     "n": 5
+    },
+    "ramp_total": {
+     "mean": 2383.6,
+     "min": 1863,
+     "max": 2763,
+     "n": 5
+    },
+    "max_ramp_w": {
+     "mean": 34.2,
+     "min": 23,
+     "max": 53,
+     "n": 5
+    },
+    "seeds": [
+     20261226,
+     20261225,
+     20261224,
+     20261223,
+     20261222
+    ],
+    "routes": {
+     "w_eb": {
+      "label": "中正一路東行（西側進入）",
+      "mean": 57.6722073431006,
+      "n_seeds": 5
+     },
+     "e_wb": {
+      "label": "中正一路西行（東側進入）",
+      "mean": 93.8141230622698,
+      "n_seeds": 5
+     },
+     "w_off_ramp_right": {
+      "label": "西側下匝道右轉中正一路",
+      "mean": 137.02960947411606,
+      "n_seeds": 5
+     },
+     "w_off_ramp_straight": {
+      "label": "西側下匝道直行平面道路",
+      "mean": 53.30642188083449,
+      "n_seeds": 5
+     },
+     "w_frontage_on_ramp": {
+      "label": "西側平面側車道直行上國道",
+      "mean": 43.00477167220769,
+      "n_seeds": 5
+     },
+     "w_frontage_straight": {
+      "label": "西側平面側車道直行平面道路",
+      "mean": 38.90516988958472,
+      "n_seeds": 5
+     },
+     "w_frontage_right": {
+      "label": "西側平面側車道右轉中正一路",
+      "mean": 40.40154954954955,
+      "n_seeds": 5
+     },
+     "e_off_ramp_right": {
+      "label": "東側下匝道右轉中正一路",
+      "mean": 41.05165150271996,
+      "n_seeds": 5
+     },
+     "e_off_ramp_straight": {
+      "label": "東側下匝道直行平面道路",
+      "mean": 37.74192440461373,
+      "n_seeds": 5
+     },
+     "e_frontage_on_ramp": {
+      "label": "東側平面側車道直行上國道",
+      "mean": 37.62024642343306,
+      "n_seeds": 5
+     },
+     "e_frontage_straight": {
+      "label": "東側平面側車道直行平面道路",
+      "mean": 32.38092489162509,
+      "n_seeds": 5
+     },
+     "e_frontage_right": {
+      "label": "東側平面側車道右轉中正一路",
+      "mean": 37.18284604595965,
+      "n_seeds": 5
+     }
+    }
+   },
+   "peak_asymmetric/before/smart": {
+    "avg_wait": {
+     "mean": 55.70079122005226,
+     "min": 45.65685279187817,
+     "max": 60.1699333198626,
+     "n": 5
+    },
+    "p90": {
+     "mean": 111.22000000000007,
+     "min": 87.0,
+     "max": 126.0,
+     "n": 5
+    },
+    "max_wait": {
+     "mean": 252.2,
+     "min": 197,
+     "max": 300,
+     "n": 5
+    },
+    "unfinished": {
+     "mean": 108.4,
+     "min": 67,
+     "max": 145,
+     "n": 5
+    },
+    "passed": {
+     "mean": 4935.8,
+     "min": 4837,
+     "max": 4990,
+     "n": 5
+    },
+    "weaving": {
+     "mean": 0.0,
+     "min": 0,
+     "max": 0,
+     "n": 5
+    },
+    "amb_avg": {
+     "mean": 0.0,
+     "min": 0.0,
+     "max": 0.0,
+     "n": 5
+    },
+    "amb_max": {
+     "mean": 0.0,
+     "min": 0,
+     "max": 0,
+     "n": 5
+    },
+    "queue_w": {
+     "mean": 94.2,
+     "min": 80,
+     "max": 102,
+     "n": 5
+    },
+    "queue_e": {
+     "mean": 70.6,
+     "min": 55,
+     "max": 83,
+     "n": 5
+    },
+    "link_full": {
+     "mean": 656.8,
+     "min": 234,
+     "max": 917,
+     "n": 5
+    },
+    "ramp_w": {
+     "mean": 28.6,
+     "min": 0,
+     "max": 83,
+     "n": 5
+    },
+    "ramp_e": {
+     "mean": 0.0,
+     "min": 0,
+     "max": 0,
+     "n": 5
+    },
+    "ramp_total": {
+     "mean": 28.6,
+     "min": 0,
+     "max": 83,
+     "n": 5
+    },
+    "max_ramp_w": {
+     "mean": 4.0,
+     "min": 0,
+     "max": 13,
+     "n": 5
+    },
+    "seeds": [
+     20261226,
+     20261225,
+     20261224,
+     20261223,
+     20261222
+    ],
+    "routes": {
+     "w_eb": {
+      "label": "中正一路東行（西側進入）",
+      "mean": 54.5167769351065,
+      "n_seeds": 5
+     },
+     "e_wb": {
+      "label": "中正一路西行（東側進入）",
+      "mean": 78.61513578006962,
+      "n_seeds": 5
+     },
+     "w_off_ramp_right": {
+      "label": "西側下匝道右轉中正一路",
+      "mean": 44.46178023974075,
+      "n_seeds": 5
+     },
+     "w_off_ramp_straight": {
+      "label": "西側下匝道直行平面道路",
+      "mean": 30.83195464045921,
+      "n_seeds": 5
+     },
+     "w_frontage_on_ramp": {
+      "label": "西側平面側車道直行上國道",
+      "mean": 86.5516763815505,
+      "n_seeds": 5
+     },
+     "w_frontage_straight": {
+      "label": "西側平面側車道直行平面道路",
+      "mean": 55.11746752513782,
+      "n_seeds": 5
+     },
+     "w_frontage_right": {
+      "label": "西側平面側車道右轉中正一路",
+      "mean": 53.50461261261262,
+      "n_seeds": 5
+     },
+     "e_off_ramp_right": {
+      "label": "東側下匝道右轉中正一路",
+      "mean": 28.43080620761438,
+      "n_seeds": 5
+     },
+     "e_off_ramp_straight": {
+      "label": "東側下匝道直行平面道路",
+      "mean": 26.1802899185685,
+      "n_seeds": 5
+     },
+     "e_frontage_on_ramp": {
+      "label": "東側平面側車道直行上國道",
+      "mean": 27.89985956361855,
+      "n_seeds": 5
+     },
+     "e_frontage_straight": {
+      "label": "東側平面側車道直行平面道路",
+      "mean": 25.29947730149008,
+      "n_seeds": 5
+     },
+     "e_frontage_right": {
+      "label": "東側平面側車道右轉中正一路",
+      "mean": 28.178650649222902,
+      "n_seeds": 5
+     }
+    }
+   },
+   "peak_asymmetric/after/fixed": {
+    "avg_wait": {
+     "mean": 51.706309227980526,
+     "min": 49.56160750713994,
+     "max": 54.636927385477094,
+     "n": 5
+    },
+    "p90": {
+     "mean": 107.6,
+     "min": 99.0,
+     "max": 120.0,
+     "n": 5
+    },
+    "max_wait": {
+     "mean": 212.0,
+     "min": 181,
+     "max": 266,
+     "n": 5
+    },
+    "unfinished": {
+     "mean": 74.8,
+     "min": 59,
+     "max": 88,
+     "n": 5
+    },
+    "passed": {
+     "mean": 4969.4,
+     "min": 4902,
+     "max": 5030,
+     "n": 5
+    },
+    "weaving": {
+     "mean": 0.0,
+     "min": 0,
+     "max": 0,
+     "n": 5
+    },
+    "amb_avg": {
+     "mean": 22.137931034482758,
+     "min": 22.137931034482758,
+     "max": 22.137931034482758,
+     "n": 5
+    },
+    "amb_max": {
+     "mean": 90.0,
+     "min": 90,
+     "max": 90,
+     "n": 5
+    },
+    "queue_w": {
+     "mean": 79.2,
+     "min": 76,
+     "max": 89,
+     "n": 5
+    },
+    "queue_e": {
+     "mean": 53.4,
+     "min": 48,
+     "max": 59,
+     "n": 5
+    },
+    "link_full": {
+     "mean": 214.8,
+     "min": 61,
+     "max": 582,
+     "n": 5
+    },
+    "ramp_w": {
+     "mean": 0.0,
+     "min": 0,
+     "max": 0,
+     "n": 5
+    },
+    "ramp_e": {
+     "mean": 0.0,
+     "min": 0,
+     "max": 0,
+     "n": 5
+    },
+    "ramp_total": {
+     "mean": 0.0,
+     "min": 0,
+     "max": 0,
+     "n": 5
+    },
+    "max_ramp_w": {
+     "mean": 0.0,
+     "min": 0,
+     "max": 0,
+     "n": 5
+    },
+    "seeds": [
+     20261226,
+     20261225,
+     20261224,
+     20261223,
+     20261222
+    ],
+    "routes": {
+     "w_eb": {
+      "label": "中正一路東行（西側進入）",
+      "mean": 55.904538833291255,
+      "n_seeds": 5
+     },
+     "e_wb": {
+      "label": "中正一路西行（東側進入）",
+      "mean": 93.61253693555379,
+      "n_seeds": 5
+     },
+     "w_off_ramp_right": {
+      "label": "西側下匝道右轉中正一路",
+      "mean": 19.827441729389008,
+      "n_seeds": 5
+     },
+     "w_off_ramp_straight": {
+      "label": "西側下匝道直行平面道路",
+      "mean": 39.8700507624255,
+      "n_seeds": 5
+     },
+     "w_frontage_on_ramp": {
+      "label": "西側平面側車道直行上國道",
+      "mean": 42.347271208791064,
+      "n_seeds": 5
+     },
+     "w_frontage_straight": {
+      "label": "西側平面側車道直行平面道路",
+      "mean": 38.8133856063277,
+      "n_seeds": 5
+     },
+     "w_frontage_right": {
+      "label": "西側平面側車道右轉中正一路",
+      "mean": 33.91064451888221,
+      "n_seeds": 5
+     },
+     "e_off_ramp_right": {
+      "label": "東側下匝道右轉中正一路",
+      "mean": 15.421181799974812,
+      "n_seeds": 5
+     },
+     "e_off_ramp_straight": {
+      "label": "東側下匝道直行平面道路",
+      "mean": 37.11745244518568,
+      "n_seeds": 5
+     },
+     "e_frontage_on_ramp": {
+      "label": "東側平面側車道直行上國道",
+      "mean": 39.18653860219575,
+      "n_seeds": 5
+     },
+     "e_frontage_straight": {
+      "label": "東側平面側車道直行平面道路",
+      "mean": 40.12849913270948,
+      "n_seeds": 5
+     },
+     "e_frontage_right": {
+      "label": "東側平面側車道右轉中正一路",
+      "mean": 27.62923470391501,
+      "n_seeds": 5
+     }
+    }
+   },
+   "peak_asymmetric/after/smart": {
+    "avg_wait": {
+     "mean": 33.75397431965183,
+     "min": 32.272948328267475,
+     "max": 34.728968253968254,
+     "n": 5
+    },
+    "p90": {
+     "mean": 65.4,
+     "min": 63.0,
+     "max": 67.0,
+     "n": 5
+    },
+    "max_wait": {
+     "mean": 147.6,
+     "min": 141,
+     "max": 161,
+     "n": 5
+    },
+    "unfinished": {
+     "mean": 52.4,
+     "min": 43,
+     "max": 57,
+     "n": 5
+    },
+    "passed": {
+     "mean": 4991.8,
+     "min": 4918,
+     "max": 5050,
+     "n": 5
+    },
+    "weaving": {
+     "mean": 0.0,
+     "min": 0,
+     "max": 0,
+     "n": 5
+    },
+    "amb_avg": {
+     "mean": 0.0,
+     "min": 0.0,
+     "max": 0.0,
+     "n": 5
+    },
+    "amb_max": {
+     "mean": 0.0,
+     "min": 0,
+     "max": 0,
+     "n": 5
+    },
+    "queue_w": {
+     "mean": 63.0,
+     "min": 55,
+     "max": 69,
+     "n": 5
+    },
+    "queue_e": {
+     "mean": 47.8,
+     "min": 43,
+     "max": 53,
+     "n": 5
+    },
+    "link_full": {
+     "mean": 55.4,
+     "min": 9,
+     "max": 89,
+     "n": 5
+    },
+    "ramp_w": {
+     "mean": 0.0,
+     "min": 0,
+     "max": 0,
+     "n": 5
+    },
+    "ramp_e": {
+     "mean": 0.0,
+     "min": 0,
+     "max": 0,
+     "n": 5
+    },
+    "ramp_total": {
+     "mean": 0.0,
+     "min": 0,
+     "max": 0,
+     "n": 5
+    },
+    "max_ramp_w": {
+     "mean": 0.0,
+     "min": 0,
+     "max": 0,
+     "n": 5
+    },
+    "seeds": [
+     20261226,
+     20261225,
+     20261224,
+     20261223,
+     20261222
+    ],
+    "routes": {
+     "w_eb": {
+      "label": "中正一路東行（西側進入）",
+      "mean": 42.54550688237081,
+      "n_seeds": 5
+     },
+     "e_wb": {
+      "label": "中正一路西行（東側進入）",
+      "mean": 45.72194467482146,
+      "n_seeds": 5
+     },
+     "w_off_ramp_right": {
+      "label": "西側下匝道右轉中正一路",
+      "mean": 17.32068878861432,
+      "n_seeds": 5
+     },
+     "w_off_ramp_straight": {
+      "label": "西側下匝道直行平面道路",
+      "mean": 31.918921118661036,
+      "n_seeds": 5
+     },
+     "w_frontage_on_ramp": {
+      "label": "西側平面側車道直行上國道",
+      "mean": 33.48950280430047,
+      "n_seeds": 5
+     },
+     "w_frontage_straight": {
+      "label": "西側平面側車道直行平面道路",
+      "mean": 29.83531427049011,
+      "n_seeds": 5
+     },
+     "w_frontage_right": {
+      "label": "西側平面側車道右轉中正一路",
+      "mean": 23.240999770568532,
+      "n_seeds": 5
+     },
+     "e_off_ramp_right": {
+      "label": "東側下匝道右轉中正一路",
+      "mean": 11.442121231336909,
+      "n_seeds": 5
+     },
+     "e_off_ramp_straight": {
+      "label": "東側下匝道直行平面道路",
+      "mean": 25.357887312256246,
+      "n_seeds": 5
+     },
+     "e_frontage_on_ramp": {
+      "label": "東側平面側車道直行上國道",
+      "mean": 26.480716221258717,
+      "n_seeds": 5
+     },
+     "e_frontage_straight": {
+      "label": "東側平面側車道直行平面道路",
+      "mean": 25.059267544225257,
+      "n_seeds": 5
+     },
+     "e_frontage_right": {
+      "label": "東側平面側車道右轉中正一路",
+      "mean": 17.554700361102473,
+      "n_seeds": 5
+     }
+    }
+   },
+   "off_peak_balanced/before/fixed": {
+    "avg_wait": {
+     "mean": 43.11549678604014,
+     "min": 42.09531374106434,
+     "max": 43.844637223974765,
+     "n": 5
+    },
+    "p90": {
+     "mean": 85.2,
+     "min": 85.0,
+     "max": 86.0,
+     "n": 5
+    },
+    "max_wait": {
+     "mean": 132.0,
+     "min": 125,
+     "max": 143,
+     "n": 5
+    },
+    "unfinished": {
+     "mean": 27.6,
+     "min": 20,
+     "max": 39,
+     "n": 5
+    },
+    "passed": {
+     "mean": 2512.8,
+     "min": 2467,
+     "max": 2536,
+     "n": 5
+    },
+    "weaving": {
+     "mean": 0.0,
+     "min": 0,
+     "max": 0,
+     "n": 5
+    },
+    "amb_avg": {
+     "mean": 58.37931034482758,
+     "min": 58.37931034482759,
+     "max": 58.37931034482759,
+     "n": 5
+    },
+    "amb_max": {
+     "mean": 90.0,
+     "min": 90,
+     "max": 90,
+     "n": 5
+    },
+    "queue_w": {
+     "mean": 34.6,
+     "min": 33,
+     "max": 36,
+     "n": 5
+    },
+    "queue_e": {
+     "mean": 29.6,
+     "min": 28,
+     "max": 31,
+     "n": 5
+    },
+    "link_full": {
+     "mean": 0.0,
+     "min": 0,
+     "max": 0,
+     "n": 5
+    },
+    "ramp_w": {
+     "mean": 0.0,
+     "min": 0,
+     "max": 0,
+     "n": 5
+    },
+    "ramp_e": {
+     "mean": 0.0,
+     "min": 0,
+     "max": 0,
+     "n": 5
+    },
+    "ramp_total": {
+     "mean": 0.0,
+     "min": 0,
+     "max": 0,
+     "n": 5
+    },
+    "max_ramp_w": {
+     "mean": 0.0,
+     "min": 0,
+     "max": 0,
+     "n": 5
+    },
+    "seeds": [
+     20261226,
+     20261225,
+     20261224,
+     20261223,
+     20261222
+    ],
+    "routes": {
+     "w_eb": {
+      "label": "中正一路東行（西側進入）",
+      "mean": 44.77065173221638,
+      "n_seeds": 5
+     },
+     "e_wb": {
+      "label": "中正一路西行（東側進入）",
+      "mean": 53.576342385515545,
+      "n_seeds": 5
+     },
+     "w_off_ramp_right": {
+      "label": "西側下匝道右轉中正一路",
+      "mean": 41.185828153563435,
+      "n_seeds": 5
+     },
+     "w_off_ramp_straight": {
+      "label": "西側下匝道直行平面道路",
+      "mean": 38.536034744843306,
+      "n_seeds": 5
+     },
+     "w_frontage_on_ramp": {
+      "label": "西側平面側車道直行上國道",
+      "mean": 37.0594005558057,
+      "n_seeds": 5
+     },
+     "w_frontage_straight": {
+      "label": "西側平面側車道直行平面道路",
+      "mean": 36.56296952579752,
+      "n_seeds": 5
+     },
+     "w_frontage_right": {
+      "label": "西側平面側車道右轉中正一路",
+      "mean": 39.21235294117647,
+      "n_seeds": 5
+     },
+     "e_off_ramp_right": {
+      "label": "東側下匝道右轉中正一路",
+      "mean": 38.48142762907593,
+      "n_seeds": 5
+     },
+     "e_off_ramp_straight": {
+      "label": "東側下匝道直行平面道路",
+      "mean": 38.448637837081215,
+      "n_seeds": 5
+     },
+     "e_frontage_on_ramp": {
+      "label": "東側平面側車道直行上國道",
+      "mean": 37.82004855077702,
+      "n_seeds": 5
+     },
+     "e_frontage_straight": {
+      "label": "東側平面側車道直行平面道路",
+      "mean": 37.695824915824915,
+      "n_seeds": 5
+     },
+     "e_frontage_right": {
+      "label": "東側平面側車道右轉中正一路",
+      "mean": 34.26542207792208,
+      "n_seeds": 5
+     }
+    }
+   },
+   "off_peak_balanced/before/smart": {
+    "avg_wait": {
+     "mean": 27.372936714465943,
+     "min": 25.915014164305948,
+     "max": 28.3561320754717,
+     "n": 5
+    },
+    "p90": {
+     "mean": 52.8,
+     "min": 51.0,
+     "max": 56.0,
+     "n": 5
+    },
+    "max_wait": {
+     "mean": 105.0,
+     "min": 99,
+     "max": 113,
+     "n": 5
+    },
+    "unfinished": {
+     "mean": 16.8,
+     "min": 12,
+     "max": 25,
+     "n": 5
+    },
+    "passed": {
+     "mean": 2523.6,
+     "min": 2471,
+     "max": 2544,
+     "n": 5
+    },
+    "weaving": {
+     "mean": 0.0,
+     "min": 0,
+     "max": 0,
+     "n": 5
+    },
+    "amb_avg": {
+     "mean": 0.0,
+     "min": 0.0,
+     "max": 0.0,
+     "n": 5
+    },
+    "amb_max": {
+     "mean": 0.0,
+     "min": 0,
+     "max": 0,
+     "n": 5
+    },
+    "queue_w": {
+     "mean": 28.4,
+     "min": 24,
+     "max": 31,
+     "n": 5
+    },
+    "queue_e": {
+     "mean": 30.0,
+     "min": 27,
+     "max": 33,
+     "n": 5
+    },
+    "link_full": {
+     "mean": 0.0,
+     "min": 0,
+     "max": 0,
+     "n": 5
+    },
+    "ramp_w": {
+     "mean": 0.0,
+     "min": 0,
+     "max": 0,
+     "n": 5
+    },
+    "ramp_e": {
+     "mean": 0.0,
+     "min": 0,
+     "max": 0,
+     "n": 5
+    },
+    "ramp_total": {
+     "mean": 0.0,
+     "min": 0,
+     "max": 0,
+     "n": 5
+    },
+    "max_ramp_w": {
+     "mean": 0.0,
+     "min": 0,
+     "max": 0,
+     "n": 5
+    },
+    "seeds": [
+     20261226,
+     20261225,
+     20261224,
+     20261223,
+     20261222
+    ],
+    "routes": {
+     "w_eb": {
+      "label": "中正一路東行（西側進入）",
+      "mean": 35.857195502882504,
+      "n_seeds": 5
+     },
+     "e_wb": {
+      "label": "中正一路西行（東側進入）",
+      "mean": 36.99029431634306,
+      "n_seeds": 5
+     },
+     "w_off_ramp_right": {
+      "label": "西側下匝道右轉中正一路",
+      "mean": 21.025775114804098,
+      "n_seeds": 5
+     },
+     "w_off_ramp_straight": {
+      "label": "西側下匝道直行平面道路",
+      "mean": 19.59488847265481,
+      "n_seeds": 5
+     },
+     "w_frontage_on_ramp": {
+      "label": "西側平面側車道直行上國道",
+      "mean": 21.877647885487413,
+      "n_seeds": 5
+     },
+     "w_frontage_straight": {
+      "label": "西側平面側車道直行平面道路",
+      "mean": 21.70087155598342,
+      "n_seeds": 5
+     },
+     "w_frontage_right": {
+      "label": "西側平面側車道右轉中正一路",
+      "mean": 17.558112332112334,
+      "n_seeds": 5
+     },
+     "e_off_ramp_right": {
+      "label": "東側下匝道右轉中正一路",
+      "mean": 20.799359268259586,
+      "n_seeds": 5
+     },
+     "e_off_ramp_straight": {
+      "label": "東側下匝道直行平面道路",
+      "mean": 18.94935091162571,
+      "n_seeds": 5
+     },
+     "e_frontage_on_ramp": {
+      "label": "東側平面側車道直行上國道",
+      "mean": 18.99931016759574,
+      "n_seeds": 5
+     },
+     "e_frontage_straight": {
+      "label": "東側平面側車道直行平面道路",
+      "mean": 19.763357241886656,
+      "n_seeds": 5
+     },
+     "e_frontage_right": {
+      "label": "東側平面側車道右轉中正一路",
+      "mean": 21.36714285714286,
+      "n_seeds": 5
+     }
+    }
+   },
+   "off_peak_balanced/after/fixed": {
+    "avg_wait": {
+     "mean": 38.29586550911728,
+     "min": 37.480698902885,
+     "max": 39.55132778438367,
+     "n": 5
+    },
+    "p90": {
+     "mean": 84.24000000000005,
+     "min": 83.20000000000027,
+     "max": 85.0,
+     "n": 5
+    },
+    "max_wait": {
+     "mean": 140.4,
+     "min": 128,
+     "max": 167,
+     "n": 5
+    },
+    "unfinished": {
+     "mean": 30.8,
+     "min": 24,
+     "max": 41,
+     "n": 5
+    },
+    "passed": {
+     "mean": 2509.6,
+     "min": 2461,
+     "max": 2531,
+     "n": 5
+    },
+    "weaving": {
+     "mean": 0.0,
+     "min": 0,
+     "max": 0,
+     "n": 5
+    },
+    "amb_avg": {
+     "mean": 22.137931034482758,
+     "min": 22.137931034482758,
+     "max": 22.137931034482758,
+     "n": 5
+    },
+    "amb_max": {
+     "mean": 90.0,
+     "min": 90,
+     "max": 90,
+     "n": 5
+    },
+    "queue_w": {
+     "mean": 34.8,
+     "min": 33,
+     "max": 37,
+     "n": 5
+    },
+    "queue_e": {
+     "mean": 30.6,
+     "min": 29,
+     "max": 32,
+     "n": 5
+    },
+    "link_full": {
+     "mean": 0.0,
+     "min": 0,
+     "max": 0,
+     "n": 5
+    },
+    "ramp_w": {
+     "mean": 0.0,
+     "min": 0,
+     "max": 0,
+     "n": 5
+    },
+    "ramp_e": {
+     "mean": 0.0,
+     "min": 0,
+     "max": 0,
+     "n": 5
+    },
+    "ramp_total": {
+     "mean": 0.0,
+     "min": 0,
+     "max": 0,
+     "n": 5
+    },
+    "max_ramp_w": {
+     "mean": 0.0,
+     "min": 0,
+     "max": 0,
+     "n": 5
+    },
+    "seeds": [
+     20261226,
+     20261225,
+     20261224,
+     20261223,
+     20261222
+    ],
+    "routes": {
+     "w_eb": {
+      "label": "中正一路東行（西側進入）",
+      "mean": 44.64441014158634,
+      "n_seeds": 5
+     },
+     "e_wb": {
+      "label": "中正一路西行（東側進入）",
+      "mean": 54.70690469461756,
+      "n_seeds": 5
+     },
+     "w_off_ramp_right": {
+      "label": "西側下匝道右轉中正一路",
+      "mean": 15.206287566880391,
+      "n_seeds": 5
+     },
+     "w_off_ramp_straight": {
+      "label": "西側下匝道直行平面道路",
+      "mean": 36.22967831475868,
+      "n_seeds": 5
+     },
+     "w_frontage_on_ramp": {
+      "label": "西側平面側車道直行上國道",
+      "mean": 37.96722179374611,
+      "n_seeds": 5
+     },
+     "w_frontage_straight": {
+      "label": "西側平面側車道直行平面道路",
+      "mean": 36.625716092895956,
+      "n_seeds": 5
+     },
+     "w_frontage_right": {
+      "label": "西側平面側車道右轉中正一路",
+      "mean": 29.49807081807082,
+      "n_seeds": 5
+     },
+     "e_off_ramp_right": {
+      "label": "東側下匝道右轉中正一路",
+      "mean": 14.163885322111872,
+      "n_seeds": 5
+     },
+     "e_off_ramp_straight": {
+      "label": "東側下匝道直行平面道路",
+      "mean": 36.20403078010713,
+      "n_seeds": 5
+     },
+     "e_frontage_on_ramp": {
+      "label": "東側平面側車道直行上國道",
+      "mean": 37.23272859955614,
+      "n_seeds": 5
+     },
+     "e_frontage_straight": {
+      "label": "東側平面側車道直行平面道路",
+      "mean": 34.70793862999746,
+      "n_seeds": 5
+     },
+     "e_frontage_right": {
+      "label": "東側平面側車道右轉中正一路",
+      "mean": 24.694285714285716,
+      "n_seeds": 5
+     }
+    }
+   },
+   "off_peak_balanced/after/smart": {
+    "avg_wait": {
+     "mean": 24.927740387757613,
+     "min": 23.684550221863656,
+     "max": 25.349212598425197,
+     "n": 5
+    },
+    "p90": {
+     "mean": 52.4,
+     "min": 51.0,
+     "max": 53.0,
+     "n": 5
+    },
+    "max_wait": {
+     "mean": 94.6,
+     "min": 91,
+     "max": 102,
+     "n": 5
+    },
+    "unfinished": {
+     "mean": 14.0,
+     "min": 9,
+     "max": 18,
+     "n": 5
+    },
+    "passed": {
+     "mean": 2526.4,
+     "min": 2479,
+     "max": 2542,
+     "n": 5
+    },
+    "weaving": {
+     "mean": 0.0,
+     "min": 0,
+     "max": 0,
+     "n": 5
+    },
+    "amb_avg": {
+     "mean": 0.0,
+     "min": 0.0,
+     "max": 0.0,
+     "n": 5
+    },
+    "amb_max": {
+     "mean": 0.0,
+     "min": 0,
+     "max": 0,
+     "n": 5
+    },
+    "queue_w": {
+     "mean": 26.8,
+     "min": 23,
+     "max": 31,
+     "n": 5
+    },
+    "queue_e": {
+     "mean": 26.8,
+     "min": 23,
+     "max": 30,
+     "n": 5
+    },
+    "link_full": {
+     "mean": 0.0,
+     "min": 0,
+     "max": 0,
+     "n": 5
+    },
+    "ramp_w": {
+     "mean": 0.0,
+     "min": 0,
+     "max": 0,
+     "n": 5
+    },
+    "ramp_e": {
+     "mean": 0.0,
+     "min": 0,
+     "max": 0,
+     "n": 5
+    },
+    "ramp_total": {
+     "mean": 0.0,
+     "min": 0,
+     "max": 0,
+     "n": 5
+    },
+    "max_ramp_w": {
+     "mean": 0.0,
+     "min": 0,
+     "max": 0,
+     "n": 5
+    },
+    "seeds": [
+     20261226,
+     20261225,
+     20261224,
+     20261223,
+     20261222
+    ],
+    "routes": {
+     "w_eb": {
+      "label": "中正一路東行（西側進入）",
+      "mean": 35.708164883084194,
+      "n_seeds": 5
+     },
+     "e_wb": {
+      "label": "中正一路西行（東側進入）",
+      "mean": 36.00779414091072,
+      "n_seeds": 5
+     },
+     "w_off_ramp_right": {
+      "label": "西側下匝道右轉中正一路",
+      "mean": 10.35381663872466,
+      "n_seeds": 5
+     },
+     "w_off_ramp_straight": {
+      "label": "西側下匝道直行平面道路",
+      "mean": 18.58647471491499,
+      "n_seeds": 5
+     },
+     "w_frontage_on_ramp": {
+      "label": "西側平面側車道直行上國道",
+      "mean": 21.24200791758449,
+      "n_seeds": 5
+     },
+     "w_frontage_straight": {
+      "label": "西側平面側車道直行平面道路",
+      "mean": 20.413482484545188,
+      "n_seeds": 5
+     },
+     "w_frontage_right": {
+      "label": "西側平面側車道右轉中正一路",
+      "mean": 11.80491330891331,
+      "n_seeds": 5
+     },
+     "e_off_ramp_right": {
+      "label": "東側下匝道右轉中正一路",
+      "mean": 10.129338343486745,
+      "n_seeds": 5
+     },
+     "e_off_ramp_straight": {
+      "label": "東側下匝道直行平面道路",
+      "mean": 18.769680499115115,
+      "n_seeds": 5
+     },
+     "e_frontage_on_ramp": {
+      "label": "東側平面側車道直行上國道",
+      "mean": 19.176371189334603,
+      "n_seeds": 5
+     },
+     "e_frontage_straight": {
+      "label": "東側平面側車道直行平面道路",
+      "mean": 18.96481240981241,
+      "n_seeds": 5
+     },
+     "e_frontage_right": {
+      "label": "東側平面側車道右轉中正一路",
+      "mean": 12.512619047619047,
+      "n_seeds": 5
      }
     }
    }
   },
   "prev": {
    "peak_asymmetric/before/fixed": {
-    "avg_wait": 24.905806568817138
+    "avg_wait": 36.435629155844154
    },
    "peak_asymmetric/before/smart": {
-    "avg_wait": 20.518994992043826
+    "avg_wait": 28.650360223392635
    },
    "peak_asymmetric/after/fixed": {
-    "avg_wait": 41.468506911348044
+    "avg_wait": 45.76402073931683
    },
    "peak_asymmetric/after/smart": {
-    "avg_wait": 32.03152687576286
+    "avg_wait": 34.16612561820158
    },
    "off_peak_balanced/before/fixed": {
-    "avg_wait": 14.659850662570403
+    "avg_wait": 25.66760223719667
    },
    "off_peak_balanced/before/smart": {
-    "avg_wait": 11.467639865626593
+    "avg_wait": 15.893030434840165
    },
    "off_peak_balanced/after/fixed": {
-    "avg_wait": 31.440884504389153
+    "avg_wait": 36.096266221896244
    },
    "off_peak_balanced/after/smart": {
-    "avg_wait": 20.08511764551303
+    "avg_wait": 23.04526201352433
    }
   },
-  "prev_source": "docs/experiments/interchange-multiseed-2026-12-16.json（加入左轉專用時相與新到達率之前的 12-16 版）"
+  "prev_source": "docs/experiments/interchange-multiseed-2026-12-16-left-phase.json（12-16 左轉專用時相版；現況是三個時相、車道停等區不影響指標）",
+  "worse600": [
+   [
+    "東側最大排隊",
+    "peak_asymmetric",
+    "before",
+    49.2,
+    52.6
+   ],
+   [
+    "連接段滿載秒",
+    "peak_asymmetric",
+    "before",
+    42.8,
+    64.4
+   ]
+  ],
+  "worse3600": [
+   [
+    "未駛離",
+    "peak_asymmetric",
+    "before",
+    98.6,
+    108.4
+   ],
+   [
+    "東側最大排隊",
+    "peak_asymmetric",
+    "before",
+    55.6,
+    70.6
+   ],
+   [
+    "東側最大排隊",
+    "off_peak_balanced",
+    "before",
+    29.6,
+    30.0
+   ],
+   [
+    "連接段滿載秒",
+    "peak_asymmetric",
+    "before",
+    179.0,
+    656.8
+   ]
+  ],
+  "worse_routes600": [
+   [
+    "西側平面側車道直行上國道",
+    "w_frontage_on_ramp",
+    "peak_asymmetric",
+    "before",
+    37.15264379535056,
+    52.396809970191086
+   ],
+   [
+    "西側平面側車道直行平面道路",
+    "w_frontage_straight",
+    "peak_asymmetric",
+    "before",
+    39.01391595868732,
+    46.23259824046921
+   ],
+   [
+    "西側平面側車道右轉中正一路",
+    "w_frontage_right",
+    "peak_asymmetric",
+    "before",
+    40.03090909090909,
+    48.135000000000005
+   ]
+  ],
+  "worse_routes3600": [
+   [
+    "西側平面側車道直行上國道",
+    "w_frontage_on_ramp",
+    "peak_asymmetric",
+    "before",
+    43.00477167220769,
+    86.5516763815505
+   ],
+   [
+    "西側平面側車道直行平面道路",
+    "w_frontage_straight",
+    "peak_asymmetric",
+    "before",
+    38.90516988958472,
+    55.11746752513782
+   ],
+   [
+    "西側平面側車道右轉中正一路",
+    "w_frontage_right",
+    "peak_asymmetric",
+    "before",
+    40.40154954954955,
+    53.50461261261262
+   ]
+  ]
  },
  "leftphase": {
-  "source": "docs/experiments/left-phase-tables-2026-12-16.txt（PLAN §9.12，commit 795d8af，debug 測試版，與正式站結果同一批種子）",
+  "source": "docs/experiments/left-phase-tables-2026-12-17-ramp.txt（新模型上重跑，controller 的 左轉專用時相對照表 測試輸出）",
   "tables": {
    "600": {
     "peak_asymmetric": {
      "before": {
       "fixed": {
-       "avg_wait": 36.4,
-       "p90": 69.0,
-       "max_queue": 90.6,
-       "end_queue": 60.2,
-       "passed": 789.0,
-       "weaving": 70.6,
-       "left_wait": 21.6,
-       "left_n": 41.4,
+       "avg_wait": 56.1,
+       "p90": 109.1,
+       "max_queue": 117.6,
+       "end_queue": 96.4,
+       "passed": 752.8,
+       "weaving": 0.0,
+       "left_wait": 23.8,
+       "left_n": 40.6,
        "left_skipped_pct": 0.0,
-       "left_occupy_pct": 21.0
+       "left_occupy_pct": 14.2
       },
       "smart": {
-       "avg_wait": 28.7,
-       "p90": 56.1,
-       "max_queue": 75.2,
-       "end_queue": 39.0,
-       "passed": 805.6,
-       "weaving": 71.0,
-       "left_wait": 23.3,
-       "left_n": 41.2,
-       "left_skipped_pct": 35.5,
-       "left_occupy_pct": 18.7
+       "avg_wait": 41.4,
+       "p90": 80.7,
+       "max_queue": 101.6,
+       "end_queue": 85.2,
+       "passed": 764.0,
+       "weaving": 0.0,
+       "left_wait": 37.4,
+       "left_n": 36.2,
+       "left_skipped_pct": 38.4,
+       "left_occupy_pct": 13.5
       }
      },
      "after": {
       "fixed": {
-       "avg_wait": 45.8,
+       "avg_wait": 45.7,
        "p90": 92.5,
-       "max_queue": 99.4,
+       "max_queue": 99.0,
        "end_queue": 85.2,
        "passed": 764.0,
        "weaving": 0.0,
@@ -1760,15 +3354,15 @@
        "left_occupy_pct": 15.0
       },
       "smart": {
-       "avg_wait": 34.2,
-       "p90": 68.7,
-       "max_queue": 78.2,
-       "end_queue": 44.2,
-       "passed": 796.8,
+       "avg_wait": 32.4,
+       "p90": 63.7,
+       "max_queue": 74.0,
+       "end_queue": 44.8,
+       "passed": 804.0,
        "weaving": 0.0,
-       "left_wait": 41.6,
-       "left_n": 39.4,
-       "left_skipped_pct": 35.1,
+       "left_wait": 36.4,
+       "left_n": 39.2,
+       "left_skipped_pct": 35.0,
        "left_occupy_pct": 15.5
       }
      }
@@ -1776,35 +3370,35 @@
     "off_peak_balanced": {
      "before": {
       "fixed": {
-       "avg_wait": 25.7,
-       "p90": 53.4,
-       "max_queue": 40.2,
-       "end_queue": 15.6,
-       "passed": 411.8,
-       "weaving": 31.0,
-       "left_wait": 21.7,
-       "left_n": 18.4,
+       "avg_wait": 41.1,
+       "p90": 84.5,
+       "max_queue": 48.8,
+       "end_queue": 31.8,
+       "passed": 395.6,
+       "weaving": 0.0,
+       "left_wait": 22.2,
+       "left_n": 19.0,
        "left_skipped_pct": 0.0,
-       "left_occupy_pct": 21.0
+       "left_occupy_pct": 14.2
       },
       "smart": {
-       "avg_wait": 15.9,
-       "p90": 33.0,
-       "max_queue": 27.4,
-       "end_queue": 12.0,
-       "passed": 414.8,
-       "weaving": 32.8,
-       "left_wait": 16.7,
-       "left_n": 19.2,
-       "left_skipped_pct": 58.3,
-       "left_occupy_pct": 15.9
+       "avg_wait": 24.5,
+       "p90": 48.1,
+       "max_queue": 34.8,
+       "end_queue": 17.8,
+       "passed": 407.6,
+       "weaving": 0.0,
+       "left_wait": 24.8,
+       "left_n": 18.4,
+       "left_skipped_pct": 49.8,
+       "left_occupy_pct": 12.3
       }
      },
      "after": {
       "fixed": {
-       "avg_wait": 36.1,
+       "avg_wait": 36.0,
        "p90": 83.1,
-       "max_queue": 44.4,
+       "max_queue": 44.0,
        "end_queue": 31.6,
        "passed": 395.8,
        "weaving": 0.0,
@@ -1814,15 +3408,15 @@
        "left_occupy_pct": 15.0
       },
       "smart": {
-       "avg_wait": 23.0,
-       "p90": 48.5,
-       "max_queue": 31.8,
-       "end_queue": 15.8,
-       "passed": 409.4,
+       "avg_wait": 22.4,
+       "p90": 48.3,
+       "max_queue": 30.6,
+       "end_queue": 16.4,
+       "passed": 409.0,
        "weaving": 0.0,
-       "left_wait": 22.2,
-       "left_n": 18.4,
-       "left_skipped_pct": 54.2,
+       "left_wait": 25.0,
+       "left_n": 18.6,
+       "left_skipped_pct": 52.0,
        "left_occupy_pct": 13.0
       }
      }
@@ -1832,28 +3426,28 @@
     "peak_asymmetric": {
      "before": {
       "fixed": {
-       "avg_wait": 57.4,
-       "p90": 148.0,
-       "max_queue": 143.6,
-       "end_queue": 107.8,
-       "passed": 4932.6,
-       "weaving": 410.6,
-       "left_wait": 23.0,
-       "left_n": 286.6,
+       "avg_wait": 68.6,
+       "p90": 136.4,
+       "max_queue": 141.6,
+       "end_queue": 74.6,
+       "passed": 4945.6,
+       "weaving": 0.0,
+       "left_wait": 29.0,
+       "left_n": 284.0,
        "left_skipped_pct": 0.0,
-       "left_occupy_pct": 20.5
+       "left_occupy_pct": 14.6
       },
       "smart": {
-       "avg_wait": 30.7,
-       "p90": 59.2,
-       "max_queue": 81.2,
-       "end_queue": 41.8,
-       "passed": 4996.6,
-       "weaving": 424.2,
-       "left_wait": 24.4,
-       "left_n": 289.6,
-       "left_skipped_pct": 29.5,
-       "left_occupy_pct": 19.5
+       "avg_wait": 55.7,
+       "p90": 111.2,
+       "max_queue": 133.0,
+       "end_queue": 107.0,
+       "passed": 4935.8,
+       "weaving": 0.0,
+       "left_wait": 43.9,
+       "left_n": 286.0,
+       "left_skipped_pct": 35.3,
+       "left_occupy_pct": 14.7
       }
      },
      "after": {
@@ -1870,51 +3464,51 @@
        "left_occupy_pct": 15.0
       },
       "smart": {
-       "avg_wait": 35.1,
-       "p90": 68.4,
-       "max_queue": 85.8,
-       "end_queue": 49.4,
-       "passed": 4994.0,
+       "avg_wait": 33.8,
+       "p90": 65.4,
+       "max_queue": 81.4,
+       "end_queue": 44.4,
+       "passed": 4991.8,
        "weaving": 0.0,
-       "left_wait": 35.9,
-       "left_n": 290.0,
-       "left_skipped_pct": 29.3,
-       "left_occupy_pct": 16.6
+       "left_wait": 35.5,
+       "left_n": 287.8,
+       "left_skipped_pct": 28.6,
+       "left_occupy_pct": 16.5
       }
      }
     },
     "off_peak_balanced": {
      "before": {
       "fixed": {
-       "avg_wait": 25.7,
-       "p90": 54.2,
-       "max_queue": 42.2,
-       "end_queue": 14.6,
-       "passed": 2524.4,
-       "weaving": 173.6,
-       "left_wait": 22.6,
-       "left_n": 142.4,
+       "avg_wait": 43.1,
+       "p90": 85.2,
+       "max_queue": 52.6,
+       "end_queue": 19.8,
+       "passed": 2512.8,
+       "weaving": 0.0,
+       "left_wait": 23.1,
+       "left_n": 142.0,
        "left_skipped_pct": 0.0,
-       "left_occupy_pct": 20.5
+       "left_occupy_pct": 14.6
       },
       "smart": {
-       "avg_wait": 17.4,
-       "p90": 36.1,
-       "max_queue": 33.2,
-       "end_queue": 13.2,
-       "passed": 2526.8,
-       "weaving": 194.6,
-       "left_wait": 18.9,
-       "left_n": 144.6,
-       "left_skipped_pct": 51.8,
-       "left_occupy_pct": 17.8
+       "avg_wait": 27.4,
+       "p90": 52.8,
+       "max_queue": 43.4,
+       "end_queue": 16.8,
+       "passed": 2523.6,
+       "weaving": 0.0,
+       "left_wait": 25.8,
+       "left_n": 143.6,
+       "left_skipped_pct": 40.9,
+       "left_occupy_pct": 14.9
       }
      },
      "after": {
       "fixed": {
        "avg_wait": 38.3,
        "p90": 84.2,
-       "max_queue": 50.2,
+       "max_queue": 50.4,
        "end_queue": 30.8,
        "passed": 2509.6,
        "weaving": 0.0,
@@ -1924,16 +3518,16 @@
        "left_occupy_pct": 15.0
       },
       "smart": {
-       "avg_wait": 25.4,
+       "avg_wait": 24.9,
        "p90": 52.4,
-       "max_queue": 38.4,
-       "end_queue": 11.8,
-       "passed": 2526.0,
+       "max_queue": 37.6,
+       "end_queue": 11.2,
+       "passed": 2526.4,
        "weaving": 0.0,
-       "left_wait": 26.2,
+       "left_wait": 26.1,
        "left_n": 143.0,
-       "left_skipped_pct": 43.2,
-       "left_occupy_pct": 15.2
+       "left_skipped_pct": 40.8,
+       "left_occupy_pct": 15.3
       }
      }
     }
@@ -1941,82 +3535,82 @@
   }
  },
  "longrun": {
-  "source": "docs/experiments/overload-longrun-2026-12-16-left-phase.txt（PLAN §9.12）；每格 [固定, 智慧]",
+  "source": "docs/experiments/overload-longrun-2026-12-17-ramp.txt（新模型上重跑，controller 的 長時間對照 測試輸出）；每格 [固定, 智慧]",
   "cells": {
    "peak_asymmetric": {
     "before": {
      "600": {
       "avg_wait": [
-       36.4,
-       28.7
+       56.1,
+       41.4
       ],
       "p90": [
-       69.0,
-       56.1
+       109.1,
+       80.7
       ],
       "end_queue": [
-       60.2,
-       39.0
+       96.4,
+       85.2
       ],
       "unfinished": [
-       60.2,
-       43.6
+       96.4,
+       85.2
       ]
      },
      "3600": {
       "avg_wait": [
-       57.4,
-       30.7
+       68.6,
+       55.7
       ],
       "p90": [
-       148.0,
-       59.2
+       136.4,
+       111.2
       ],
       "end_queue": [
-       107.8,
-       41.8
+       74.6,
+       107.0
       ],
       "unfinished": [
-       111.6,
-       47.6
+       98.6,
+       108.4
       ]
      }
     },
     "after": {
      "600": {
       "avg_wait": [
-       45.8,
-       34.2
+       45.7,
+       32.4
       ],
       "p90": [
        92.5,
-       68.7
+       63.7
       ],
       "end_queue": [
        85.2,
-       44.2
+       44.8
       ],
       "unfinished": [
        85.2,
-       52.4
+       45.2
       ]
      },
      "3600": {
       "avg_wait": [
        51.7,
-       35.1
+       33.8
       ],
       "p90": [
        107.6,
-       68.4
+       65.4
       ],
       "end_queue": [
        74.8,
-       49.4
+       44.4
       ],
       "unfinished": [
        74.8,
-       50.2
+       52.4
       ]
      }
     }
@@ -2025,64 +3619,64 @@
     "before": {
      "600": {
       "avg_wait": [
-       25.7,
-       15.9
+       41.1,
+       24.5
       ],
       "p90": [
-       53.4,
-       33.0
+       84.5,
+       48.1
       ],
       "end_queue": [
-       15.6,
-       12.0
+       31.8,
+       17.8
       ],
       "unfinished": [
-       15.6,
-       12.6
+       31.8,
+       19.8
       ]
      },
      "3600": {
       "avg_wait": [
-       25.7,
-       17.4
+       43.1,
+       27.4
       ],
       "p90": [
-       54.2,
-       36.1
+       85.2,
+       52.8
       ],
       "end_queue": [
-       14.6,
-       13.2
+       19.8,
+       16.8
       ],
       "unfinished": [
-       16.0,
-       13.6
+       27.6,
+       16.8
       ]
      }
     },
     "after": {
      "600": {
       "avg_wait": [
-       36.1,
-       23.0
+       36.0,
+       22.4
       ],
       "p90": [
        83.1,
-       48.5
+       48.3
       ],
       "end_queue": [
        31.6,
-       15.8
+       16.4
       ],
       "unfinished": [
        31.6,
-       18.0
+       18.4
       ]
      },
      "3600": {
       "avg_wait": [
        38.3,
-       25.4
+       24.9
       ],
       "p90": [
        84.2,
@@ -2090,11 +3684,11 @@
       ],
       "end_queue": [
        30.8,
-       11.8
+       11.2
       ],
       "unfinished": [
        30.8,
-       14.4
+       14.0
       ]
      }
     }
@@ -2102,81 +3696,81 @@
   }
  },
  "recover": {
-  "source": "docs/experiments/overload-recover-2026-12-16-left-phase.txt（PLAN §9.12）；calm_s＝兩路口合計排隊連續 60 秒不超過 100 台，null＝2 小時內沒達到",
+  "source": "docs/experiments/overload-recover-2026-12-17-ramp.txt（新模型上重跑，controller 的 過載後智慧配時退得回來 測試輸出）；calm_s＝兩路口合計排隊連續 60 秒不超過 100 台，null＝2 小時內沒達到",
   "rows": {
    "before": [
     {
      "seed": 20261222,
      "smart": {
-      "peak": 470,
-      "end": 34,
-      "half_s": 482,
-      "calm_s": 890
+      "peak": 648,
+      "end": 289,
+      "half_s": 5417,
+      "calm_s": null
      },
      "fixed": {
-      "peak": 493,
-      "end": 370,
-      "half_s": 462,
+      "peak": 654,
+      "end": 237,
+      "half_s": 3004,
       "calm_s": null
      }
     },
     {
      "seed": 20261223,
      "smart": {
-      "peak": 481,
-      "end": 29,
-      "half_s": 437,
-      "calm_s": 895
+      "peak": 650,
+      "end": 45,
+      "half_s": 2502,
+      "calm_s": 6659
      },
      "fixed": {
-      "peak": 566,
-      "end": 259,
-      "half_s": 547,
+      "peak": 707,
+      "end": 155,
+      "half_s": 3000,
       "calm_s": null
      }
     },
     {
      "seed": 20261224,
      "smart": {
-      "peak": 473,
-      "end": 40,
-      "half_s": 412,
-      "calm_s": 1094
+      "peak": 732,
+      "end": 335,
+      "half_s": 4813,
+      "calm_s": null
      },
      "fixed": {
-      "peak": 536,
-      "end": 378,
-      "half_s": 471,
+      "peak": 690,
+      "end": 194,
+      "half_s": 3490,
       "calm_s": null
      }
     },
     {
      "seed": 20261225,
      "smart": {
-      "peak": 549,
-      "end": 40,
-      "half_s": 518,
-      "calm_s": 1342
+      "peak": 746,
+      "end": 391,
+      "half_s": 3515,
+      "calm_s": null
      },
      "fixed": {
-      "peak": 605,
-      "end": 523,
-      "half_s": null,
+      "peak": 757,
+      "end": 260,
+      "half_s": 4569,
       "calm_s": null
      }
     },
     {
      "seed": 20261226,
      "smart": {
-      "peak": 401,
-      "end": 44,
-      "half_s": 405,
-      "calm_s": 871
+      "peak": 626,
+      "end": 152,
+      "half_s": 2172,
+      "calm_s": null
      },
      "fixed": {
-      "peak": 487,
-      "end": 394,
-      "half_s": 635,
+      "peak": 619,
+      "end": 206,
+      "half_s": 2883,
       "calm_s": null
      }
     }
@@ -2185,10 +3779,10 @@
     {
      "seed": 20261222,
      "smart": {
-      "peak": 447,
-      "end": 51,
-      "half_s": 480,
-      "calm_s": 1025
+      "peak": 450,
+      "end": 52,
+      "half_s": 464,
+      "calm_s": 939
      },
      "fixed": {
       "peak": 518,
@@ -2200,10 +3794,10 @@
     {
      "seed": 20261223,
      "smart": {
-      "peak": 469,
-      "end": 42,
-      "half_s": 491,
-      "calm_s": 1141
+      "peak": 531,
+      "end": 45,
+      "half_s": 600,
+      "calm_s": 1246
      },
      "fixed": {
       "peak": 572,
@@ -2215,10 +3809,10 @@
     {
      "seed": 20261224,
      "smart": {
-      "peak": 529,
-      "end": 58,
-      "half_s": 542,
-      "calm_s": 1461
+      "peak": 539,
+      "end": 51,
+      "half_s": 638,
+      "calm_s": 1629
      },
      "fixed": {
       "peak": 557,
@@ -2230,10 +3824,10 @@
     {
      "seed": 20261225,
      "smart": {
-      "peak": 590,
-      "end": 47,
-      "half_s": 704,
-      "calm_s": 1680
+      "peak": 627,
+      "end": 50,
+      "half_s": 881,
+      "calm_s": 1880
      },
      "fixed": {
       "peak": 636,
@@ -2245,10 +3839,10 @@
     {
      "seed": 20261226,
      "smart": {
-      "peak": 435,
+      "peak": 483,
       "end": 47,
-      "half_s": 481,
-      "calm_s": 1072
+      "half_s": 654,
+      "calm_s": 1180
      },
      "fixed": {
       "peak": 499,
@@ -2261,85 +3855,67 @@
   }
  },
  "arrival": {
-  "source": "docs/PLAN.md §9.4（2026-12-16 依原定法重新推導：固定週期 68 → 87 秒，每車道到達率統一乘 68/87＝0.78161，四捨五入到小數 4 位）",
-  "k": "68/87",
+  "source": "crates/shared/src/sim.rs 的到達率與 v/c 驗算測試（驗算_* 三個，2026-12-17 實際執行輸出）；到達率是依 v/c 目標反推的假設值，沒有因為現況改成四時相而調整",
   "rows": [
    [
     "西側下匝道",
-    0.12,
     0.0938,
-    0.05,
     0.0391
    ],
    [
     "西側平面側車道",
-    0.1,
     0.0782,
-    0.045,
     0.0352
    ],
    [
     "西側中正一路東行",
-    0.1,
     0.0782,
-    0.05,
     0.0391
    ],
    [
     "東側中正一路西行",
-    0.1,
     0.0782,
-    0.05,
     0.0391
    ],
    [
     "東側下匝道",
-    0.06,
     0.0469,
-    0.04,
     0.0313
    ],
    [
     "東側平面側車道",
-    0.05,
     0.0391,
-    0.035,
     0.0274
    ]
   ],
-  "surge": [
-   0.3,
-   0.2345
-  ],
+  "surge": 0.2345,
   "vc": {
-   "after_left_phase_old_rates": {
-    "peak_before": 1.4,
-    "off_before": 0.63,
-    "peak_after": 0.91
-   },
-   "new_rates": {
-    "peak_before": 1.0934,
-    "off_before": 0.4922,
-    "peak_after": 0.7097
-   },
-   "before_left_phase": {
-    "peak_before": 1.093,
-    "off_before": 0.492,
-    "peak_after": 0.765
-   }
+   "peak_before": 1.0215,
+   "off_before": 0.4258,
+   "peak_after": 0.7097
   },
   "cycle": {
-   "before_old": 68,
-   "after_old": 102,
-   "before_new": 87,
-   "after_new": 121,
+   "before": 121,
+   "after": 121,
    "fixed_green": 30,
    "left_green": 15
   }
  },
  "phases": {
-  "source": "docs/PLAN.md 定案 #58、§9.2；與 GET /api/geometry 的 layouts 一致（2026-12-16 查）",
+  "source": "crates/shared/src/geo.rs 的 phases_before／phases_after（2026-12-17 新模型：現況四時相分開放行，順序 平面側車道、下匝道、中正一路直行、左轉專用）",
   "before": [
+   [
+    "frontage",
+    "平面側車道",
+    "平面側車道全部動線（直行上國道、直行平面道路、右轉中正一路）",
+    30
+   ],
+   [
+    "off_ramp",
+    "下匝道",
+    "下匝道全部動線（右轉中正一路、直行平面道路）",
+    30
+   ],
    [
     "main",
     "中正一路直行",
@@ -2351,12 +3927,6 @@
     "左轉專用",
     "被供車主線左轉（西側路口的西行左轉往南、東側路口的東行左轉往北）",
     15
-   ],
-   [
-    "side",
-    "平面側車道＋下匝道",
-    "兩股同時放行，現況的交織衝突就在這裡",
-    30
    ]
   ],
   "after": [
@@ -2375,134 +3945,24 @@
    [
     "frontage",
     "平面側車道",
-    "平面側車道直行與上國道",
+    "平面側車道全部動線",
     30
    ],
    [
     "off_ramp",
     "下匝道",
-    "下匝道直行平面道路",
+    "下匝道全部動線",
     30
    ]
   ]
  },
- "load_sweep": {
-  "source": "docs/PLAN.md §9.4「新到達率下的車流量倍率實測」：閉迴路、尖峰、無救護車與行人、3600 秒、5 個種子，結束時兩路口合計排隊 [平均, 最大]",
-  "pcts": [
-   100,
-   110,
-   125,
-   150,
-   175,
-   200
-  ],
-  "smart": {
-   "before": [
-    [
-     36,
-     55
-    ],
-    [
-     52,
-     68
-    ],
-    [
-     99,
-     115
-    ],
-    [
-     645,
-     672
-    ],
-    [
-     1505,
-     1532
-    ],
-    [
-     2454,
-     2537
-    ]
-   ],
-   "after": [
-    [
-     41,
-     52
-    ],
-    [
-     55,
-     77
-    ],
-    [
-     88,
-     122
-    ],
-    [
-     708,
-     757
-    ],
-    [
-     1681,
-     1744
-    ],
-    [
-     2636,
-     2824
-    ]
-   ]
-  },
-  "fixed": {
-   "before": [
-    [
-     107,
-     169
-    ],
-    [
-     227,
-     276
-    ],
-    [
-     432,
-     462
-    ],
-    [
-     826,
-     892
-    ],
-    [
-     1729,
-     1771
-    ],
-    [
-     2784,
-     2901
-    ]
-   ],
-   "after": [
-    [
-     74,
-     88
-    ],
-    [
-     168,
-     213
-    ],
-    [
-     446,
-     507
-    ],
-    [
-     1083,
-     1187
-    ],
-    [
-     2003,
-     2026
-    ],
-    [
-     2962,
-     3071
-    ]
-   ]
-  }
+ "model": {
+  "source": "crates/shared/src/sim.rs（SimConfig 預設值）、crates/controller/src/machine.rs（TimingConfig 預設值）、docs/PLAN.md",
+  "ramp_before": 9,
+  "ramp_after": 18,
+  "ramp_ratio": 0.7,
+  "approach_s": 8,
+  "link_ratio": 0.6,
+  "link_travel_s": 8
  }
 }
