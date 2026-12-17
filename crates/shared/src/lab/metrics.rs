@@ -61,6 +61,22 @@ pub struct RunMetrics {
     pub conflicts_moto: f64,
     #[serde(default)]
     pub conflicts_bike: f64,
+    /// 路邊臨停（避車灣題目）：完成的臨停次數、被臨停車擋住過的車數（排在臨停車後面的連鎖，每輛只算一次）、
+    /// 從臨停那個來向進來並通過的車數、那個來向的最長排隊。沒有臨停的路口全是 0。
+    #[serde(default)]
+    pub curb_stops: f64,
+    #[serde(default)]
+    pub blocked_by_stop: f64,
+    #[serde(default)]
+    pub finished_curb_arm: f64,
+    #[serde(default)]
+    pub max_queue_curb_arm: f64,
+    /// 臨停那個來向、不是臨停車的車的平均延滯（秒；只算已通過的）。
+    #[serde(default)]
+    pub delay_curb_arm_s: f64,
+    /// 被擋住的車換到旁邊車道繞過臨停車的次數。
+    #[serde(default)]
+    pub bypass_changes: f64,
 }
 
 pub(crate) fn percentile(sorted: &[f64], p: f64) -> f64 {
@@ -165,6 +181,12 @@ impl RunMetrics {
             conflicts_car: f64::from(conflicts_by[0]),
             conflicts_moto: f64::from(conflicts_by[1]),
             conflicts_bike: f64::from(conflicts_by[2]),
+            curb_stops: 0.0,
+            blocked_by_stop: 0.0,
+            finished_curb_arm: 0.0,
+            max_queue_curb_arm: 0.0,
+            delay_curb_arm_s: 0.0,
+            bypass_changes: 0.0,
         }
     }
 
@@ -201,6 +223,12 @@ impl RunMetrics {
             conflicts_car: avg(|r| r.conflicts_car),
             conflicts_moto: avg(|r| r.conflicts_moto),
             conflicts_bike: avg(|r| r.conflicts_bike),
+            curb_stops: avg(|r| r.curb_stops),
+            blocked_by_stop: avg(|r| r.blocked_by_stop),
+            finished_curb_arm: avg(|r| r.finished_curb_arm),
+            max_queue_curb_arm: avg(|r| r.max_queue_curb_arm),
+            delay_curb_arm_s: avg(|r| r.delay_curb_arm_s),
+            bypass_changes: avg(|r| r.bypass_changes),
         }
     }
 }

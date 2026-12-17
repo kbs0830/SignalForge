@@ -23,7 +23,7 @@ use super::pairs::{
 use super::runner::{AliveSv, Cmp, run_scenarios};
 use super::runtime::{Live, SideLive, SimCtl, drop_sim};
 use super::sources::tpl_key;
-use super::wide;
+use super::topics::{TOPICS, Topic};
 use crate::gesture;
 
 /// 頁首：與即時頁同一個綠底白框路名牌與導覽；這一頁是離線的，沒有連線狀態。
@@ -66,18 +66,29 @@ pub fn LabPage() -> impl IntoView {
     let results: RwSignal<Vec<ScenarioResult>> = RwSignal::new(Vec::new());
     let head_status = RwSignal::new(Cmp::Idle);
     let head_alive: AliveSv = StoredValue::new_local(Arc::new(AtomicBool::new(true)));
-    // 八車道題目的結論：選到那一題才算（5 個種子 × 3 個流量檔 × 2 邊）
-    let wide_results: RwSignal<Vec<ScenarioResult>> = RwSignal::new(Vec::new());
-    let wide_status = RwSignal::new(Cmp::Idle);
-    let wide_alive: AliveSv = StoredValue::new_local(Arc::new(AtomicBool::new(true)));
+    // 各題目自己的結論：選到那一題才算（5 個種子 × 3 個流量檔 × 2 邊），算過的留著
+    let topic_states: Vec<TopicState> = TOPICS
+        .iter()
+        .map(|t| TopicState {
+            topic: t,
+            results: RwSignal::new(Vec::new()),
+            status: RwSignal::new(Cmp::Idle),
+            alive: StoredValue::new_local(Arc::new(AtomicBool::new(true))),
+        })
+        .collect();
 
     let alive = Arc::new(AtomicBool::new(true));
+    let topic_states_cleanup = topic_states.clone();
     {
         let a = alive.clone();
         on_cleanup(move || {
             a.store(false, Ordering::Relaxed);
             let _ = head_alive.try_with_value(|h| h.store(false, Ordering::Relaxed));
-            let _ = wide_alive.try_with_value(|h| h.store(false, Ordering::Relaxed));
+            for st in &topic_states_cleanup {
+                let _ = st
+                    .alive
+                    .try_with_value(|h| h.store(false, Ordering::Relaxed));
+            }
             drop_sim(ctl);
         });
     }
@@ -90,12 +101,14 @@ pub fn LabPage() -> impl IntoView {
         Duration::from_millis(400),
     );
 
-    // 選到八車道題目時才在背景算它的結論（只算一次；算過的情境會略過）
-    Effect::new(move |_| {
-        if ctl.preset.get() == wide::PRESET_ID && matches!(wide_status.get_untracked(), Cmp::Idle) {
-            run_scenarios(wide::scenarios(), wide_results, wide_status, wide_alive);
-        }
-    });
+    // 選到有自己結論的題目時才在背景算（每題只算一次；算過的情境會略過）
+    for st in topic_states.clone() {
+        Effect::new(move |_| {
+            if ctl.preset.get() == st.topic.id && matches!(st.status.get_untracked(), Cmp::Idle) {
+                run_scenarios((st.topic.scenarios)(), st.results, st.status, st.alive);
+            }
+        });
+    }
 
     // 兩個畫布掛上之後各掛一次手勢（拖曳、滾輪、雙指）；兩張圖共用同一個視角，一起動
     for canvas in [ctl.canvas_a, ctl.canvas_b] {
@@ -136,8 +149,12 @@ pub fn LabPage() -> impl IntoView {
                 </section>
                 <Conclusion results=results status=head_status flow_pct=ctl.flow_pct />
                 {move || {
-                    (ctl.preset.get() == wide::PRESET_ID)
-                        .then(|| view! { <WideConclusion results=wide_results status=wide_status /> })
+                    let id = ctl.preset.get();
+                    topic_states
+                        .iter()
+                        .find(|st| st.topic.id == id)
+                        .copied()
+                        .map(|st| view! { <TopicConclusion st=st /> })
                 }}
                 <Folds ctl=ctl results=results />
             </main>
@@ -444,6 +461,12 @@ fn SideView(ctl: SimCtl, idx: usize) -> impl IntoView {
             (Focus::Moto, 1) => ("機車平均延滯", "秒"),
             (Focus::Moto, 2) => ("機車排隊", "輛"),
             (Focus::Moto, _) => ("涉機車衝突", "次"),
+            (Focus::Curb, 0) => ("已通過", "輛"),
+            (Focus::Curb, 1) => ("平均延滯", "秒"),
+            (Focus::Curb, 2) => ("目前排隊", "輛"),
+            (Focus::Curb, 3) => ("完成臨停", "次"),
+            (Focus::Curb, 4) => ("被擋住的車", "輛"),
+            (Focus::Curb, _) => ("換道繞過", "次"),
         };
         let val = move |s: &SideLive| match (focus, n) {
             (Focus::All, 0) => s.passed.to_string(),
@@ -454,6 +477,12 @@ fn SideView(ctl: SimCtl, idx: usize) -> impl IntoView {
             (Focus::Moto, 1) => format!("{:.1}", s.moto_delay_s),
             (Focus::Moto, 2) => s.moto_queue.to_string(),
             (Focus::Moto, _) => s.moto_conflicts.to_string(),
+            (Focus::Curb, 0) => s.passed.to_string(),
+            (Focus::Curb, 1) => format!("{:.1}", s.delay_s),
+            (Focus::Curb, 2) => s.queue.to_string(),
+            (Focus::Curb, 3) => s.curb_stops.to_string(),
+            (Focus::Curb, 4) => s.curb_blocked.to_string(),
+            (Focus::Curb, _) => s.curb_bypass.to_string(),
         };
         view! {
             <div class="kpi">
@@ -484,7 +513,10 @@ fn SideView(ctl: SimCtl, idx: usize) -> impl IntoView {
                 ></canvas>
             </div>
             <div class="mt-2 grid grid-cols-2 gap-x-4 gap-y-2 sm:grid-cols-4">
-                {move || (0..4).map(kpi).collect_view()}
+                {move || {
+                    let n = if ctl.titles.with(|t| t.focus) == Focus::Curb { 6 } else { 4 };
+                    (0..n).map(kpi).collect_view()
+                }}
             </div>
             {move || {
                 let n = ctl.live.with(|l| l.as_ref().map_or(0, |l| side_of(l, idx).forced));
@@ -508,6 +540,14 @@ fn SideView(ctl: SimCtl, idx: usize) -> impl IntoView {
 fn GapStrip(ctl: SimCtl) -> impl IntoView {
     let gap = move || {
         let t = ctl.titles.get();
+        if t.focus == Focus::Curb {
+            let (live_t, a, b) = ctl.live.with(|l| {
+                l.map_or((0.0, SideLive::default(), SideLive::default()), |l| {
+                    (l.t, l.a, l.b)
+                })
+            });
+            return super::curb::live_sentence(&t.names[0], &t.names[1], &a, &b, live_t);
+        }
         let (live_t, a, b) = ctl.live.with(|l| {
             l.map_or((0.0, Tally::default(), Tally::default()), |l| {
                 (l.t, l.a.tally(t.focus), l.b.tally(t.focus))
@@ -645,13 +685,28 @@ fn Conclusion(
     }
 }
 
-/// 八車道題目的結論：停車再開 對 紅綠燈，離峰、平常、尖峰各一組（固定種子 1–5、各 600 秒的平均）。
+/// 一個有自己結論的題目：算結論要用的狀態（結果、進度、背景工作是否還活著）。
+#[derive(Clone, Copy)]
+struct TopicState {
+    topic: &'static Topic,
+    results: RwSignal<Vec<ScenarioResult>>,
+    status: RwSignal<Cmp>,
+    alive: AliveSv,
+}
+
+/// 題目的結論：離峰、平常、尖峰各一組（固定種子 1–5、各 600 秒的平均）。
 #[component]
-fn WideConclusion(results: RwSignal<Vec<ScenarioResult>>, status: RwSignal<Cmp>) -> impl IntoView {
+fn TopicConclusion(st: TopicState) -> impl IntoView {
+    let TopicState {
+        topic,
+        results,
+        status,
+        ..
+    } = st;
     view! {
-        <section class="blk" aria-labelledby="lab-wide">
-            <h2 id="lab-wide" class="blk-title">
-                "這一題的結論：八車道幹道，停車再開 對 紅綠燈"
+        <section class="blk" aria-labelledby="lab-topic">
+            <h2 id="lab-topic" class="blk-title">
+                {topic.heading}
             </h2>
             {move || match status.get() {
                 Cmp::Running { p, done, total } => {
@@ -680,8 +735,8 @@ fn WideConclusion(results: RwSignal<Vec<ScenarioResult>>, status: RwSignal<Cmp>)
             </p>
             <div class="mt-4">
                 {move || {
-                    let c = results.with(|r| wide::claim(r));
-                    view! { <ClaimView title="停車再開 對 紅綠燈" claim=c /> }
+                    let c = results.with(|r| (topic.claim)(r));
+                    view! { <ClaimView title=topic.claim_title claim=c /> }
                 }}
             </div>
             <p class="note mt-6">

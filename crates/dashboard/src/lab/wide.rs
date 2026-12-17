@@ -13,6 +13,14 @@ use super::pairs::{Side, pct_factor, scale_demand};
 
 pub const PRESET_ID: &str = "wide_stop_signal";
 
+pub const TOPIC: super::topics::Topic = super::topics::Topic {
+    id: PRESET_ID,
+    heading: "這一題的結論：八車道幹道，停車再開 對 紅綠燈",
+    claim_title: "停車再開 對 紅綠燈",
+    scenarios,
+    claim,
+};
+
 /// 八車道幹道的基本規格；`control` 決定是停車再開還是號誌。
 pub fn spec(control: ControlKind) -> MapSpec {
     MapSpec::wide_arterial(control)

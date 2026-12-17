@@ -9,6 +9,7 @@
 mod charts;
 mod compare_ui;
 mod conclusion;
+mod curb;
 mod fields;
 mod form;
 mod form_ui;
@@ -20,9 +21,12 @@ mod page;
 mod pairs;
 mod raf;
 mod render;
+mod ring;
 mod runner;
 mod runtime;
+mod six;
 mod sources;
+mod topics;
 mod wide;
 
 pub use page::LabPage;
