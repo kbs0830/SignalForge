@@ -793,7 +793,7 @@ mod tests {
         assert_eq!(recs[0].source, "203.0.x.x");
 
         // 帳號不在名單、驗不過：記被拒，內容不含 JWT
-        let bad = sign(k, &rs256("k1"), &good_claims("x@gmail.com"));
+        let bad = sign(k, &rs256("k1"), &good_claims("stranger@example.org"));
         assert!(check(&auth, &bad).await.is_none());
         assert!(check(&auth, "a.b.c").await.is_none());
         let recs = audit.recent(50);
@@ -807,7 +807,7 @@ mod tests {
         let mut h = ext_headers("x");
         h.remove(JWT_HEADER);
         assert!(
-            auth.authenticate(&h, Some("10.0.0.1:1".parse().unwrap()))
+            auth.authenticate(&h, Some("203.0.113.7:1".parse().unwrap()))
                 .await
                 .is_none()
         );
