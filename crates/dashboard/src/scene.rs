@@ -335,15 +335,38 @@ impl Lane {
 }
 
 impl Approach {
-    /// 依進度把車擺到路線上：從 `spawn_s` 開到隊首位置，到站前減速；
-    /// 中途偏向車道邊緣（從車陣旁邊開過去），到停止線時回到車道中心。
-    fn place(&mut self) {
+    /// 路線上「照時間表」該在的位置（離停止線的距離）：從 `spawn_s` 開到隊首位置，到站前減速。
+    fn path_s(&self) -> f64 {
         let p = self.prog.clamp(0.0, 1.0);
         let k = 1.0 - (1.0 - p).powf(APPROACH_EASE);
         let from = world::approach_from_s(self.arm);
-        let s = from + (SLOT0 - from) * k;
-        let sway = APPROACH_SWAY * (std::f64::consts::PI * p).sin().max(0.0);
-        let lat = lane_lat(self.arm, self.lane) + sway;
+        from + (SLOT0 - from) * k
+    }
+
+    /// 依進度把車擺到路線上；中途偏向車道邊緣，到停止線時回到車道中心。
+    ///
+    /// `limit` 是同車道前方最近一台車的位置加上跟車距離（沒有前車為負無限大）：救護車不穿過前車，
+    /// 照時間表該在的位置被前車擋住時就跟在後面，前車開走了再追上去。為了不急煞，離 `limit` 還有
+    /// 一段煞車距離（`v² / 2b`）就先減速。位置只往停止線的方向走（不倒退），每步最多走 `AMB_VMAX × dt`。
+    fn place(&mut self, limit: f64, dt: f64) {
+        let p = self.prog.clamp(0.0, 1.0);
+        let path_s = self.path_s();
+        let s = if self.placed && dt > 0.0 {
+            let prev = self.car.s;
+            let v = self.car.v.max(0.0);
+            let target = path_s.max(limit + v * v / (2.0 * AMB_BRAKE));
+            let s = target.max(prev - AMB_VMAX * dt).min(prev.max(limit));
+            self.car.v = ((prev - s) / dt).max(0.0);
+            s
+        } else {
+            self.placed = true;
+            self.car.v = 0.0;
+            path_s.max(limit)
+        };
+        // 偏向讓路方向的另一側一點點，和讓到路邊的排隊車錯開
+        let shift =
+            -pull_dir(self.arm, self.lane) * AMB_SHIFT * (std::f64::consts::PI * p).sin().max(0.0);
+        let lat = lane_lat(self.arm, self.lane) + shift;
         let f = Frame::of(self.j);
         let (lx, ly, lh) = queue_xy(self.arm, lat, s);
         let (x, y) = f.pt((lx, ly));
@@ -353,7 +376,7 @@ impl Approach {
         c.heading = f.heading(lh);
         c.s = s;
         c.lat = lat;
-        c.moving = p < 0.97;
+        c.moving = c.v > 2.0;
     }
 }
 
@@ -427,17 +450,32 @@ pub struct Approach {
     /// 路口自己的來向與去向（查放行用）。
     own_arm: Arm,
     own_dest: Dest,
+    /// 已經擺過一次位置（之後每步才受速度與前車的限制）。
+    placed: bool,
 }
 
 /// 接近階段靠近停止線時的減速曲線指數：大於 1 ＝ 起點快、到站慢下來。
 const APPROACH_EASE: f64 = 1.35;
-/// 接近中的救護車最多偏向車道邊緣多少（px）：從車陣旁邊開進來，不是疊在隊首上。
-const APPROACH_SWAY: f64 = 4.0;
 /// 每收到一筆推播，預計到站時間最多往後端的值挪這麼多秒（後端的剩餘秒數是整數，單筆可能差一秒，
 /// 一次校正到位會讓車忽快忽慢或停下來；慢慢挪，速度變化不超過幾成）。
 const APPROACH_SLEW_S: f64 = 0.3;
 /// 後端說到了（或已通過）時，收尾到停止線用幾秒。
 const APPROACH_LAND_S: f64 = 0.4;
+/// 救護車跟前車時，中心距的下限（車長加一點）：比一般車的車位略大，因為救護車比較長。
+const AMB_FOLLOW: f64 = CAR_L + 5.5;
+/// 救護車走的 0 號車道上排隊的車，在救護車從後面接近時往路邊（外側車道線外或中央分隔島）讓出的橫向距離（px）；
+/// 救護車本身偏向另一側 [`AMB_SHIFT`]，兩者中心距離 ≥ 兩車半寬之和加餘裕。
+const YIELD_PULL: f64 = 9.0;
+/// 救護車在 0 號車道上偏離車道中心的距離（px），方向與讓路的車相反。
+const AMB_SHIFT: f64 = 2.0;
+/// 救護車離後方多遠（px）就開始讓路。
+const YIELD_RANGE: f64 = 170.0;
+/// 救護車已經開過去多遠（px）之後讓路的車才回到車道中心（要夠長，不然車回中心時救護車還在旁邊）。
+const YIELD_PAST: f64 = 40.0;
+/// 接近中的救護車被前車擋住時的煞車度（px/s²，約 6 m/s²）：用來算「離前車多遠就要開始減速」。
+const AMB_BRAKE: f64 = 24.0;
+/// 接近中的救護車每個模擬秒最多往停止線走多遠（px）。
+const AMB_VMAX: f64 = 110.0;
 /// 離開連接段的救護車（不受排隊限制、直直開過去）的巡航速度與離開畫面的邊界。
 const AMB_TRANSIT_V: f64 = 62.0;
 
@@ -854,6 +892,16 @@ impl Scene {
                 return None;
             }
         }
+        // 救護車正在這條車道上（接近中或剛開過去）：生出點附近不生新車，免得疊在它身上
+        if !settle && adopted.is_none() {
+            let near_amb = self.amb_bodies().iter().any(|a| {
+                let (ms, ml) = to_queue_coords(arm, f.pt((a.x, a.y)));
+                (ml - car.lat).abs() < world::LW * 0.8 && (ms - car.s).abs() < 2.0 * PITCH
+            });
+            if near_amb {
+                return None;
+            }
+        }
         let lead_s = tail.map_or(SLOT0 - PITCH, |(t, _)| t).max(back_s);
         car.v = if settle {
             0.0
@@ -1135,6 +1183,10 @@ impl Scene {
                 car.amb = true;
                 car.moving = true;
                 let prog = (1.0 - f64::from(a.approach_s) / total).clamp(0.0, 1.0);
+                let own_dest = match a.direction {
+                    Direction::NorthSouth => Dest::Surface,
+                    Direction::EastWest => Dest::East,
+                };
                 let mut ap = Approach {
                     car,
                     j,
@@ -1146,12 +1198,24 @@ impl Scene {
                     landing: false,
                     gone: false,
                     own_arm,
-                    own_dest: match a.direction {
-                        Direction::NorthSouth => Dest::Surface,
-                        Direction::EastWest => Dest::East,
-                    },
+                    own_dest,
+                    placed: false,
                 };
-                ap.place();
+                let limit = self.approach_limit(&ap);
+                ap.place(limit, 0.0);
+                // 中途才看到救護車（或它從隊伍中段出現）：它前方 [`YIELD_RANGE`] 內的排隊車直接讓在路邊，
+                // 不然它一出現就疊在車上
+                let dir = pull_dir(ap.arm, ap.lane);
+                for l in &mut self.lanes {
+                    if l.j == ap.j && l.arm == ap.arm && l.lane == ap.lane {
+                        for c in &mut l.cars {
+                            let d = ap.car.s - c.s;
+                            if d > -YIELD_PAST && d < YIELD_RANGE {
+                                c.lat = lane_lat(l.arm, l.lane) + dir * YIELD_PULL;
+                            }
+                        }
+                    }
+                }
                 self.approach = Some(ap);
             }
             (None, Some(ap)) => {
@@ -1167,10 +1231,37 @@ impl Scene {
         }
     }
 
+    /// 接近中的救護車前方最近一台車的位置加跟車距離（本地座標離停止線的距離）：
+    /// 同一條車道剛放行、還在停止線後面慢慢開的車（排隊中的車會往旁邊讓，不算）。沒有就是負無限大。
+    fn approach_limit(&self, ap: &Approach) -> f64 {
+        let me = if ap.placed { ap.car.s } else { ap.path_s() };
+        let f = Frame::of(ap.j);
+        let (ai, li) = (ap.arm.index() as u32, ap.lane as u32);
+        let mut limit = f64::NEG_INFINITY;
+        for m in &self.movers {
+            if let Mode::Depart {
+                path, dist, rot, ..
+            } = &m.mode
+                && *rot == f.rot
+                && path.key / 10_000 == ai
+                && (path.key / 1000) % 10 == li
+                && !m.amb
+            {
+                let s = SLOT0 - *dist;
+                if s < me - 1.0 {
+                    limit = limit.max(s + AMB_FOLLOW);
+                }
+            }
+        }
+        limit
+    }
+
     /// 每幀推進接近動畫的進度與位置；到了停止線而且放行（或後端已說通過）就交給路口的車流開過去。
+    /// 前面有車擋著時救護車跟在後面（見 [`Approach::place`]），輪到它、放行了、而且真的到了停止線才開過去；
+    /// 後端說它已經通過時不再等，從目前的位置接著開（跟在前車後面）。
     fn update_approach(&mut self, dt: f64) {
         let now = self.time;
-        let Some(ap) = self.approach.as_mut() else {
+        let Some(mut ap) = self.approach.take() else {
             return;
         };
         // 進度：剩下的路除以剩下的時間，等於以平順的速度在預計時刻到站；
@@ -1184,21 +1275,53 @@ impl Scene {
         if ap.prog > 1.0 - 1e-3 {
             ap.prog = 1.0;
         }
+        let limit = self.approach_limit(&ap);
+        ap.place(limit, dt);
         let at_line = ap.prog >= 1.0 - 1e-9;
         let released = self.move_since[ap.j.index()][ap.own_arm.index()]
             [usize::from(ap.own_dest.code())]
         .is_some();
-        if at_line && (ap.gone || (ap.landing && released)) {
-            if let Some(ap) = self.approach.take() {
-                self.hand_off(ap);
-            }
+        let on_line = ap.car.s <= SLOT0 + 1.0;
+        // 路口方框裡還有別的來向的車在穿越（上一個時相放出來、還沒開完的）：救護車在停止線等它們清空
+        let clear = ap.gone || !self.box_conflict(ap.j, ap.arm);
+        if at_line && clear && (ap.gone || (ap.landing && released && on_line)) {
+            self.hand_off(ap);
             return;
         }
-        ap.place();
+        self.approach = Some(ap);
+    }
+
+    /// 路口 `j` 的方框（外擴一個車位）裡有沒有會跟救護車的路線交叉的車：
+    /// 救護車走中正一路（本地座標的 Eb、或連接段來向 Wb）時，交叉的是側向來向（平面側車道、下匝道）的車；
+    /// 走下匝道時，其他來向的車都算。
+    fn box_conflict(&self, j: Junction, amb_arm: Arm) -> bool {
+        let f = Frame::of(j);
+        let ai = amb_arm.index() as u32;
+        self.movers.iter().any(|m| {
+            let Mode::Depart { path, rot, .. } = &m.mode else {
+                return false;
+            };
+            if m.amb || *rot != f.rot {
+                return false;
+            }
+            let arm = path.key / 10_000;
+            let crossing = if matches!(amb_arm, Arm::Eb | Arm::Wb) {
+                arm == Arm::Frontage.index() as u32 || arm == Arm::OffRamp.index() as u32
+            } else {
+                arm != ai
+            };
+            let (lx, ly) = f.pt((m.x, m.y));
+            crossing
+                && lx > BOX_L - PITCH
+                && lx < BOX_R + PITCH
+                && ly > BOX_T - PITCH
+                && ly < BOX_B + PITCH
+        })
     }
 
     /// 接近動畫的救護車開過停止線：變成一台沿軌跡通過路口的車（和排隊車放行後一樣），
-    /// 一路開到離開路口（往東的還會開進連接段）才收掉。
+    /// 一路開到離開路口（往東的還會開進連接段）才收掉。若它還在停止線後面（前車擋著），
+    /// 軌跡距離從負數起算，照樣跟在前車後面。
     fn hand_off(&mut self, ap: Approach) {
         let f = Frame::of(ap.j);
         let dest = f.dest(ap.own_dest);
@@ -1210,14 +1333,16 @@ impl Scene {
         car.seq = self.next_seq;
         self.next_seq += 1;
         car.eta = self.time + self.link_travel_s.max(2.0);
-        car.v = car.v.max(8.0);
+        let (cx0, cy0) = (car.x, car.y);
         car.slip = (0.0, 0.0);
         car.mode = Mode::Depart {
-            dist: (SLOT0 - car.s).max(0.0),
+            dist: SLOT0 - car.s,
             rot: f.rot,
             link: enters_link(ap.arm, dest),
             path: self.path_for(ap.arm, ap.lane, dest),
         };
+        sync_pos(&mut car);
+        car.slip = (cx0 - car.x, cy0 - car.y);
         sync_pos(&mut car);
         self.movers.push(car);
         self.amb_handed = true;
@@ -1306,16 +1431,78 @@ impl Scene {
         let (move_since, link_full, now) = (self.move_since, self.link_full, self.time);
         // 對向直行車（本地座標的 Eb 往 East）還在路口方框裡：左轉車最多再讓牠 `LEFT_YIELD_S` 秒
         let through_in_box = self.through_in_box();
+        // 畫面上所有的救護車（接近中的、開過停止線的）：排隊車與新到的車要跟在它後面，不穿過去
+        let ambs = self.amb_bodies();
+        let approach = self
+            .approach
+            .as_ref()
+            .map(|a| (a.j, a.arm, a.car.s, a.car.lat));
+        let mover_ambs: Vec<Body> = self.movers.iter().filter(|c| c.amb).map(Body::of).collect();
+        // 救護車正在路口方框裡（含外擴一個車位）：它走的來向以外的隊首車先不放行，等它穿過去
+        let amb_in_box: Vec<(Junction, u32)> = self
+            .movers
+            .iter()
+            .filter_map(|m| {
+                let Mode::Depart { path, rot, .. } = &m.mode else {
+                    return None;
+                };
+                if !m.amb {
+                    return None;
+                }
+                let j = if *rot { Junction::E } else { Junction::W };
+                let (lx, ly) = Frame::of(j).pt((m.x, m.y));
+                (lx > BOX_L - PITCH
+                    && lx < BOX_R + PITCH
+                    && ly > BOX_T - PITCH
+                    && ly < BOX_B + PITCH)
+                    .then_some((j, path.key / 10_000))
+            })
+            .collect();
         for (li, l) in self.lanes.iter_mut().enumerate() {
             let f = Frame::of(l.j);
             let center = lane_lat(l.arm, l.lane);
+            // 救護車在這條車道線上的位置（離停止線的距離）：從後面接近的車要讓路。
+            // 接近中的救護車直接用它的排隊座標（下匝道的彎道上，世界座標換不回來）；
+            // 已經開過停止線的在直線段，用世界座標換算
+            let dir = pull_dir(l.arm, l.lane);
+            let lane_h = f.heading(arm_heading(l.arm));
+            let mut amb_s: Vec<f64> = Vec::new();
+            if dir != 0.0 {
+                if let Some(ap) = &approach
+                    && ap.0 == l.j
+                    && ap.1 == l.arm
+                    && (ap.3 - center).abs() < world::LW
+                {
+                    amb_s.push(ap.2);
+                }
+                for a in &mover_ambs {
+                    if (a.h - lane_h).cos() > 0.7 {
+                        let (sa, lat) = to_queue_coords(l.arm, f.pt((a.x, a.y)));
+                        if (lat - center).abs() < world::LW {
+                            amb_s.push(sa);
+                        }
+                    }
+                }
+            }
             for p in &mut l.pending {
                 p.age += dt;
             }
             let mut prev: Option<(f64, f64)> = None;
             for (k, c) in l.cars.iter_mut().enumerate() {
                 let mut lead = prev.map(|(ps, pv)| (c.s - ps - CAR_L, c.v - pv));
+                if let Some(g) = amb_ahead(c.x, c.y, c.heading, c.v, &ambs)
+                    && lead.is_none_or(|(lg, _)| g.0 < lg)
+                {
+                    lead = Some(g);
+                }
                 let mut release = false;
+                // 救護車正從後面接近或剛好在旁邊：這台車讓在路邊，救護車先過去再起步
+                let yielding = amb_s
+                    .iter()
+                    .any(|&sa| sa - c.s > -YIELD_PAST && sa - c.s < YIELD_RANGE)
+                    || amb_in_box
+                        .iter()
+                        .any(|&(j, arm)| j == l.j && arm != l.arm.index() as u32);
                 // 預先起步：綠燈中、還沒有放行回報、而且去向不是滿載的連接段
                 // 隊首的動線（本路口自己的去向）有放行才起步；混合車道隊首的動線沒放行時整條被擋
                 let since = move_since[l.j.index()][l.own_arm.index()]
@@ -1324,6 +1511,7 @@ impl Scene {
                 let pre = k == 0
                     && l.pending.is_empty()
                     && !c.amb
+                    && !yielding
                     && since.is_some()
                     && !(enters_link(l.arm, c.dest) && link_full[usize::from(l.j == Junction::E)]);
                 let floor = if pre { PRESTART_FLOOR } else { SLOT0.min(c.s) };
@@ -1354,7 +1542,7 @@ impl Scene {
                     // 待放行越積越多，畫面就像卡住）。間距由 IDM 與硬性間距保證。
                     if let Some(p) = l.pending.front() {
                         // 已經預先起步（過了停車位）的車不必再等反應時間
-                        release = p.age >= react_first(c.id) || c.s < SLOT0 - 1.0;
+                        release = (p.age >= react_first(c.id) || c.s < SLOT0 - 1.0) && !yielding;
                         // 左轉車（本地座標的 Wb 往 Surface）讓還在路口裡的對向直行車先走完，最多讓 LEFT_YIELD_S 秒
                         if release
                             && l.arm == Arm::Wb
@@ -1425,7 +1613,12 @@ impl Scene {
                 }
                 c.moving = c.v > 2.0;
                 prev = Some((c.s, c.v));
-                c.lat += (center - c.lat) * lat_ease;
+                let target = if yielding {
+                    center + dir * YIELD_PULL
+                } else {
+                    center
+                };
+                c.lat += (target - c.lat) * lat_ease;
                 let (lx, ly, lh) = queue_xy(l.arm, c.lat, c.s);
                 let (x, y) = f.pt((lx, ly));
                 c.x = x;
@@ -1436,6 +1629,15 @@ impl Scene {
         for li in releases {
             self.release_head(li);
         }
+    }
+
+    /// 畫面上所有救護車的位置快照（接近中的與已經在路口、連接段上的）。
+    fn amb_bodies(&self) -> Vec<Body> {
+        self.approach
+            .iter()
+            .map(|a| Body::of(&a.car))
+            .chain(self.movers.iter().filter(|c| c.amb).map(Body::of))
+            .collect()
     }
 
     /// 各路口（W、E）對向直行車（本地座標的 Eb 往 East）是不是在路口方框裡或剛要進去。
@@ -1511,15 +1713,150 @@ impl Scene {
         let now = self.time;
         let obs = self.link_obstacles();
         let bodies: Vec<Body> = self.movers.iter().map(Body::of).collect();
+        // 排隊中的車（救護車不能穿過去）：接在連接段隊尾的牆後面，編號從 obs.len() 起
+        let mut obs_all = obs.clone();
+        obs_all.extend(self.lanes.iter().flat_map(|l| l.cars.iter()).map(Body::of));
         let through = self.through_in_box();
         let release_ago = self.link_travel_s.max(2.0);
+        // 接近中的救護車（還不在 movers 裡）也是別的車的前車：剛放行、還在它後面的車不能撞上去
+        let ap_body = self.approach.as_ref().map(|a| Body::of(&a.car));
+        let amb_idx = obs_all.len();
+        let amb_all = self.amb_bodies();
+        obs_all.extend(amb_all.iter().copied());
+        let ap_idx = amb_idx;
         let leads: Vec<Option<Lead>> = (0..n)
             .map(|i| {
-                // 救護車不跟車、不等前車：它在連接段與路口裡直直開過去（車流讓它）
+                // 救護車不看連接段盡頭的牆（不等紅燈），但不穿過任何車：
+                // 路口裡與連接段上的車、排隊中的車都算前車，跟在後面
                 if self.movers[i].amb {
-                    return None;
+                    let mut best = find_lead(i, &self.movers, &bodies, &[]);
+                    let me = bodies[i];
+                    let (hx, hy) = (me.h.cos(), me.h.sin());
+                    // 從側面穿過救護車前方的車（朝向差很多，上面的同向偵測看不到）：停在它後面等它過去
+                    for (j, o) in bodies.iter().enumerate() {
+                        if j == i || self.movers[j].amb {
+                            continue;
+                        }
+                        let (dx, dy) = (o.x - me.x, o.y - me.y);
+                        let a = dx * hx + dy * hy;
+                        let lat = (-dx * hy + dy * hx).abs();
+                        let cosd = hx * o.h.cos() + hy * o.h.sin();
+                        let cross = cosd < 0.7;
+                        // 斜著的車身往旁邊伸出去的長度（半長乘斜角的正弦加半寬）一起算
+                        let reach = CAR_L / 2.0 * (1.0 - cosd * cosd).max(0.0).sqrt()
+                            + CAR_W / 2.0 * cosd.abs()
+                            + CAR_W / 2.0
+                            + 2.5;
+                        if cross
+                            && a > 0.0
+                            && a < LEAD_RANGE
+                            && lat < reach
+                            && (o.v > 3.0 || a < 2.2 * CAR_L)
+                        {
+                            let gap = a - CAR_L - 1.5;
+                            if best.is_none_or(|b| gap < b.gap) {
+                                best = Some(Lead {
+                                    gap,
+                                    v: 0.0,
+                                    idx: j,
+                                    fixed: false,
+                                    exact: false,
+                                });
+                            }
+                        }
+                    }
+                    for (k, o) in obs_all.iter().enumerate().skip(obs.len()) {
+                        let (dx, dy) = (o.x - me.x, o.y - me.y);
+                        let a = dx * hx + dy * hy;
+                        let lat = (-dx * hy + dy * hx).abs();
+                        // 讓到路邊的排隊車橫向差 ≥ 7，不算前車；還在車道中心的才算
+                        if a > 0.0
+                            && a < LEAD_RANGE
+                            && lat < 6.0
+                            && hx * o.h.cos() + hy * o.h.sin() > 0.7
+                        {
+                            let gap = a - CAR_L - 1.5;
+                            if best.is_none_or(|b| gap < b.gap) {
+                                best = Some(Lead {
+                                    gap,
+                                    v: o.v,
+                                    idx: k,
+                                    fixed: true,
+                                    exact: false,
+                                });
+                            }
+                        }
+                    }
+                    // 連接段上的救護車開到下一個路口前：方框裡還有別的來向的車在穿越，就停在停止線前等
+                    if let Mode::Transit { dir, .. } = self.movers[i].mode {
+                        let j = if dir > 0.0 { Junction::E } else { Junction::W };
+                        let f = Frame::of(j);
+                        let stop_x = f.pt((world::WB_STOP, 0.0)).0;
+                        let before = (stop_x - me.x) * dir;
+                        if before > -2.0
+                            && self.live.as_ref().is_some_and(|l| l.ambulance.is_some())
+                            && self.box_conflict(j, Arm::Wb)
+                        {
+                            let gap = before - CAR_L - 4.0;
+                            if best.is_none_or(|b| gap < b.gap) {
+                                best = Some(Lead {
+                                    gap,
+                                    v: 0.0,
+                                    idx: i,
+                                    fixed: false,
+                                    exact: false,
+                                });
+                            }
+                        }
+                    }
+                    return best;
                 }
-                let lead = find_lead(i, &self.movers, &bodies, &obs);
+                let mut lead = find_lead(i, &self.movers, &bodies, &obs);
+                if let Some(ab) = ap_body
+                    && let Some((gap, _)) = amb_ahead(
+                        bodies[i].x,
+                        bodies[i].y,
+                        bodies[i].h,
+                        bodies[i].v,
+                        std::slice::from_ref(&ab),
+                    )
+                    && lead.is_none_or(|l| gap < l.gap)
+                {
+                    lead = Some(Lead {
+                        gap,
+                        v: ab.v,
+                        idx: ap_idx,
+                        fixed: true,
+                        exact: false,
+                    });
+                }
+                // 救護車從側面穿過來（朝向差很多）：擋在前進方向上就停下來讓它先過
+                if let Mode::Depart { .. } = &self.movers[i].mode {
+                    let me = bodies[i];
+                    let (hx, hy) = (me.h.cos(), me.h.sin());
+                    for (k, ab) in amb_all.iter().enumerate() {
+                        let (dx, dy) = (ab.x - me.x, ab.y - me.y);
+                        let a = dx * hx + dy * hy;
+                        let lat = (-dx * hy + dy * hx).abs();
+                        let cross = (hx * ab.h.cos() + hy * ab.h.sin()).abs() < 0.7;
+                        if cross
+                            && a > 0.0
+                            && a < 4.0 * CAR_L + me.v * me.v / 15.0
+                            && lat < CAR_W + 4.0 + 1.5 * ab.v
+                        {
+                            let gap = a - CAR_L;
+                            if lead.is_none_or(|l| gap < l.gap) {
+                                lead = Some(Lead {
+                                    gap,
+                                    v: 0.0,
+                                    idx: amb_idx + k,
+                                    fixed: true,
+                                    exact: false,
+                                });
+                            }
+                        }
+                    }
+                }
                 // 左轉車放行後還沒進方框：對向直行車還在方框裡就先停在方框外（虛擬的牆），
                 // 不是開進去跟它同時在路口裡；放行後最多等 LEFT_HOLD_S 秒，不會卡死
                 let c = &self.movers[i];
@@ -1555,7 +1892,35 @@ impl Scene {
                 _ => c.x,
             })
             .collect();
+        // 連接段上的救護車：同方向、同在 0 號車道的前車往中央分隔島讓，救護車才開得過去
+        let transit_ambs: Vec<(f64, f64)> = self
+            .movers
+            .iter()
+            .filter_map(|c| match c.mode {
+                Mode::Transit { dir, .. } if c.amb => Some((c.x, dir)),
+                _ => None,
+            })
+            .collect();
         for (i, c) in self.movers.iter_mut().enumerate() {
+            if !c.amb
+                && let Mode::Transit { dir, .. } = c.mode
+            {
+                let lane0 = if dir > 0.0 { y_eb(0) } else { world::y_wb(0) };
+                if (c.y - lane0).abs() < YIELD_PULL + 1.0 {
+                    let yielding = transit_ambs.iter().any(|&(ax, ad)| {
+                        let ahead = (c.x - ax) * dir;
+                        (ad - dir).abs() < 0.1 && ahead > -YIELD_PAST && ahead < YIELD_RANGE
+                    });
+                    let toward_median = if dir > 0.0 { -1.0 } else { 1.0 };
+                    let target = lane0
+                        + if yielding {
+                            toward_median * YIELD_PULL
+                        } else {
+                            0.0
+                        };
+                    c.y += (target - c.y) * (1.0 - (-5.0 * dt).exp());
+                }
+            }
             let lead = leads[i].map(|l| (l.gap, c.v - l.v));
             let mut got_acc = 0.0;
             match &mut c.mode {
@@ -1579,7 +1944,7 @@ impl Scene {
                         &AMBULANCE,
                         c.v,
                         AMB_TRANSIT_V.min(AMBULANCE.v0),
-                        None,
+                        lead,
                         dt,
                         c.acc,
                     );
@@ -1624,7 +1989,7 @@ impl Scene {
                     }
                 } else {
                     let o = if l.fixed {
-                        obs[l.idx]
+                        obs_all[l.idx]
                     } else {
                         Body::of(&self.movers[l.idx])
                     };
@@ -1756,11 +2121,15 @@ impl Scene {
         let ped_phase = matches!(w.signal, SignalState::Pedestrian { .. });
         let hold = w.ped_hold_s > 0;
         let active = ped_phase || hold;
-        // 通行還剩幾秒：行人時相看號誌的倒數，改善後的右轉暫停看停止剩餘秒數
+        // 通行還剩幾秒：行人時相看號誌的倒數；改善後的右轉暫停只擋右轉匯入，
+        // 西側斑馬線的另一半還有中正一路的車在跑，所以只在「中正一路全紅」的時相（平面側車道、下匝道的綠燈）
+        // 才放人，而且人要在那個綠燈結束前走完
         let left_s = if ped_phase {
             f64::from(w.signal.remaining())
+        } else if west_crosswalk_clear(st.layout, &w.signal) {
+            f64::from(w.ped_hold_s.min(w.signal.remaining()))
         } else {
-            f64::from(w.ped_hold_s)
+            0.0
         };
         for p in &mut self.peds {
             p.t += p.speed * dt;
@@ -1809,29 +2178,89 @@ impl Scene {
     }
 }
 
-/// 行人的步行速度（世界座標 px／模擬秒）：走完一條斑馬線約 4–7 秒。
-const PED_SPEED: f64 = 14.0;
+/// 行人的步行速度（世界座標 px／模擬秒）：走完一整條斑馬線（人行道到人行道）約 6–8 秒。
+const PED_SPEED: f64 = 16.0;
 /// 通行剩下的秒數要比走完一條線多出這麼多，才放新的行人（號誌倒數是整數秒，留一秒的餘裕）。
 const PED_MARGIN_S: f64 = 1.0;
+/// 斑馬線兩端伸進人行道多少（px）：行人從人行道出發、走到對面的人行道。
+const PED_CURB: f64 = 4.0;
 
-/// 行人過街的路線（本地座標的線段）：行人時相走路口四邊的斑馬線；
-/// 改善後的右轉暫停走西側斑馬線的北半段（右轉車匯入中正一路的那幾條車道）。
+/// 西側斑馬線現在走得過去嗎：中正一路的車（東行進路口、往西駛離）都不放行的時候。
+/// 改善後只有側向來向（平面側車道、下匝道）的綠燈符合；黃燈與全紅沒有把握，一律不放。
+pub fn west_crosswalk_clear(layout: Layout, signal: &SignalState) -> bool {
+    let (SignalState::Green { phase, .. } | SignalState::Ambulance { phase, .. }) = *signal else {
+        return false;
+    };
+    let ps = signalforge_shared::geo::phases(Junction::W, layout);
+    ps.get(usize::from(phase)).is_some_and(|p| {
+        !p.moves
+            .moves()
+            .iter()
+            .any(|&(arm, dest)| arm == Arm::Eb || (arm == Arm::Wb && dest == Dest::West))
+    })
+}
+
+/// 行人過街的路線（本地座標的線段，起點與終點都在人行道上）：行人時相走路口四邊的斑馬線；
+/// 改善後的右轉暫停走西側那一條，從北邊人行道走到南邊人行道，走完整條（不在中間消失）。
 pub fn ped_lines(ped_phase: bool) -> Vec<((f64, f64), (f64, f64))> {
     let (x0, x1, y0, y1) = (world::BOX_L, world::BOX_R, world::BOX_T, world::BOX_B);
+    // 北、南斑馬線橫跨兩組匝道車道（平面側車道外緣到下匝道外緣）；東、西斑馬線橫跨整條中正一路
+    let xl = world::XW - world::GAP / 2.0 - 3.0 * world::LW - PED_CURB;
+    let xr = world::XW + world::GAP / 2.0 + 3.0 * world::LW + PED_CURB;
+    let west = (
+        (x0 - world::XWALK / 2.0 - 1.0, y0 - PED_CURB),
+        (x0 - world::XWALK / 2.0 - 1.0, y1 + PED_CURB),
+    );
     if ped_phase {
+        let east_x = x1 + world::XWALK / 2.0 + 1.0;
         vec![
-            ((x0 + 10.0, y0 - 6.0), (x1 - 10.0, y0 - 6.0)),
-            ((x0 + 10.0, y1 + 6.0), (x1 - 10.0, y1 + 6.0)),
-            ((x0 - 6.0, y0 + 8.0), (x0 - 6.0, y1 - 8.0)),
-            ((x1 + 6.0, y0 + 8.0), (x1 + 6.0, y1 - 8.0)),
+            (
+                (xl, y0 - world::XWALK / 2.0 - 1.0),
+                (xr, y0 - world::XWALK / 2.0 - 1.0),
+            ),
+            (
+                (xl, y1 + world::XWALK / 2.0 + 1.0),
+                (xr, y1 + world::XWALK / 2.0 + 1.0),
+            ),
+            west,
+            ((east_x, y0 - PED_CURB), (east_x, y1 + PED_CURB)),
         ]
     } else {
-        // 西側斑馬線（x0 − 7 ＝ 斑馬線中線）從方框上緣到中央分隔島，不超出斑馬線
-        vec![(
-            (x0 - 7.0, y0 + 4.0),
-            (x0 - 7.0, world::ROAD_Y - world::MED / 2.0),
-        )]
+        vec![west]
     }
+}
+
+/// 救護車走的車道（0 號）讓路的方向（本地座標的橫向正負號）；其他車道回 0。
+/// 下匝道 0 號在最外側（往外讓），中正一路東行 0 號貼中央分隔島（往島的方向讓，本地座標 y 變小），
+/// 西行（東側路口的連接段來向）0 號也貼中央分隔島（y 變大）。
+fn pull_dir(arm: Arm, lane: usize) -> f64 {
+    if lane != 0 {
+        return 0.0;
+    }
+    match arm {
+        Arm::OffRamp | Arm::Wb => 1.0,
+        Arm::Eb => -1.0,
+        Arm::Frontage => 0.0,
+    }
+}
+
+/// 前方有沒有救護車擋在同一條車道線上：回傳 (淨間距, 速度差)，沒有回 `None`。
+/// 救護車比一般車長 3 px，淨間距多扣 1.5。
+fn amb_ahead(x: f64, y: f64, h: f64, v: f64, ambs: &[Body]) -> Option<(f64, f64)> {
+    let (hx, hy) = (h.cos(), h.sin());
+    let mut best: Option<(f64, f64)> = None;
+    for o in ambs {
+        let (dx, dy) = (o.x - x, o.y - y);
+        let a = dx * hx + dy * hy;
+        let lat = (-dx * hy + dy * hx).abs();
+        if a > 0.0 && a < LEAD_RANGE && lat < CAR_W + 1.5 && hx * o.h.cos() + hy * o.h.sin() > 0.7 {
+            let g = a - CAR_L - 1.5;
+            if best.is_none_or(|(bg, _)| g < bg) {
+                best = Some((g, v - o.v));
+            }
+        }
+    }
+    best
 }
 
 /// 一台車的位置、朝向、速度（找前車用的快照）。
