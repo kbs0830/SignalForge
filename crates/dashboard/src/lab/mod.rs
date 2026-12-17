@@ -27,6 +27,7 @@ mod runner;
 mod runtime;
 mod six;
 mod sources;
+mod timing;
 mod topics;
 mod wide;
 

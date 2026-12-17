@@ -6,6 +6,7 @@ use signalforge_shared::lab::Demand;
 use signalforge_shared::lab::map::{
     ControlKind, Facility, LabMap, LeftPhasing, MapSpec, SignalCfg, Timing, templates,
 };
+use signalforge_shared::lab::timing::timing_junction;
 
 /// 兩邊用同一個種子：只是示範用的一組車流，結論另外用 5 個固定種子算。
 pub const LIVE_SEED: u64 = 1;
@@ -122,6 +123,8 @@ pub enum Focus {
     Curb,
     /// 圓環（一般 對 渦輪式）：數字列的最後一格是「環內換道」次數（模型量得到的，取代衝突，因為圓環內的併入與交織不算衝突點）。
     Ring,
+    /// 智慧號誌（固定 對 感應）：數字列加上左轉車平均等待與感應式左轉時相被跳過／省下的綠燈；差距句也講左轉。
+    Timing,
 }
 
 /// 一個預設的比較組。
@@ -142,8 +145,8 @@ pub const PRESETS: &[Preset] = &[
     Preset {
         id: "timing",
         label: "智慧號誌：固定配時 對 智慧配時",
-        blurb: "固定配時：綠燈秒數依車流算好、照表走。智慧配時（感應式）：依車流偵測延長或縮短綠燈，綠燈最長 45 秒。兩邊都是保護式左轉（左轉車有自己的綠燈）、同一組車流。車流是四個進口對稱的，智慧配時不一定比較好；平常流量以上固定配時反而等得比較少，只有左轉那一群是感應式比較好（docs/LAB-MODEL.md §16）。",
-        focus: Focus::All,
+        blurb: "幹道（東西向）每個進口 5 車道、車多；支道（南北向）每個進口 3 車道、車少（車道分配與流量是本專題的假設）。兩邊路口與車流完全相同，左轉都有專用號誌：左轉專用道有自己的綠燈和箭頭燈，左轉車不用跟對向直行搶空檔。左邊固定配時：綠燈秒數用同一份車流依 Webster 法算好，沒車也照放。右邊智慧配時（感應式）：依偵測到的車流延長或縮短綠燈，連左轉時相也是智慧的，左轉道沒車就跳過、有車排隊就延長（最長 60 秒）。流量上看到的差別照數字寫，詳見 docs/LAB-MODEL.md §16。",
+        focus: Focus::Timing,
         why_flat: "",
     },
     Preset {
@@ -341,8 +344,8 @@ pub fn build_preset(id: &str) -> Result<(Side, Side), String> {
             )?,
         )),
         "timing" => Ok((
-            Side::from_spec("固定配時", &with_signal(|s| s.timing = Timing::Fixed))?,
-            Side::from_spec("感應配時", &with_signal(|s| s.timing = Timing::Actuated))?,
+            Side::from_spec("固定配時", &timing_junction(Timing::Fixed))?,
+            Side::from_spec("感應配時", &timing_junction(Timing::Actuated))?,
         )),
         "stop_signal" => Ok((
             Side::from_spec(
@@ -619,6 +622,36 @@ mod tests {
                     "P2 {id} [{}] 等待 {d:.1} 通過 {f:.0} 最長排隊 {q:.1} 衝突 {c:.1} | 機車 {mn:.0} 輛 延滯 {md:.1} 排隊 {mq:.1} 衝突 {mc:.1}",
                     s.label
                 );
+            }
+        }
+    }
+
+    /// 壓力測試一覽（ignored）：每個預設組兩邊 × 200% × 3600 秒 × 種子 1–3。
+    #[test]
+    #[ignore]
+    fn zz_stress_all() {
+        use signalforge_shared::lab::stress::stress;
+        for id in PRESETS.iter().map(|p| p.id).filter(|i| *i != "custom") {
+            let (a, b) = build_preset(id).unwrap();
+            for s in [&a, &b] {
+                let demand = scale_demand(&s.demand, pct_factor(FLOW_MAX_PCT));
+                for seed in 1..=3 {
+                    let r = stress(&s.map, &demand, seed, 3600.0);
+                    let (wm, ws) = r.worst_stall();
+                    let min_p = r.passes.iter().copied().min().unwrap_or(0);
+                    println!(
+                        "ST {id} [{}] 種子{seed}: 通過 {} 重疊 {} 紅燈進入 {} 路口內久停 {:.0}s 最長沒人通過 {:.0}s(動線{wm}) 週期上限 {:.0}s 通過最少 {} 放行 {}",
+                        s.label,
+                        r.finished,
+                        r.overlaps,
+                        r.red_entries,
+                        r.max_in_cross_s,
+                        ws,
+                        r.worst_cycle_s,
+                        min_p,
+                        r.forced
+                    );
+                }
             }
         }
     }

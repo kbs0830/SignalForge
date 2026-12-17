@@ -25,6 +25,8 @@ pub mod metrics;
 pub mod micro;
 pub mod params;
 pub mod six;
+pub mod stress;
+pub mod timing;
 
 pub(crate) mod net;
 

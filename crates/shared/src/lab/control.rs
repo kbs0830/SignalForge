@@ -38,6 +38,8 @@ pub(crate) struct Phase {
     pub fixed_green: f64,
     /// 行人專用時相：沒有任何車輛動線綠燈。
     pub ped: bool,
+    /// 左轉專用時相：綠燈只放行左轉動線（保護式左轉的左轉時相）。
+    pub left_only: bool,
 }
 
 /// 路口一個時相的對外描述（畫面用）。
@@ -64,6 +66,10 @@ pub(crate) struct SigCtl {
     pub gap_s: f64,
     /// 時相 0 綠燈開始的時間，用來量實際週期。
     pub cycle_starts: Vec<f64>,
+    /// 左轉專用時相的統計（智慧左轉號誌）：被跳過的次數、比固定配時的綠燈秒數省下的秒數與多給的秒數、實際放的綠燈秒數。
+    pub left_skips: u32,
+    pub left_saved_s: f64,
+    pub left_extra_s: f64,
 }
 
 /// 各時相目前是否有需求（呼叫）、偵測器是否有車（延長）。
@@ -313,6 +319,11 @@ impl SigCtl {
                 ceil_half((max_len + ALL_RED_CLEAR_LEN) / v.min(SPEED_THROUGH_CAP + 3.0))
                     .clamp(1.0, 4.0)
             });
+            let left_only = green.iter().any(|&g| g)
+                && green
+                    .iter()
+                    .enumerate()
+                    .all(|(m, &g)| !g || net.moves[m].turn == Turn::Left);
             phases.push(Phase {
                 green,
                 arms,
@@ -321,6 +332,7 @@ impl SigCtl {
                 all_red,
                 fixed_green: 0.0,
                 ped: false,
+                left_only,
             });
         }
         // ---- 固定配時：Webster ----
@@ -367,6 +379,7 @@ impl SigCtl {
                 all_red: 0.0,
                 fixed_green: ped,
                 ped: true,
+                left_only: false,
             });
         }
         SigCtl {
@@ -380,6 +393,9 @@ impl SigCtl {
             max_green: cfg.max_green_s,
             gap_s: cfg.gap_s,
             cycle_starts: vec![0.0],
+            left_skips: 0,
+            left_saved_s: 0.0,
+            left_extra_s: 0.0,
         }
     }
 
@@ -436,6 +452,11 @@ impl SigCtl {
                     }
                 };
                 if end && n > 1 {
+                    if ph.left_only && self.timing == Timing::Actuated {
+                        let nominal = ph.fixed_green;
+                        self.left_saved_s += (nominal - self.t_in).max(0.0);
+                        self.left_extra_s += (self.t_in - nominal).max(0.0);
+                    }
                     self.stage = Stage::Yellow;
                     self.t_in = 0.0;
                 }
@@ -451,10 +472,23 @@ impl SigCtl {
         if self.stage == Stage::AllRed && self.t_in >= self.phases[self.cur].all_red {
             let next = match self.timing {
                 Timing::Fixed => (self.cur + 1) % n,
-                Timing::Actuated => (1..=n)
-                    .map(|k| (self.cur + k) % n)
-                    .find(|&p| pres.call[p] || self.phases[p].ped)
-                    .unwrap_or((self.cur + 1) % n),
+                Timing::Actuated => {
+                    let called = (1..=n)
+                        .map(|k| (self.cur + k) % n)
+                        .find(|&p| pres.call[p] || self.phases[p].ped);
+                    // 被跳過的左轉時相（沒有車呼叫）：記次數與省下的固定配時綠燈秒數
+                    if let Some(c) = called {
+                        let mut p = (self.cur + 1) % n;
+                        while p != c {
+                            if self.phases[p].left_only {
+                                self.left_skips += 1;
+                                self.left_saved_s += self.phases[p].fixed_green;
+                            }
+                            p = (p + 1) % n;
+                        }
+                    }
+                    called.unwrap_or((self.cur + 1) % n)
+                }
             };
             self.cur = next;
             self.stage = Stage::Green;
