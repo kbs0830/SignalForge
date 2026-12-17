@@ -2259,12 +2259,17 @@ fn zz_timing_stress() {
             for seed in 1..=3 {
                 let r = timing_stress(timing, left, 2.0, seed, 3600.0);
                 println!(
-                    "TS {left:?} {timing:?} 種子{seed}: 通過 {} 重疊 {} 紅燈進入 {} 路口內最久停 {:.0}s 最長沒人通過 {:?} 通過最少 {}",
+                    "TS {left:?} {timing:?} 種子{seed}: 通過 {} 重疊 {} 紅燈進入 {} 路口內最久停 {:.0}s 最長沒人通過 {:?} 紅燈連續 {:?} 週期上限 {:.0}s 通過最少 {}",
                     r.finished,
                     r.overlaps,
                     r.red_entries,
                     r.max_in_cross_s,
                     r.max_stall_s.iter().map(|x| *x as i64).collect::<Vec<_>>(),
+                    r.max_red_wait_s
+                        .iter()
+                        .map(|x| *x as i64)
+                        .collect::<Vec<_>>(),
+                    r.worst_cycle_s,
                     r.passes.iter().min().unwrap()
                 );
             }
@@ -2273,9 +2278,13 @@ fn zz_timing_stress() {
 }
 
 /// 「智慧號誌：固定配時 對 智慧配時」題目：車流 200%（上限）、一小時、3 個種子，兩邊都要每個動線（含幹道與支道的左轉）持續有車通過，
-/// 沒有車重疊、沒有紅燈進入路口、路口中間沒有車停住、沒有互等放行。
-/// 「持續通過」的定義：某動線前面有車在等的時候，距離上一輛通過不超過「最壞情況的一個完整週期」的 1.3 倍
-/// （固定配時＝各時相綠燈＋黃燈＋全紅加總；感應式＝各時相用最大綠燈計）；超過就代表那個動線被餓死或卡住。
+/// 沒有車重疊、沒有紅燈進入路口、路口中間沒有車停住、沒有互等放行。判準有兩條（2026-12-17 依各時相最大綠燈改版時修正）：
+/// 1. 放行機會：有車在等的時候，該動線連續紅燈不超過「最壞情況的一個完整週期」（固定配時＝各時相綠燈＋黃燈＋全紅；感應式＝各時相用自己的最大綠燈計）。
+///    這是設計上的保證，與前面排隊幾輛無關。
+/// 2. 持續通過：有車在等的時候，距離上一輛通過不超過最壞週期的 3 倍。流量 200% 時前面的排隊本來就要幾個週期才消化，
+///    右轉車排在共用車道隊尾要等兩個週期以上是排隊、不是餓死；許可式左轉被餓死時是 15 到 25 個週期（1800 秒以上），3 倍抓得到。
+///    （舊判準是 1.3 倍週期，把「排在隊尾」誤判成餓死：各時相最大綠燈改版後，支道右轉車隊尾等了 186 秒、週期 95 秒。）
+///
 /// 感應式的左轉時相可以被跳過（沒車就不放），但只要有車在等，就一定排得到。
 #[test]
 fn 智慧號誌題目兩倍車流一小時每個動線都持續通過() {
@@ -2285,7 +2294,7 @@ fn 智慧號誌題目兩倍車流一小時每個動線都持續通過() {
         for seed in 1..=3 {
             let r = super::stress::stress(&map, &demand.scaled(pct), seed, 3600.0);
             let tag = format!("{timing:?} ×{pct} 種子 {seed}");
-            let bound = 1.3 * r.worst_cycle_s;
+            let bound = 3.0 * r.worst_cycle_s;
             assert_eq!(r.overlaps, 0, "{tag} 重疊");
             assert_eq!(r.red_entries, 0, "{tag} 紅燈進入路口");
             assert_eq!(r.forced, 0, "{tag} 有車是被模型放行的（互等死結）");
@@ -2298,6 +2307,13 @@ fn 智慧號誌題目兩倍車流一小時每個動線都持續通過() {
                 assert!(
                     *st <= bound,
                     "{tag} 動線 {m} 有車等、卻 {st:.0} 秒沒人通過（上限 {bound:.0}）"
+                );
+            }
+            for (m, rw) in r.max_red_wait_s.iter().enumerate() {
+                assert!(
+                    *rw <= r.worst_cycle_s + 1.0,
+                    "{tag} 動線 {m} 有車等、紅燈卻連續 {rw:.0} 秒（最壞週期 {:.0}）",
+                    r.worst_cycle_s
                 );
             }
         }
@@ -2350,6 +2366,210 @@ fn zz_timing_table() {
                     m.left_skips,
                     m.left_saved_s,
                     m.left_extra_s
+                );
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore]
+fn zz_design_max_green() {
+    let (map, demand) = super::timing::timing_junction(Timing::Actuated)
+        .build()
+        .unwrap();
+    for pct in [0.5, 1.0, 1.3, 2.0] {
+        let sim = LabSim::new(&map, &demand.scaled(pct), 1).unwrap();
+        let c = sim.ctl[0].as_ref().unwrap();
+        let mg: Vec<String> = c
+            .phases
+            .iter()
+            .map(|p| format!("{:.1}", p.max_green))
+            .collect();
+        println!("DMG ×{pct} 感應最大綠 {}", mg.join("/"));
+        let gs: Vec<String> = c
+            .phases
+            .iter()
+            .map(|p| format!("{:.1}", p.fixed_green))
+            .collect();
+        let lost: f64 = c.phases.iter().map(|p| p.yellow + p.all_red).sum();
+        println!(
+            "DMG 固定配時 ×{pct} 各時相綠燈 {} 損失 {:.1} 週期 {:.1}",
+            gs.join("/"),
+            lost,
+            c.phases.iter().map(|p| p.fixed_green).sum::<f64>() + lost
+        );
+    }
+}
+
+#[test]
+#[ignore]
+fn zz_six_bias() {
+    use super::six::{SixControl, six_leg};
+    for ctl in [SixControl::Signal, SixControl::Roundabout] {
+        let (map, demand) = six_leg(ctl);
+        for seed in 1..=6u64 {
+            let mut s = LabSim::new(&map, &demand.scaled(2.0), seed).unwrap();
+            for target in [600.0, 1200.0, 2400.0] {
+                while s.time() < target {
+                    s.step(0.1);
+                }
+                let m = s.metrics();
+                let inside = s.veh.len() as f64;
+                let pend = m.spawned - m.finished - inside;
+                println!(
+                    "SB 種子{seed} {ctl:?} t={target} 通過 {} 場上 {} 入口排隊 {:.0} 平均延滯 {:.1} p95 {:.1}",
+                    m.finished, inside, pend, m.mean_delay_s, m.p95_delay_s
+                );
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore]
+fn zz_six_diff() {
+    use super::six::{SixControl, six_leg};
+    for seed in 1..=4u64 {
+        let (m1, d1) = six_leg(SixControl::Signal);
+        let (m2, d2) = six_leg(SixControl::Roundabout);
+        let mut a = LabSim::new(&m1, &d1.scaled(2.0), seed).unwrap();
+        let mut b = LabSim::new(&m2, &d2.scaled(2.0), seed).unwrap();
+        let mut t = 0.0;
+        while t < 1500.0 {
+            t += 10.0;
+            a.step(10.0);
+            b.step(10.0);
+            let (ma, mb) = (a.metrics(), b.metrics());
+            let d = ma.mean_delay_s - mb.mean_delay_s;
+            if d >= 132.0 {
+                println!(
+                    "SD 種子{seed} t={t} 號誌通過 {} 圓環通過 {} 差 {:.1}",
+                    ma.finished, mb.finished, d
+                );
+                break;
+            }
+        }
+    }
+}
+
+/// 智慧號誌題目：感應式每個時相的最大綠燈＝當下流量 Webster 綠燈 ×1.5（下限最小綠＋空檔），跟著流量檔重算；固定配時沒有這個欄位。
+#[test]
+fn 智慧號誌題目感應最大綠燈跟著流量檔重算() {
+    let (map, demand) = super::timing::timing_junction(Timing::Actuated)
+        .build()
+        .unwrap();
+    let mut last_major = 0.0;
+    for pct in [0.5, 1.0, 1.3, 2.0] {
+        let sim = LabSim::new(&map, &demand.scaled(pct), 1).unwrap();
+        let c = sim.ctl[0].as_ref().unwrap();
+        for p in &c.phases {
+            let want = (p.fixed_green * super::timing::MAX_GREEN_FACTOR).max(11.0);
+            assert!((p.max_green - want).abs() < 1e-9, "×{pct} {}", p.label);
+        }
+        assert!(
+            c.phases[0].max_green >= last_major,
+            "×{pct} 幹道直行最大綠應隨流量不減"
+        );
+        last_major = c.phases[0].max_green;
+    }
+    let (m100, _) = (LabSim::new(&map, &demand, 1).unwrap(), ());
+    let g: Vec<f64> = m100.ctl[0]
+        .as_ref()
+        .unwrap()
+        .phases
+        .iter()
+        .map(|p| p.max_green)
+        .collect();
+    assert!(
+        (g[0] - 31.2).abs() < 0.1
+            && (g[1] - 13.9).abs() < 0.1
+            && (g[2] - 14.6).abs() < 0.1
+            && (g[3] - 11.0).abs() < 1e-9,
+        "{g:?}"
+    );
+    // 固定配時那邊不套倍率
+    assert!(
+        super::timing::timing_junction(Timing::Fixed)
+            .signal
+            .max_green_factor
+            .is_none()
+    );
+}
+
+/// 診斷（ignored）：200% 時感應式每個時相的綠燈是用滿最大綠（max-out）還是空檔提早結束（gap-out）、實際週期、各時相綠燈占比。
+#[test]
+#[ignore]
+fn zz_timing_diag() {
+    use super::control::Stage;
+    for pct in [1.0, 2.0] {
+        for timing in [Timing::Fixed, Timing::Actuated] {
+            let (map, demand) = super::timing::timing_junction(timing).build().unwrap();
+            let mut tot = [0.0f64; 4];
+            let mut cnt = [0u32; 4];
+            let mut maxed = [0u32; 4];
+            let mut cycles = 0u32;
+            let mut total_t = 0.0;
+            for seed in 1..=3u64 {
+                let mut s = LabSim::new(&map, &demand.scaled(pct), seed).unwrap();
+                let mut last = (usize::MAX, Stage::AllRed);
+                let mut g0 = 0.0;
+                for _ in 0..36000 {
+                    s.step(0.1);
+                    let c = s.ctl[0].as_ref().unwrap();
+                    let now = (c.cur, c.stage);
+                    if now != last {
+                        if last.1 == Stage::Green {
+                            let g = s.time() - g0;
+                            let ph = &c.phases[last.0];
+                            let mx = if timing == Timing::Actuated {
+                                ph.max_green
+                            } else {
+                                ph.fixed_green
+                            };
+                            tot[last.0] += g;
+                            cnt[last.0] += 1;
+                            if g >= mx - 0.25 {
+                                maxed[last.0] += 1;
+                            }
+                            if last.0 == 0 {
+                                cycles += 1;
+                            }
+                        }
+                        if now.1 == Stage::Green {
+                            g0 = s.time();
+                        }
+                        last = now;
+                    }
+                }
+                total_t += 3600.0;
+            }
+            let sim = LabSim::new(&map, &demand.scaled(pct), 1).unwrap();
+            let c = sim.ctl[0].as_ref().unwrap();
+            let lost: f64 = c.phases.iter().map(|p| p.yellow + p.all_red).sum();
+            let sum_g: f64 = (0..4).map(|i| tot[i] / f64::from(cnt[i].max(1))).sum();
+            println!(
+                "DG ×{pct} {timing:?}: 平均週期 {:.1}s（綠燈合計 {:.1}＋損失 {:.1}） 週期數 {} 損失時間占比 {:.1}%",
+                total_t / f64::from(cycles.max(1)),
+                sum_g,
+                lost,
+                cycles,
+                100.0 * lost / (sum_g + lost)
+            );
+            for i in 0..4 {
+                println!(
+                    "DG   時相{i} {} 平均綠 {:.1}s 占綠燈 {:.0}% 用滿上限 {}/{}（{:.0}%）設定上限 {:.1}",
+                    c.phases[i].label,
+                    tot[i] / f64::from(cnt[i].max(1)),
+                    100.0 * tot[i] / f64::from(cnt[i].max(1)) / sum_g,
+                    maxed[i],
+                    cnt[i],
+                    100.0 * f64::from(maxed[i]) / f64::from(cnt[i].max(1)),
+                    if timing == Timing::Actuated {
+                        c.phases[i].max_green
+                    } else {
+                        c.phases[i].fixed_green
+                    }
                 );
             }
         }

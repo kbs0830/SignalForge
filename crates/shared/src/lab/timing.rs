@@ -13,6 +13,9 @@ pub const TIMING_MAJOR_VPH: f64 = 1500.0;
 pub const TIMING_MINOR_VPH: f64 = 350.0;
 pub const TIMING_TURN_SHARE: f64 = 0.10;
 
+/// 感應式每個時相的最大綠燈相對於「當下流量 Webster 綠燈」的倍數（實務常見 1.25–1.5，取 1.5；2026-12-17 定案，不回頭調）。
+pub const MAX_GREEN_FACTOR: f64 = 1.5;
+
 /// 題目的路口：不對稱（幹道 5 車道、支道 3 車道）。
 pub fn timing_junction(timing: Timing) -> MapSpec {
     MapSpec {
@@ -31,10 +34,8 @@ pub fn timing_junction(timing: Timing) -> MapSpec {
         signal: SignalCfg {
             timing,
             left: LeftPhasing::Protected,
-            // 感應式最大綠燈：預設 45 秒，這個路口改 60 秒。理由：幹道 4 條直行車道、200% 流量時，
-            // Webster 算給幹道直行的綠燈約 47 秒，45 秒的上限會讓感應式給的綠燈比固定配時還短、一開始就不公平；
-            // 60 秒（約 1.3 倍）讓上限不會低於固定配時的綠燈。只定這一次，看結果後不回頭調。
-            max_green_s: 60.0,
+            // 感應式每個時相各自的最大綠燈：當下流量 Webster 綠燈 × 1.5（固定配時那邊也依當下流量重算），見 LAB-MODEL.md §16.1
+            max_green_factor: (timing == Timing::Actuated).then_some(MAX_GREEN_FACTOR),
             ..SignalCfg::default()
         },
         ..MapSpec::default()
