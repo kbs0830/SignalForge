@@ -159,7 +159,12 @@ pub fn Banners() -> impl IntoView {
                             format!("接近{}，約 {} 秒後到停止線", j.label(), a.approach_s)
                         }
                         Some(j) => format!("目前在{}停止線", j.label()),
-                        None => "目前在連接段上".to_string(),
+                        // 資料還沒到齊（剛派出、還沒進任何路口）不能說成連接段；只有中正一路路線、
+                        // 已經過了一陣子才是真的在連接段上
+                        None if a.direction == Direction::EastWest && a.waited_s > 0 => {
+                            "目前在連接段上".to_string()
+                        }
+                        None => "救護車已出發".to_string(),
                     };
                     let status = if a.prioritized {
                         "號誌正在讓路"
@@ -307,6 +312,14 @@ fn Kpi(
     }
 }
 
+/// 單一路口的平均等待（秒）：切換過情境就是本情境的數字，沒切換過是全部累計。
+fn junction_avg_wait(s: &LiveState, epoch: Option<&crate::epoch::Epoch>, i: usize) -> Option<f64> {
+    match epoch {
+        Some(e) => e.since(s, i).avg_wait_s,
+        None => avg_wait(s.intersections[i].total_wait_s, s.intersections[i].passed),
+    }
+}
+
 /// 兩個路口合起來的平均等待：各路口「通過數 × 平均等待」加總再除以總通過數。
 /// 切換過情境就是本情境的數字，沒切換過是全部累計。
 fn combined_avg_wait(s: &LiveState, epoch: Option<&crate::epoch::Epoch>) -> Option<f64> {
@@ -350,6 +363,16 @@ pub fn KpiBand() -> impl IntoView {
             })
         })
     });
+    // 西側、東側各自的平均等待（和上面的合併數字同一個統計範圍）
+    let avg_split = Signal::derive(move || {
+        live.with(|l| {
+            l.as_ref().map_or(String::new(), |s| {
+                let e = epoch.get();
+                let one = |i: usize| fmt_num(junction_avg_wait(s, e.as_ref(), i), 0);
+                format!("西側 {} 秒・東側 {} 秒", one(0), one(1))
+            })
+        })
+    });
     let link = Signal::derive(move || {
         live.with(|l| {
             l.as_ref().map_or("—".to_string(), |s| {
@@ -383,12 +406,17 @@ pub fn KpiBand() -> impl IntoView {
             <dl class="grid grid-cols-2 gap-x-6 gap-y-5 pt-2 lg:grid-cols-[repeat(5,minmax(0,1fr))_15rem]">
                 <Kpi label="西側排隊" value=q(0) unit="輛" tip="西側路口各進入車道的排隊車輛總數" />
                 <Kpi label="東側排隊" value=q(1) unit="輛" tip="東側路口各進入車道的排隊車輛總數" />
-                <Kpi
-                    label="平均等待"
-                    value=avg
-                    unit="秒"
-                    tip="兩個路口通過車輛的平均等待（模擬秒，不受倍速影響）；切換情境後從切換那一刻重新累計"
-                />
+                <div
+                    class="kpi"
+                    title="兩個路口通過車輛的平均等待（模擬秒，不受倍速影響）；切換情境後從切換那一刻重新累計"
+                >
+                    <dt class="kpi-label">"平均等待"</dt>
+                    <dd>
+                        <span class="kpi-val">{move || avg.get()}</span>
+                        <span class="kpi-unit">"秒"</span>
+                    </dd>
+                    <dd class="kpi-label">{move || avg_split.get()}</dd>
+                </div>
                 <Kpi
                     label="連接段"
                     value=link
@@ -405,7 +433,7 @@ pub fn KpiBand() -> impl IntoView {
                                 .then(|| view! { <span class="kpi-unit text-stop-red">{format!("　現在溢出 {n} 輛")}</span> })
                         }}
                     </dd>
-                    <dd class="kpi-label">"目前設定累計，換配置或情境歸零"</dd>
+                    <dd class="kpi-label">"目前設定累計，換配置、情境或重置車輛歸零"</dd>
                 </div>
                 <div class="kpi col-span-2 lg:col-span-1">
                     <dt class="kpi-label flex flex-wrap items-center justify-between gap-x-3">

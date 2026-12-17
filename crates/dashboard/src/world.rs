@@ -112,10 +112,12 @@ pub fn lane_lat(arm: Arm, lane: usize) -> f64 {
     }
 }
 
-/// 來向可排隊的長度（停止線往後）。
+/// 來向可排隊的長度（停止線往後）。下匝道的排隊沿匝道走到國道橋面邊緣（直線段再接彎道），
+/// 剛好放得下改善後的停等區容量（每車道 18 台）。
 pub const fn arm_len(arm: Arm) -> f64 {
     match arm {
-        Arm::Frontage | Arm::OffRamp => 216.0,
+        Arm::OffRamp => 416.0,
+        Arm::Frontage => 216.0,
         Arm::Eb => 228.0,
         Arm::Wb => 376.0,
     }
@@ -123,11 +125,147 @@ pub const fn arm_len(arm: Arm) -> f64 {
 
 /// 新到的車出現的位置（離停止線的距離）：可見道路邊緣再往外一小段，車子從畫面外開進來。
 /// 連接段來向（Wb）的遠端是上游路口的出口，不在畫面邊緣，仍取排隊長度外一小段。
-pub const fn spawn_s(arm: Arm) -> f64 {
+pub fn spawn_s(arm: Arm) -> f64 {
     match arm {
-        Arm::Frontage | Arm::OffRamp => N_STOP - (WORLD_TOP - 26.0),
+        // 下匝道：從國道橋面底下開出來（沿橋面端點的切線再往外，各車道的出生點都在畫面頂端之外）
+        Arm::OffRamp => RAMP_S0 + ramp_curve().len + 150.0,
+        Arm::Frontage => N_STOP - (WORLD_TOP - 26.0),
         Arm::Eb => EB_STOP + 26.0,
         Arm::Wb => arm_len(Arm::Wb) + 28.0,
+    }
+}
+
+// ---------------------------------------------------------------- 下匝道的彎道
+
+/// 下匝道中心線的貝茲曲線（與 `draw::paint_roads` 畫的路面同一條）：從直線段頂端
+/// （本地座標 `(XW+30, 244)`）彎向右上，在國道橋面邊緣（x≈540）與橋面相接。
+pub const RAMP_BEZIER: [(f64, f64); 4] = [
+    (XW + 30.0, 244.0),
+    (XW + 30.0, 190.0),
+    (470.0, 176.0),
+    (556.0, 164.0),
+];
+/// 下匝道中心線的橫向座標（中間那條車道）。
+pub const RAMP_AXIS_X: f64 = XW + 30.0;
+/// 下匝道直線段的長度：離停止線這麼遠（`s`）以內是直的，之後沿彎道。
+pub const RAMP_S0: f64 = N_STOP - RAMP_BEZIER[0].1;
+
+/// 下匝道彎道的取樣表：每個取樣點是（離彎道起點的弧長、x、y、行駛方向的單位向量、行駛方向的角度）。
+pub struct RampCurve {
+    pts: Vec<(f64, f64, f64, f64, f64, f64)>,
+    /// 彎道全長。
+    pub len: f64,
+}
+
+fn bezier_at(t: f64) -> ((f64, f64), (f64, f64)) {
+    let p = RAMP_BEZIER;
+    let u = 1.0 - t;
+    let (b0, b1, b2, b3) = (u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t);
+    let pos = (
+        b0 * p[0].0 + b1 * p[1].0 + b2 * p[2].0 + b3 * p[3].0,
+        b0 * p[0].1 + b1 * p[1].1 + b2 * p[2].1 + b3 * p[3].1,
+    );
+    let (d0, d1, d2) = (3.0 * u * u, 6.0 * u * t, 3.0 * t * t);
+    let tan = (
+        d0 * (p[1].0 - p[0].0) + d1 * (p[2].0 - p[1].0) + d2 * (p[3].0 - p[2].0),
+        d0 * (p[1].1 - p[0].1) + d1 * (p[2].1 - p[1].1) + d2 * (p[3].1 - p[2].1),
+    );
+    (pos, tan)
+}
+
+/// 彎道取樣表（算一次）。
+pub fn ramp_curve() -> &'static RampCurve {
+    static CURVE: std::sync::OnceLock<RampCurve> = std::sync::OnceLock::new();
+    CURVE.get_or_init(|| {
+        const N: usize = 240;
+        let mut pts = Vec::with_capacity(N + 1);
+        let mut acc = 0.0;
+        let mut prev = bezier_at(0.0).0;
+        for i in 0..=N {
+            let (pos, tan) = bezier_at(i as f64 / N as f64);
+            acc += (pos.0 - prev.0).hypot(pos.1 - prev.1);
+            prev = pos;
+            // 車從橋面往停止線開：行駛方向與貝茲曲線的方向相反
+            let n = tan.0.hypot(tan.1).max(1e-9);
+            let (dx, dy) = (-tan.0 / n, -tan.1 / n);
+            pts.push((acc, pos.0, pos.1, dx, dy, dy.atan2(dx)));
+        }
+        RampCurve { len: acc, pts }
+    })
+}
+
+impl RampCurve {
+    /// 在偏離中心線 `off`（正＝車道 0 那一側）的車道上，離彎道起點 `rel` 處的位置與行駛方向。
+    ///
+    /// 偏離中心線的車道在彎道上走的路程和中心線不一樣長（內側短、外側長），
+    /// 所以 `rel` 是沿「這條車道自己」量的距離：這樣不論哪條車道，相鄰兩個車位的實際距離都一樣。
+    /// 超出橋面端點的部分沿端點的切線延伸。
+    fn lane_at(&self, rel: f64, off: f64) -> (f64, f64, f64, f64) {
+        let h0 = self.pts[0].5;
+        // 車道自己的弧長：u − off·(航向變化)；off·h' < 1（曲率半徑大於偏移量）所以單調遞增
+        let along = |p: &(f64, f64, f64, f64, f64, f64)| p.0 - off * (p.5 - h0);
+        let last = self.pts[self.pts.len() - 1];
+        let end = along(&last);
+        let place = |p: &(f64, f64, f64, f64, f64, f64), e: f64| {
+            // 路面法線：行駛方向 (dx, dy) 往 (dy, −dx) 偏
+            (
+                p.1 + p.4 * off - p.3 * e,
+                p.2 - p.3 * off - p.4 * e,
+                p.3,
+                p.4,
+            )
+        };
+        if rel >= end {
+            // 橋面端點之外（在橋面底下，新車從這裡開進來）：沿端點的切線往外延伸
+            return place(&last, rel - end);
+        }
+        if rel <= 0.0 {
+            return place(&self.pts[0], rel);
+        }
+        let i = self
+            .pts
+            .partition_point(|p| along(p) < rel)
+            .clamp(1, self.pts.len() - 1);
+        let (a, b) = (self.pts[i - 1], self.pts[i]);
+        let t = ((rel - along(&a)) / (along(&b) - along(&a)).max(1e-9)).clamp(0.0, 1.0);
+        let mix = (
+            a.0 + (b.0 - a.0) * t,
+            a.1 + (b.1 - a.1) * t,
+            a.2 + (b.2 - a.2) * t,
+            a.3 + (b.3 - a.3) * t,
+            a.4 + (b.4 - a.4) * t,
+            a.5 + (b.5 - a.5) * t,
+        );
+        let n = mix.3.hypot(mix.4).max(1e-9);
+        place(&(mix.0, mix.1, mix.2, mix.3 / n, mix.4 / n, mix.5), 0.0)
+    }
+}
+
+/// 排隊車（任一來向）在本地座標的位置與朝向：離停止線 `s`、橫向座標 `lat`。
+/// 下匝道超過直線段後沿彎道走（橫向位移改成沿路面法線），其餘來向都是直的。
+pub fn queue_xy(arm: Arm, lat: f64, s: f64) -> (f64, f64, f64) {
+    match arm {
+        Arm::OffRamp if s > RAMP_S0 => {
+            let (x, y, dx, dy) = ramp_curve().lane_at(s - RAMP_S0, lat - RAMP_AXIS_X);
+            (x, y, dy.atan2(dx))
+        }
+        Arm::Frontage | Arm::OffRamp => (lat, N_STOP - s, FRAC_PI_2),
+        Arm::Eb => (EB_STOP - s, lat, 0.0),
+        Arm::Wb => (WB_STOP + s, lat, PI),
+    }
+}
+
+/// 下匝道停等區的末端（離停止線的距離 `s`）：每車道可停 `cap` 台，車位以 `PITCH` 排。
+pub fn ramp_storage_end_s(cap: u32) -> f64 {
+    SLOT0 - PITCH / 2.0 + f64::from(cap) * PITCH
+}
+
+/// 救護車接近階段的起點（離停止線的距離）：路線在畫面上的起點。
+/// 下匝道是匝道從橋面底下露出來的地方，其餘來向是畫面邊緣的出生點。
+pub fn approach_from_s(arm: Arm) -> f64 {
+    match arm {
+        Arm::OffRamp => RAMP_S0 + ramp_curve().len + 10.0,
+        _ => spawn_s(arm),
     }
 }
 
@@ -196,6 +334,8 @@ pub struct Path {
     pub turn_end: f64,
     /// 軌跡編號（來向、車道、去向、配置），讓兩條軌跡的衝突關係可以快取。
     pub key: u32,
+    /// 下匝道的軌跡：起點往回（`d < 0`）要沿匝道的彎道延伸，這是車道的橫向座標；其餘軌跡是 `None`。
+    ramp_lat: Option<f64>,
 }
 
 impl Path {
@@ -213,6 +353,7 @@ impl Path {
             len: acc,
             turn_end: acc * turn_end_frac,
             key: 0,
+            ramp_lat: None,
         }
     }
 
@@ -235,10 +376,14 @@ impl Path {
 }
 
 impl Path {
-    /// 同 `at`，但 `d < 0`（還在起點後面的車道上）時沿第一段往回延伸，不夾在起點。
+    /// 同 `at`，但 `d < 0`（還在起點後面的車道上）時沿車道往回延伸，不夾在起點
+    /// （下匝道沿它的彎道，其餘沿第一段的直線）。
     pub fn at_ext(&self, d: f64) -> (f64, f64, f64) {
         if d >= 0.0 {
             return self.at(d);
+        }
+        if let Some(lat) = self.ramp_lat {
+            return queue_xy(Arm::OffRamp, lat, SLOT0 - d);
         }
         let (x, y, h) = self.at(0.0);
         (x + d * h.cos(), y + d * h.sin(), h)
@@ -384,7 +529,11 @@ pub fn build_path(arm: Arm, lane: usize, dest: Dest, after: bool) -> Path {
             }
         }
     }
-    Path::new(b.pts, turn_end)
+    let mut path = Path::new(b.pts, turn_end);
+    if arm == Arm::OffRamp {
+        path.ramp_lat = Some(la);
+    }
+    path
 }
 
 /// 導引線／車輛用的顏色對應（避開號誌紅綠）：右轉中正一路＝藍 #114B9B、直行上匝道＝黃 #F4B400、
@@ -491,6 +640,55 @@ mod tests {
             assert!(lane_cap(local) >= 8);
         }
         assert!(lane_cap(Arm::Wb) > lane_cap(Arm::Frontage));
+    }
+
+    #[test]
+    fn 下匝道排隊座標_直線與彎道銜接_各車道車位等距() {
+        // 直線段與彎道交界處位置、朝向連續
+        for lat in [
+            lane_lat(Arm::OffRamp, 0),
+            lane_lat(Arm::OffRamp, 1),
+            lane_lat(Arm::OffRamp, 2),
+        ] {
+            let a = queue_xy(Arm::OffRamp, lat, RAMP_S0 - 0.01);
+            let b = queue_xy(Arm::OffRamp, lat, RAMP_S0 + 0.01);
+            assert!((a.0 - b.0).hypot(a.1 - b.1) < 0.1, "{lat}: {a:?} {b:?}");
+            assert!((a.2 - b.2).abs() < 0.01);
+            // 相鄰兩個車位的實際距離（含彎道上內外側）都比車長大、不會比車位間距小太多
+            let mut prev = queue_xy(Arm::OffRamp, lat, slot_s(0));
+            for k in 1..lane_cap(Arm::OffRamp) {
+                let p = queue_xy(Arm::OffRamp, lat, slot_s(k));
+                let d = (p.0 - prev.0).hypot(p.1 - prev.1);
+                assert!(
+                    d > CAR_L + 2.0 && d < PITCH + 1.0,
+                    "lat {lat} 車位 {k} 間距 {d}"
+                );
+                prev = p;
+            }
+        }
+    }
+
+    #[test]
+    fn 下匝道出生點在畫面之外_最後一個車位在橋面邊緣() {
+        for lane in 0..3 {
+            let (x, y, _) = queue_xy(
+                Arm::OffRamp,
+                lane_lat(Arm::OffRamp, lane),
+                spawn_s(Arm::OffRamp),
+            );
+            assert!(
+                y < WORLD_TOP || x > WORLD_W,
+                "車道 {lane} 出生點 ({x:.0},{y:.0}) 在畫面內"
+            );
+        }
+        // 改善後容量 18 台：最後一個車位的中心離橋面邊緣（x=540）不到一個車長
+        let last = lane_cap(Arm::OffRamp) - 1;
+        let (x, _, _) = queue_xy(Arm::OffRamp, RAMP_AXIS_X, slot_s(last));
+        assert!((x - 540.0).abs() < 25.0, "{x}");
+        // 停等區末端隨容量變長：現況（9）在直線段尾端，改善後（18）在橋面邊緣
+        assert!(ramp_storage_end_s(9) < RAMP_S0 + 10.0);
+        assert!(ramp_storage_end_s(18) > ramp_storage_end_s(9) + 8.0 * PITCH);
+        assert_eq!(lane_cap(Arm::OffRamp), 18);
     }
 
     #[test]
