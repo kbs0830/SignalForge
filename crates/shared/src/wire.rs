@@ -1,4 +1,4 @@
-//! 感知層（Pi）與運算層（controller）之間交換的訊息（協定版本 [`PROTO_VER`] ＝ 4）。
+//! 感知層（Pi）與運算層（controller）之間交換的訊息（協定版本 [`PROTO_VER`] ＝ 5）。
 //!
 //! 連線永遠由 Pi 發起：Pi 上報，controller 在同一筆回應裡帶回兩個路口各自的燈號與指令。
 //! 這些型別以 CBOR（整數鍵的 map、小整數、陣列）編碼，經 CoAP over DTLS 1.3 傳送；HTTP API 仍用 serde JSON。
@@ -8,7 +8,7 @@
 //! 每種上行／下行 payload 都帶 `proto_ver` 欄位（固定用編號 [`PROTO_VER_KEY`]）。
 //! 這次是不相容改版（單一路口 → 交流道），所有欄位重新編號。**解碼一律走 [`decode_report`]、
 //! [`decode_ack`]、[`decode_event`]、[`decode_health`]**：它們先在不解析內容的情況下偵測版本，
-//! 版本不是 4（含沒有這個欄位的舊格式，視為版本 0）就回 [`WireError::UnsupportedVersion`]，
+//! 版本不是 5（含沒有這個欄位的舊格式，視為版本 0）就回 [`WireError::UnsupportedVersion`]，
 //! 不會把舊格式或未來格式解成錯誤的資料。
 //!
 //! 倍速欄位 `ReportAck.speed` 也是同版本內往後加（編號 5）：舊版回應沒有它就解成 1，非法值一律當 1。
@@ -24,6 +24,10 @@
 //! （[`HealthReport::ramp_storage_per_lane_before`] 等）。時相表與救護車階段的語意變了，所以不相容：
 //! 新舊執行檔連不上，而不是悄悄算錯。下匝道溢出（回堵到國道）由 controller 用各車道排隊自己算，不另外上報。
 //!
+//! 版本 5：車道表照交通局圖面改了（W.Eb 5 條、平面側車道 4 條、E.Wb 4 條，下匝道多一個左轉動線），
+//! 各路口回報的車道陣列長度（[`lane_slots`]）與路線類別（[`crate::geo::RouteClass`] 多兩種）都變了，
+//! 新舊執行檔的車道對不起來，所以不相容：**感知層（樹莓派）要跟 controller 一起換**。
+//!
 //! 欄位與 variant 的 `#[n(..)]` 編號就是線上格式：同一版本內新增欄位只能往後加編號，不可重用或改號。
 
 use std::fmt;
@@ -38,7 +42,7 @@ use crate::traffic::TrafficSettings;
 use crate::types::{Direction, JunctionSignal, Scenario, normalize_speed};
 
 /// 協定版本。不相容改版時加一。
-pub const PROTO_VER: u8 = 4;
+pub const PROTO_VER: u8 = 5;
 
 /// `proto_ver` 欄位在 map 裡的編號（所有 payload 共用；舊版沒有使用這個編號）。
 pub const PROTO_VER_KEY: u64 = 23;
@@ -884,7 +888,7 @@ mod tests {
 
     #[test]
     fn 其他版本被拒_包含內容形狀完全不同的未來格式() {
-        for bad in [0u8, 1, 2, 3, 5, 255] {
+        for bad in [0u8, 1, 2, 3, 4, 255] {
             let mut r = sample_report();
             r.proto_ver = bad;
             assert_eq!(
@@ -901,15 +905,15 @@ mod tests {
                 Err(WireError::UnsupportedVersion { got, .. }) if got == u64::from(bad)
             ));
         }
-        // 版本 5（未來）且其他欄位的型別跟現在完全不同：仍然先回版本錯誤，而不是解碼錯誤
-        // { 0: "future", 23: 5 }
+        // 版本 6（未來）且其他欄位的型別跟現在完全不同：仍然先回版本錯誤，而不是解碼錯誤
+        // { 0: "future", 23: 6 }
         let mut future = vec![0xa2, 0x00, 0x66];
         future.extend_from_slice(b"future");
-        future.extend_from_slice(&[0x17, 0x05]);
+        future.extend_from_slice(&[0x17, 0x06]);
         assert_eq!(
             decode_report(&future),
             Err(WireError::UnsupportedVersion {
-                got: 5,
+                got: 6,
                 want: PROTO_VER
             })
         );
@@ -955,13 +959,13 @@ mod tests {
     fn 車道存取函式() {
         let mut r = sample_report();
         let off = lane_offset(Junction::W, Arm::Frontage);
-        assert_eq!(off, 4 + 3);
-        assert_eq!(lane_slots(Junction::W), 13);
+        assert_eq!(off, 5 + 3);
+        assert_eq!(lane_slots(Junction::W), 15);
         r.junctions[0].lane_queues[off + 1] = 5;
         r.junctions[0].lane_queues[off] = 2;
         r.junctions[0].lane_heads[off + 1] = Dest::pack([Dest::OnRamp, Dest::Surface]);
         assert_eq!(r.lane_queue(Junction::W, Arm::Frontage, 1), 5);
-        assert_eq!(r.lane_queue(Junction::W, Arm::Frontage, 3), 0, "超出車道數");
+        assert_eq!(r.lane_queue(Junction::W, Arm::Frontage, 4), 0, "超出車道數");
         assert_eq!(r.arm_queue(Junction::W, Arm::Frontage), 7);
         assert_eq!(r.critical_queue(Junction::W, Arm::Frontage), 5);
         assert_eq!(r.queue_len(Junction::W), 3 + 7);
@@ -1148,7 +1152,7 @@ mod tests {
             0x01, 0x01, //   1: junction = E(1),
             0x02, 0x07, //   2: waited_s = 7,
             0x03, 0xf5, //   3: is_final = true }
-            0x17, 0x04, // 23: proto_ver = 4
+            0x17, 0x05, // 23: proto_ver = 5
         ];
         assert_eq!(to_vec(&ev), expected);
         assert_eq!(decode_event(expected).unwrap(), ev);
@@ -1158,7 +1162,7 @@ mod tests {
     fn 未知欄位會被忽略以便同版本內加欄位() {
         // 多塞一個編號 9 的欄位，仍應能解
         let bytes: &[u8] = &[
-            0xa5, 0x00, 0x01, 0x01, 0x01, 0x02, 0x82, 0x00, 0xa0, 0x09, 0x00, 0x17, 0x04,
+            0xa5, 0x00, 0x01, 0x01, 0x01, 0x02, 0x82, 0x00, 0xa0, 0x09, 0x00, 0x17, 0x05,
         ];
         let ev = decode_event(bytes).unwrap();
         assert_eq!(ev.event, SensorEvent::PedestrianButton);

@@ -491,7 +491,7 @@ mod tests {
             Some(18),
             "改善後：拉長成 18 台"
         );
-        assert_eq!(before.fixed.avg_wait_by_route.len(), 12);
+        assert_eq!(before.fixed.avg_wait_by_route.len(), 14);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

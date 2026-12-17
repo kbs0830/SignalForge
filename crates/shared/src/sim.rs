@@ -55,8 +55,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::geo::{
     Arm, ArmSet, Dest, ENTRY_POINTS, Junction, LINK_LANES, Layout, Link, MoveSet, RouteClass,
-    crossing_partner, entry_index, is_crossing, is_right_merge, lane_count, lane_dests, lanes_for,
-    leads_to_link, phases, primary_lanes, route_class,
+    crossing_partner, demand_lanes, entry_index, is_crossing, is_right_merge, lane_count,
+    lane_dests, lanes_for, leads_to_link, phases, primary_lanes, route_class,
 };
 use crate::rng::SimRng;
 use crate::traffic::TrafficSettings;
@@ -96,7 +96,12 @@ pub struct SimConfig {
     /// 平面側車道不上國道的車裡，右轉的占比（0–1），其餘往平面道路。預設 0.2（即 75／5／20）。
     pub frontage_rest_right_share: f64,
     /// 中正一路進入（W.Eb、E.Wb）與連接段過來的車，轉向平面道路的比例（0–1），其餘直行。
+    /// 照交通局圖面，E.Wb 禁止左右轉（全部直行），所以這個比例只用在 W.Eb（右轉）與連接段來向（左轉）。
     pub eb_turn_share: f64,
+    /// 下匝道直左車道的左轉比例（0–1）：從下匝道左轉、往連接段方向匯入中正一路的車占下匝道車流的比例。
+    /// **假設值**（沒有現場量測）：圖面標示下匝道有「直左」車道，取保守的 12%；
+    /// 從直行平面道路的部分扣掉，右轉比例（`offramp_right_pct`）照使用者設定不動。
+    pub offramp_left_share: f64,
     /// 車道配置（現況／改善後）。
     pub layout: Layout,
     /// 行人觸動停止右轉動線的秒數（模擬核心不用，由 controller 計時後以 `ped_hold` 下行；放在這裡讓兩邊共用同一個值）。
@@ -130,6 +135,7 @@ impl Default for SimConfig {
             frontage_onramp_pct: 75,
             frontage_rest_right_share: 0.2,
             eb_turn_share: 0.15,
+            offramp_left_share: 0.12,
             layout: Layout::After,
             ped_hold_s: 12,
             link_travel_s: 8,
@@ -174,6 +180,7 @@ impl SimConfig {
         for (name, v) in [
             ("frontage_rest_right_share", self.frontage_rest_right_share),
             ("eb_turn_share", self.eb_turn_share),
+            ("offramp_left_share", self.offramp_left_share),
         ] {
             if !v.is_finite() || !(0.0..=1.0).contains(&v) {
                 return Err(format!("{name} 必須在 0–1 之間（目前 {v}）"));
@@ -261,6 +268,8 @@ impl SimConfig {
     /// 某來向的車抽到各去向的機率（加總為 1）。適用進入點，也適用連接段供車的來向（W.Wb、E.Eb）。
     pub fn route_probs(&self, junction: Junction, arm: Arm) -> Vec<(Dest, f64)> {
         match arm {
+            // E.Wb 禁止左右轉：全部直行（車道表也只有直行）
+            Arm::Wb if junction == Junction::E => vec![(Dest::West, 1.0)],
             Arm::Eb | Arm::Wb => {
                 let straight = if arm == Arm::Eb {
                     Dest::East
@@ -274,7 +283,13 @@ impl SimConfig {
             }
             Arm::OffRamp => {
                 let right = f64::from(self.offramp_right_pct) / 100.0;
-                vec![(junction.right_out(), right), (Dest::Surface, 1.0 - right)]
+                // 左轉從直行的部分扣；右轉比例已占滿時，左轉也不能超出剩下的
+                let left = self.offramp_left_share.min(1.0 - right).max(0.0);
+                vec![
+                    (junction.right_out(), right),
+                    (junction.link_dest(), left),
+                    (Dest::Surface, (1.0 - right - left).max(0.0)),
+                ]
             }
             Arm::Frontage => {
                 let on = f64::from(self.frontage_onramp_pct) / 100.0;
@@ -285,6 +300,18 @@ impl SimConfig {
                     (Dest::Surface, rest * (1.0 - self.frontage_rest_right_share)),
                 ]
             }
+        }
+    }
+
+    /// 某進入點的到達量要不要打折：E.Wb 禁止左右轉，原本會在這個進入點右轉的 `eb_turn_share` 不會從這裡進來
+    /// （禁止轉彎的車改走別條路，不是被迫直行進連接段），所以到達率只剩直行的部分。
+    /// **假設**：另一種讀法是這些車硬走直行，會讓西行連接段多 15%，在尖峰會把 W.Wb 擠爆
+    /// （現況尖峰 1 小時：智慧 343／固定 272 台，原本 67–145／59–97），見交付說明。
+    pub fn entry_share(&self, junction: Junction, arm: Arm) -> f64 {
+        if junction == Junction::E && arm == Arm::Wb {
+            1.0 - self.eb_turn_share
+        } else {
+            1.0
         }
     }
 
@@ -790,7 +817,7 @@ impl Interchange {
         }
         std::array::from_fn(|i| {
             let (j, a) = ENTRY_POINTS[i];
-            per_lane[i] * lane_count(j, a) as f64 * self.cfg.volume
+            per_lane[i] * demand_lanes(j, a) as f64 * self.cfg.entry_share(j, a) * self.cfg.volume
         })
     }
 
@@ -1345,15 +1372,17 @@ mod tests {
     }
 
     #[test]
-    fn 到達率等於每車道率乘車道數乘倍率() {
+    fn 到達率等於每車道率乘基準車道數乘倍率() {
         let s = sim(1, Scenario::PeakAsymmetric);
-        // 順序：W.Eb(4 車道)、W.Frontage(3)、W.OffRamp(3)、E.Wb(4)、E.Frontage(3)、E.OffRamp(3)
+        // 順序：W.Eb、W.Frontage、W.OffRamp、E.Wb、E.Frontage、E.OffRamp。
+        // 基準車道數是照圖面調整車道之前的 4／3／3／4／3／3（整個來向的需求量不跟著車道數變）；
+        // E.Wb 禁止左右轉，原本會右轉的 15% 不從這裡進來
         let r = s.arrival_rates();
         let expect = [
             0.0782 * 4.0,
             0.0782 * 3.0,
             0.0938 * 3.0,
-            0.0782 * 4.0,
+            0.0782 * 4.0 * (1.0 - 0.15),
             0.0391 * 3.0,
             0.0469 * 3.0,
         ];
@@ -1422,7 +1451,11 @@ mod tests {
         close(frac(Junction::W, Arm::Frontage, Dest::Surface), 0.20);
         close(frac(Junction::E, Arm::Frontage, Dest::East), 0.05);
         close(frac(Junction::W, Arm::Eb, Dest::Surface), 0.15);
-        close(frac(Junction::E, Arm::Wb, Dest::Surface), 0.15);
+        // E.Wb 禁止左右轉：全部直行；下匝道直左車道的左轉比例是假設值 12%（從直行的部分扣）
+        close(frac(Junction::E, Arm::Wb, Dest::West), 1.0);
+        close(frac(Junction::W, Arm::OffRamp, Dest::East), 0.12);
+        close(frac(Junction::E, Arm::OffRamp, Dest::West), 0.12);
+        close(frac(Junction::W, Arm::OffRamp, Dest::Surface), 0.28);
         // 連接段過來的車在下游路口也用同一比例
         let down_total: u32 = Dest::ALL
             .iter()
@@ -1447,13 +1480,15 @@ mod tests {
         }
         assert_eq!(
             s.lane_queues(Junction::W)[Arm::Eb.index()],
-            vec![1, 1, 1, 1]
+            vec![2, 1, 1, 0, 0]
         );
-        // 往平面道路只能走最右車道
+        // 往平面道路（右轉）只能走最右兩條右轉專用車道，輪流排
+        s.place(Junction::W, Arm::Eb, Dest::Surface);
+        s.place(Junction::W, Arm::Eb, Dest::Surface);
         s.place(Junction::W, Arm::Eb, Dest::Surface);
         assert_eq!(
             s.lane_queues(Junction::W)[Arm::Eb.index()],
-            vec![1, 1, 1, 2]
+            vec![2, 1, 1, 2, 1]
         );
         // 下匝道往西：L1、L2 輪流
         for _ in 0..3 {
@@ -1585,14 +1620,15 @@ mod tests {
     fn 右轉匯入間隔_現況三秒_改善後兩秒() {
         let measure = |layout| {
             let mut s = empty(cfg_layout(layout));
-            for _ in 0..4 {
-                s.place(Junction::W, Arm::Frontage, Dest::West); // 平面側車道右轉：非交織動線
+            // 平面側車道右轉：非交織動線。右轉有兩條車道，8 台輪流排，每條車道 4 台
+            for _ in 0..8 {
+                s.place(Junction::W, Arm::Frontage, Dest::West);
             }
             let outs = run(&mut s, 14, |_| [rel(&[Arm::Frontage]), ReleaseSignal::NONE]);
-            departure_times(&outs, Junction::W, Arm::Frontage, Dest::West)
+            per_lane_times(&outs, Junction::W, Arm::Frontage, Dest::West)
         };
-        assert_eq!(measure(Layout::Before), vec![2, 5, 8, 11]);
-        assert_eq!(measure(Layout::After), vec![1, 3, 5, 7]);
+        assert_eq!(measure(Layout::Before), vec![vec![2, 5, 8, 11]; 2]);
+        assert_eq!(measure(Layout::After), vec![vec![1, 3, 5, 7]; 2]);
 
         // E 路口同樣規則（右轉往東）
         let mut s = empty(cfg_layout(Layout::Before));
@@ -1740,7 +1776,7 @@ mod tests {
             s.place(Junction::E, Arm::Eb, Dest::East);
         }
         assert!(s.link_full(Link::Eastbound));
-        // W.Eb 四條車道各一台往東；再加一台往平面道路（只能走最右車道 L3，排在往東的那台後面）
+        // W.Eb 往東 4 台排在三條直行車道（[2, 1, 1]）；再加一台右轉往平面道路（右轉專用車道 L3，不被往東的車擋住）
         for _ in 0..4 {
             s.place(Junction::W, Arm::Eb, Dest::East);
         }
@@ -1766,13 +1802,17 @@ mod tests {
             .flat_map(|o| &o.departures)
             .filter(|d| d.junction == Junction::W)
             .collect();
-        assert_eq!(w_deps.len(), 1, "只有平面側車道那台走得掉");
-        assert_eq!(w_deps[0].arm, Arm::Frontage);
+        assert_eq!(
+            w_deps.len(),
+            2,
+            "只有平面側車道那台與右轉專用車道那台走得掉"
+        );
+        assert!(w_deps.iter().all(|d| d.dest == Dest::Surface));
         assert_eq!(s.link_in_transit(Link::Eastbound), 0);
-        // FIFO：L3 的往平面道路那台被前面往東的車擋住，也沒走
+        // 往東的四台全被擋住（直行車道各自 FIFO）；右轉專用車道不受連接段滿載影響
         assert_eq!(
             s.lane_queues(Junction::W)[Arm::Eb.index()],
-            vec![1, 1, 1, 2]
+            vec![2, 1, 1, 0, 0]
         );
 
         // E 放行後占用降下來，W.Eb 的車才走
@@ -1782,13 +1822,13 @@ mod tests {
             .flat_map(|o| &o.departures)
             .filter(|d| d.junction == Junction::W)
             .count();
-        assert_eq!(w_after, 5, "E 排隊消化後 W.Eb 五台全數放行");
+        assert_eq!(w_after, 4, "E 排隊消化後 W.Eb 往東四台全數放行");
         assert!(s.link_full_seconds(Link::Eastbound) >= 10);
     }
 
     #[test]
     fn 連接段滿載時不通往連接段的車道照放() {
-        // 往平面道路的車排在 W.Eb 的 L3 隊首：滿載時照走
+        // 往平面道路（右轉）的車排在 W.Eb 的右轉專用車道隊首：滿載時照走
         let mut s = empty(SimConfig::default());
         for _ in 0..27 {
             s.place(Junction::E, Arm::Eb, Dest::East);
@@ -2200,7 +2240,7 @@ mod tests {
         for _ in 0..27 {
             s.place(Junction::E, Arm::Eb, Dest::East);
         }
-        // W.Eb：往平面道路只能走 L3，先放 3 台；再放往東的 4 台（L0、L1、L2 各 1，第 4 台回到 L0）
+        // W.Eb：往平面道路（右轉）走 L3、L4，先放 3 台；再放往東的 4 台（L0、L1、L2 各 1，第 4 台回到 L0）
         for _ in 0..3 {
             s.place(Junction::W, Arm::Eb, Dest::Surface);
         }
@@ -2209,10 +2249,10 @@ mod tests {
         }
         assert_eq!(
             s.lane_queues(Junction::W)[Arm::Eb.index()],
-            vec![2, 1, 1, 3]
+            vec![2, 1, 1, 2, 1]
         );
-        // L0–L2 隊首往東（被擋）不算；L3 隊首往平面道路，3 台照算
-        assert_eq!(s.phase_demands(Junction::W, Layout::Before)[2], 3);
+        // L0–L2 隊首往東（被擋）不算；右轉專用車道 L3 排 2 台、L4 排 1 台，取最長的 2
+        assert_eq!(s.phase_demands(Junction::W, Layout::Before)[2], 2);
     }
 
     // ---- 動線級放行（左轉專用時相與右轉箭頭）----
@@ -2264,19 +2304,19 @@ mod tests {
     #[test]
     fn 混合車道隊首的動線沒放行_整條車道被擋() {
         let mut s = empty(cfg_layout(Layout::After));
-        // 平面側車道 L2 能走往平面道路與右轉往西：前面兩台往平面道路（L1、L2 各一），L2 後面再排一台右轉
+        // 平面側車道 L2 能走往平面道路與右轉往西（L3 是右轉專用）：
+        // 前面兩台往平面道路（L1、L2 各一），再兩台右轉：第一台去較短的 L3、第二台排在 L2 的往平面道路那台後面
         s.place(Junction::W, Arm::Frontage, Dest::Surface);
         s.place(Junction::W, Arm::Frontage, Dest::Surface);
         s.place(Junction::W, Arm::Frontage, Dest::West);
+        s.place(Junction::W, Arm::Frontage, Dest::West);
         let lanes = s.lane_queues(Junction::W)[Arm::Frontage.index()].clone();
-        assert_eq!(lanes, vec![0, 1, 2]);
-        // left 時相只放行右轉，L2 隊首要往平面道路：後面那台右轉被擋住
+        assert_eq!(lanes, vec![0, 1, 2, 1]);
+        // left 時相只放行右轉：L3 的右轉走得掉，L2 隊首要往平面道路，後面那台右轉被擋住
         let outs = run(&mut s, 12, |_| w_phase(Layout::After, 1));
-        assert!(
-            departure_times(&outs, Junction::W, Arm::Frontage, Dest::West).is_empty(),
-            "被前車擋住的右轉不能走"
-        );
-        // frontage 時相：前車先走，右轉跟著走
+        let by_lane = per_lane_times(&outs, Junction::W, Arm::Frontage, Dest::West);
+        assert_eq!(by_lane.len(), 1, "只有 L3 的右轉能走，L2 被前車擋住");
+        // frontage 時相：前車先走，L2 的右轉跟著走
         let outs = run(&mut s, 12, |_| w_phase(Layout::After, 2));
         assert_eq!(
             departure_times(&outs, Junction::W, Arm::Frontage, Dest::West).len(),
@@ -2483,7 +2523,10 @@ mod tests {
         green_s: u32,
     ) -> f64 {
         let idx = entry_index(j, arm).unwrap();
-        let rate = scenario.base_rates()[idx] * lane_count(j, arm) as f64 * cfg.volume;
+        let rate = scenario.base_rates()[idx]
+            * demand_lanes(j, arm) as f64
+            * cfg.entry_share(j, arm)
+            * cfg.volume;
         let p = cfg
             .route_probs(j, arm)
             .into_iter()

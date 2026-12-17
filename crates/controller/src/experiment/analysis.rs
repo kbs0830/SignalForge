@@ -223,7 +223,7 @@ fn metrics(conn: &Connection, mode: Mode) -> Result<ModeMetrics> {
         .collect::<std::result::Result<Vec<_>, _>>()
         .context("讀取等待分布")?;
 
-    // 依路線類別的平均等待（只算已離開系統的一般車輛）；12 類都列，沒有車的 n = 0、平均 None
+    // 依路線類別的平均等待（只算已離開系統的一般車輛）；14 類都列，沒有車的 n = 0、平均 None
     let mut stmt = conn
         .prepare(&format!(
             "SELECT route_class, count(wait_s), avg(wait_s) FROM vehicles
@@ -430,7 +430,7 @@ mod tests {
         assert_eq!(sql.ambulances_passed, rust.ambulances_passed);
         assert_close(sql.ambulance_avg_s, rust.ambulance_avg_s, "救護車平均");
         assert_eq!(sql.ambulance_max_s, rust.ambulance_max_s);
-        assert_eq!(sql.avg_wait_by_route.len(), 12);
+        assert_eq!(sql.avg_wait_by_route.len(), 14);
         assert_eq!(sql.avg_wait_by_route.len(), rust.avg_wait_by_route.len());
         for (a, b) in sql.avg_wait_by_route.iter().zip(&rust.avg_wait_by_route) {
             assert_eq!((a.class, a.n, &a.label), (b.class, b.n, &b.label));

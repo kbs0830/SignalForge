@@ -915,7 +915,7 @@ mod tests {
     fn 路線類別的平均等待_有車的類別有數字_沒車的是_none() {
         let result = run(&req(Scenario::PeakAsymmetric, 20261222, 600, 120));
         let m = compute_metrics(&result.fixed);
-        assert_eq!(m.avg_wait_by_route.len(), 12);
+        assert_eq!(m.avg_wait_by_route.len(), 14);
         for rw in &m.avg_wait_by_route {
             assert_eq!(rw.label, rw.class.label());
             assert_eq!(rw.avg_wait_s.is_some(), rw.n > 0, "{:?}", rw.class);
@@ -1056,7 +1056,7 @@ mod tests {
             (by(RouteClass::EWb).n, by(RouteClass::EWb).avg_wait_s),
             (0, None)
         );
-        assert_eq!(m.avg_wait_by_route.len(), 12);
+        assert_eq!(m.avg_wait_by_route.len(), 14);
     }
 
     #[test]

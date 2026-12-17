@@ -595,7 +595,8 @@ pub fn primary_lanes(junction: Junction, phase: &PhaseDef) -> Vec<(Arm, usize)> 
 
 // ---- 動線衝突 ----
 
-/// 左轉動線：被連接段供車的來向往平面道路。
+/// 左轉動線：被連接段供車的來向往平面道路（左轉專用時相放行的那一條）。
+/// 下匝道直左車道的左轉不在這裡：它和下匝道的直行同一個時相放行，衝突判斷走 [`is_side_through`]。
 pub fn is_left_turn(junction: Junction, arm: Arm, dest: Dest) -> bool {
     arm == junction.link_fed_arm() && dest == Dest::Surface
 }
@@ -770,38 +771,44 @@ pub fn head_aspect(
 
 type Lanes = &'static [&'static [Dest]];
 
+// 車道表依「高雄市政府交通局公開的現況分析圖與改善構想圖」的車道配置標示（2026-12 對照）。
+// 圖面著作權屬高雄市政府交通局：只當參考，沒有複製進本專案；畫面是自己重畫的示意圖。
+// 圖上看不清楚或標示互相矛盾的部分沒有改（見 docs/ISSUES-LOG 與交付說明），機車道只畫、不模擬。
+//
+// - W.Eb（中正一路東向，汽車專用號誌、禁止左轉）：3 條直行＋2 條右轉專用（外加機車道，不在這裡）
+// - E.Wb（中正一路西向，標線分隔，禁止左右轉）：3 條直行＋最外側 1 條，全部直行
+// - 平面側車道（87 巷南向，平面道路專用號誌）：2 直、1 直右、1 右轉專用
+// - 下匝道（下匝道專用號誌）：1 直左、1 直右、1 右轉
 const W_EB: Lanes = &[
     &[Dest::East],
     &[Dest::East],
     &[Dest::East],
-    &[Dest::East, Dest::Surface],
+    &[Dest::Surface],
+    &[Dest::Surface],
 ];
 const W_WB: Lanes = &[&[Dest::Surface], &[Dest::West], &[Dest::West]];
 const W_FRONTAGE: Lanes = &[
     &[Dest::OnRamp],
     &[Dest::OnRamp, Dest::Surface],
     &[Dest::Surface, Dest::West],
+    &[Dest::West],
 ];
 const W_OFF_RAMP: Lanes = &[
-    &[Dest::Surface],
+    &[Dest::Surface, Dest::East],
     &[Dest::Surface, Dest::West],
     &[Dest::West],
 ];
 
 const E_EB: Lanes = &[&[Dest::Surface], &[Dest::East], &[Dest::East]];
-const E_WB: Lanes = &[
-    &[Dest::West],
-    &[Dest::West],
-    &[Dest::West],
-    &[Dest::West, Dest::Surface],
-];
+const E_WB: Lanes = &[&[Dest::West], &[Dest::West], &[Dest::West], &[Dest::West]];
 const E_FRONTAGE: Lanes = &[
     &[Dest::OnRamp],
     &[Dest::OnRamp, Dest::Surface],
     &[Dest::Surface, Dest::East],
+    &[Dest::East],
 ];
 const E_OFF_RAMP: Lanes = &[
-    &[Dest::Surface],
+    &[Dest::Surface, Dest::West],
     &[Dest::Surface, Dest::East],
     &[Dest::East],
 ];
@@ -823,6 +830,19 @@ pub const fn lane_dests(junction: Junction, arm: Arm) -> Lanes {
 /// 某來向的車道數。
 pub const fn lane_count(junction: Junction, arm: Arm) -> usize {
     lane_dests(junction, arm).len()
+}
+
+/// 到達率對應的「基準車道數」：情境的到達率是每條車道的率，乘上這個數才是整個來向的到達率。
+///
+/// 照交通局圖面調整車道配置（W.Eb 4→5、平面側車道 3→4）時，**整個來向的需求量維持原來的數字**
+/// （沿用原本 4／3／3／4／3／3 條車道的總量），多出來的車道只增加容量、不增加車流；
+/// 否則「車道變多」會同時讓車變多，前後比較就不是同一個題目。
+pub const fn demand_lanes(junction: Junction, arm: Arm) -> usize {
+    match (junction, arm) {
+        (Junction::W, Arm::Eb) | (Junction::E, Arm::Wb) => 4,
+        (_, Arm::Frontage) => 3,
+        _ => lane_count(junction, arm),
+    }
 }
 
 /// 某來向哪幾條車道可以走這個去向（車道編號由小到大）。
@@ -853,9 +873,10 @@ pub fn entry_index(junction: Junction, arm: Arm) -> Option<usize> {
         .position(|&(j, a)| j == junction && a == arm)
 }
 
-/// 這個去向是不是進連接段（W.Eb→East、E.Wb→West）。
+/// 這個去向是不是進連接段：外部主線直行（W.Eb→East、E.Wb→West），
+/// 以及下匝道的左轉（W.OffRamp→East、E.OffRamp→West，匯入中正一路往連接段的方向）。
 pub fn leads_to_link(junction: Junction, arm: Arm, dest: Dest) -> bool {
-    arm == junction.link_feeding_arm() && dest == junction.link_dest()
+    (arm == junction.link_feeding_arm() || arm == Arm::OffRamp) && dest == junction.link_dest()
 }
 
 /// 下匝道／平面側車道往 [`Junction::right_out`] 的右轉匯入動線（匯入間隔較長）。
@@ -880,7 +901,7 @@ pub const fn crossing_partner(arm: Arm) -> Option<Arm> {
 
 // ---- 路線類別 ----
 
-/// 路線類別：依「進入點＋第一個路口的去向」分 12 種，實驗依它分組平均等待。
+/// 路線類別：依「進入點＋第一個路口的去向」分 14 種，實驗依它分組平均等待。
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, Encode, Decode,
 )]
@@ -911,10 +932,15 @@ pub enum RouteClass {
     EFrontageStraight,
     #[n(11)]
     EFrontageRight,
+    /// 下匝道直左車道的左轉（往連接段方向匯入中正一路）。2026-12 依交通局圖面新增，編號接在後面。
+    #[n(12)]
+    WOffRampLeft,
+    #[n(13)]
+    EOffRampLeft,
 }
 
 impl RouteClass {
-    pub const ALL: [RouteClass; 12] = [
+    pub const ALL: [RouteClass; 14] = [
         RouteClass::WEb,
         RouteClass::EWb,
         RouteClass::WOffRampRight,
@@ -927,6 +953,8 @@ impl RouteClass {
         RouteClass::EFrontageOnRamp,
         RouteClass::EFrontageStraight,
         RouteClass::EFrontageRight,
+        RouteClass::WOffRampLeft,
+        RouteClass::EOffRampLeft,
     ];
 
     pub const fn index(self) -> usize {
@@ -948,6 +976,8 @@ impl RouteClass {
             RouteClass::EFrontageOnRamp => "e_frontage_on_ramp",
             RouteClass::EFrontageStraight => "e_frontage_straight",
             RouteClass::EFrontageRight => "e_frontage_right",
+            RouteClass::WOffRampLeft => "w_off_ramp_left",
+            RouteClass::EOffRampLeft => "e_off_ramp_left",
         }
     }
 
@@ -965,6 +995,8 @@ impl RouteClass {
             RouteClass::EFrontageOnRamp => "東側平面側車道直行上國道",
             RouteClass::EFrontageStraight => "東側平面側車道直行平面道路",
             RouteClass::EFrontageRight => "東側平面側車道右轉中正一路",
+            RouteClass::WOffRampLeft => "西側下匝道左轉中正一路（往連接段）",
+            RouteClass::EOffRampLeft => "東側下匝道左轉中正一路（往連接段）",
         }
     }
 }
@@ -976,11 +1008,13 @@ pub fn route_class(junction: Junction, arm: Arm, dest: Dest) -> Option<RouteClas
         Arm::Eb if w => RouteClass::WEb,
         Arm::Wb if !w => RouteClass::EWb,
         Arm::Eb | Arm::Wb => return None,
-        Arm::OffRamp => match (w, dest == junction.right_out()) {
-            (true, true) => RouteClass::WOffRampRight,
-            (true, false) => RouteClass::WOffRampStraight,
-            (false, true) => RouteClass::EOffRampRight,
-            (false, false) => RouteClass::EOffRampStraight,
+        Arm::OffRamp => match (w, dest) {
+            (true, d) if d == junction.right_out() => RouteClass::WOffRampRight,
+            (true, d) if d == junction.link_dest() => RouteClass::WOffRampLeft,
+            (true, _) => RouteClass::WOffRampStraight,
+            (false, d) if d == junction.right_out() => RouteClass::EOffRampRight,
+            (false, d) if d == junction.link_dest() => RouteClass::EOffRampLeft,
+            (false, _) => RouteClass::EOffRampStraight,
         },
         Arm::Frontage => match (w, dest) {
             (true, Dest::OnRamp) => RouteClass::WFrontageOnRamp,
@@ -1167,24 +1201,39 @@ mod tests {
     #[test]
     fn 車道表與圖一致() {
         let counts = |j, a| lane_count(j, a);
-        assert_eq!(counts(Junction::W, Arm::Eb), 4);
+        // 照交通局圖面：W.Eb 3 直 2 右（左轉禁止）、E.Wb 3 直＋最外側 1（左右轉禁止）、
+        // 平面側車道 2 直 1 直右 1 右、下匝道 1 直左 1 直右 1 右
+        assert_eq!(counts(Junction::W, Arm::Eb), 5);
         assert_eq!(counts(Junction::W, Arm::Wb), 3);
-        assert_eq!(counts(Junction::W, Arm::Frontage), 3);
+        assert_eq!(counts(Junction::W, Arm::Frontage), 4);
         assert_eq!(counts(Junction::W, Arm::OffRamp), 3);
         assert_eq!(counts(Junction::E, Arm::Eb), 3);
         assert_eq!(counts(Junction::E, Arm::Wb), 4);
-        assert_eq!(counts(Junction::E, Arm::Frontage), 3);
+        assert_eq!(counts(Junction::E, Arm::Frontage), 4);
         assert_eq!(counts(Junction::E, Arm::OffRamp), 3);
 
-        // W.Eb：前三條只能往東，最右一條可右轉往南
-        assert_eq!(W_EB[3], &[Dest::East, Dest::Surface]);
+        // W.Eb：前三條只能往東，最右兩條右轉專用往南（禁止左轉）
+        assert_eq!(lanes_for(Junction::W, Arm::Eb, Dest::East), vec![0, 1, 2]);
+        assert_eq!(lanes_for(Junction::W, Arm::Eb, Dest::Surface), vec![3, 4]);
+        // E.Wb：4 條全是直行，沒有任何轉向車道
+        assert_eq!(
+            lanes_for(Junction::E, Arm::Wb, Dest::West),
+            vec![0, 1, 2, 3]
+        );
+        assert!(lanes_for(Junction::E, Arm::Wb, Dest::Surface).is_empty());
+        // 下匝道 L0 是直左：左轉進連接段方向的中正一路
+        assert_eq!(lanes_for(Junction::W, Arm::OffRamp, Dest::East), vec![0]);
+        assert_eq!(lanes_for(Junction::E, Arm::OffRamp, Dest::West), vec![0]);
         // W 下匝道 L1 與平面側車道 L0 相鄰（交織處）：下匝道右轉車道在最右
         assert_eq!(lanes_for(Junction::W, Arm::OffRamp, Dest::West), vec![1, 2]);
         assert_eq!(
             lanes_for(Junction::W, Arm::Frontage, Dest::OnRamp),
             vec![0, 1]
         );
-        assert_eq!(lanes_for(Junction::W, Arm::Frontage, Dest::West), vec![2]);
+        assert_eq!(
+            lanes_for(Junction::W, Arm::Frontage, Dest::West),
+            vec![2, 3]
+        );
         assert_eq!(lanes_for(Junction::E, Arm::Eb, Dest::Surface), vec![0]);
         assert_eq!(lanes_for(Junction::E, Arm::OffRamp, Dest::East), vec![1, 2]);
     }
@@ -1194,9 +1243,11 @@ mod tests {
         // 進入點會抽到的去向（見 sim 的路線抽樣）
         let drawn = |j: Junction, arm: Arm| -> Vec<Dest> {
             match arm {
+                // E.Wb 禁止左右轉：只抽得到直行
+                Arm::Wb if j == Junction::E => vec![j.link_dest()],
                 Arm::Eb | Arm::Wb => vec![j.link_dest(), Dest::Surface],
                 Arm::Frontage => vec![Dest::OnRamp, j.right_out(), Dest::Surface],
-                Arm::OffRamp => vec![j.right_out(), Dest::Surface],
+                Arm::OffRamp => vec![j.right_out(), j.link_dest(), Dest::Surface],
             }
         };
         for (j, a) in ENTRY_POINTS {
@@ -1296,11 +1347,7 @@ mod tests {
         let e = phases(Junction::E, Layout::After);
         assert_eq!(
             e[0].moves.moves(),
-            vec![
-                (Arm::Eb, Dest::East),
-                (Arm::Wb, Dest::West),
-                (Arm::Wb, Dest::Surface)
-            ]
+            vec![(Arm::Eb, Dest::East), (Arm::Wb, Dest::West)]
         );
         assert_eq!(e[1].primary, MoveSet::of(Arm::Eb, Dest::Surface));
         assert!(e[1].moves.contains(Arm::Frontage, Dest::East));
@@ -1511,9 +1558,10 @@ mod tests {
         // 下匝道：圓形（直行平面道路）＋右轉箭頭（往西）
         let off: Vec<_> = after.iter().filter(|h| h.arm == Arm::OffRamp).collect();
         assert_eq!(off.len(), 2);
+        // 圓形燈頭管直行平面道路與直左車道的左轉（同一個時相放行）
         assert_eq!(
             head_of(&after, Arm::OffRamp, HeadKind::Round).moves,
-            MoveSet::of(Arm::OffRamp, Dest::Surface)
+            MoveSet::of(Arm::OffRamp, Dest::Surface).union(MoveSet::of(Arm::OffRamp, Dest::East))
         );
         assert_eq!(
             head_of(&after, Arm::OffRamp, HeadKind::RightArrow).moves,
@@ -1619,8 +1667,8 @@ mod tests {
     }
 
     #[test]
-    fn 路線類別十二種_由進入點與去向決定() {
-        assert_eq!(RouteClass::ALL.len(), 12);
+    fn 路線類別十四種_由進入點與去向決定() {
+        assert_eq!(RouteClass::ALL.len(), 14);
         // 每種類別都能由某個進入點與去向得到，且代號與 serde 一致
         let mut seen = std::collections::BTreeSet::new();
         for (j, a) in ENTRY_POINTS {
@@ -1630,7 +1678,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!(seen.len(), 12);
+        assert_eq!(seen.len(), 14);
         for c in RouteClass::ALL {
             assert_eq!(
                 serde_json::to_string(&c).unwrap(),
@@ -1642,6 +1690,14 @@ mod tests {
         assert_eq!(
             route_class(Junction::W, Arm::OffRamp, Dest::West),
             Some(RouteClass::WOffRampRight)
+        );
+        assert_eq!(
+            route_class(Junction::W, Arm::OffRamp, Dest::East),
+            Some(RouteClass::WOffRampLeft)
+        );
+        assert_eq!(
+            route_class(Junction::E, Arm::OffRamp, Dest::West),
+            Some(RouteClass::EOffRampLeft)
         );
         assert_eq!(
             route_class(Junction::E, Arm::Frontage, Dest::East),
@@ -1705,7 +1761,7 @@ mod tests {
         assert_eq!(g.junctions.len(), 2);
         let w = &g.junctions[0];
         assert_eq!(w.junction, Junction::W);
-        assert_eq!(w.arms[Arm::Eb.index()].lanes.len(), 4);
+        assert_eq!(w.arms[Arm::Eb.index()].lanes.len(), 5);
         assert!(w.arms[Arm::Eb.index()].entry);
         assert!(!w.arms[Arm::Wb.index()].entry);
         assert_eq!(g.layouts[0].phases.len(), 4);
@@ -1723,7 +1779,7 @@ mod tests {
             }]
         );
         assert_eq!(g.link.capacity, 27);
-        assert_eq!(g.route_classes.len(), 12);
+        assert_eq!(g.route_classes.len(), 14);
         let json = serde_json::to_string(&g).unwrap();
         assert!(json.contains("平面側車道"));
         assert_eq!(serde_json::from_str::<GeometryView>(&json).unwrap(), g);

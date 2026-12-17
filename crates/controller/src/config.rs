@@ -104,6 +104,8 @@ pub struct SimSection {
     pub frontage_rest_right_share: f64,
     /// 中正一路進入與連接段過來的車，轉向平面道路的比例（0–1），其餘直行。
     pub eb_turn_share: f64,
+    /// 下匝道直左車道的左轉比例（0–1，假設值，從直行的部分扣）。
+    pub offramp_left_share: f64,
     /// 綠燈時每條車道每幾秒放行一輛。
     pub discharge_headway_s: u32,
     /// 右轉匯入動線的放行間隔：現況（匯入段短）與改善後（匯入段加長）。
@@ -137,6 +139,7 @@ impl Default for SimSection {
             frontage_onramp_pct: sim.frontage_onramp_pct,
             frontage_rest_right_share: sim.frontage_rest_right_share,
             eb_turn_share: sim.eb_turn_share,
+            offramp_left_share: sim.offramp_left_share,
             discharge_headway_s: sim.discharge_headway_s,
             right_merge_headway_before_s: sim.right_merge_headway_before_s,
             right_merge_headway_after_s: sim.right_merge_headway_after_s,
@@ -162,6 +165,7 @@ impl SimSection {
             frontage_onramp_pct: self.frontage_onramp_pct,
             frontage_rest_right_share: self.frontage_rest_right_share,
             eb_turn_share: self.eb_turn_share,
+            offramp_left_share: self.offramp_left_share,
             discharge_headway_s: self.discharge_headway_s,
             right_merge_headway_before_s: self.right_merge_headway_before_s,
             right_merge_headway_after_s: self.right_merge_headway_after_s,

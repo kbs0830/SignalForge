@@ -806,7 +806,7 @@ mod tests {
     #[test]
     fn 路線等待只列有車的() {
         let rows = route_rows(&sample());
-        assert_eq!(rows.len(), 12);
+        assert_eq!(rows.len(), 14);
         let r = rows
             .iter()
             .find(|r| r.class == RouteClass::WFrontageOnRamp)

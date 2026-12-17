@@ -1051,7 +1051,7 @@ impl Scene {
         let fr = Frame::of(up);
         self.lanes.iter().any(|l| {
             l.j == up
-                && l.arm == Arm::Eb
+                && matches!(l.arm, Arm::Eb | Arm::OffRamp)
                 && l.pending.iter().any(|p| enters_link(l.arm, fr.dest(p.dest)))
         }) || self.movers.iter().any(|m| {
             matches!(&m.mode, Mode::Depart { link: true, rot, .. } if *rot == (up == Junction::E))
@@ -1094,7 +1094,13 @@ impl Scene {
             let l = &mut self.lanes[ix];
             l.cars.push_back(car);
             l.owed -= 1;
-            l.owed_age = 0.0;
+            // 剛才是強制接手（隔壁車道的車換過來）：還欠著的話下一台不必再等一輪，
+            // 不然這條車道一次只補得到 1 台、補不上後端的放行速度（隔壁車道接過來的車比較多時）
+            l.owed_age = if l.owed_age > FORCE_ADOPT_S {
+                FORCE_ADOPT_S
+            } else {
+                0.0
+            };
         }
     }
 
@@ -1132,6 +1138,7 @@ impl Scene {
             // 要被往後搬到隊尾後面（它已經開到隊尾前面了）：搬過去的位置前後有別的連接段車就先不接，
             // 不然它會一下子冒到那台車的前面，那台車來不及煞
             if s_land - s_me > 1.0
+                && !force
                 && self.movers.iter().enumerate().any(|(k, o)| {
                     k != i
                         && matches!(o.mode, Mode::Transit { .. })
@@ -1179,7 +1186,13 @@ impl Scene {
                     continue;
                 }
             }
-            let score = (y - target_y).abs() * 100.0 - progress;
+            // 等了很久的領頭車優先：不然靠分向帶那條車道（要換去直行車道的）的車會一直輸給比較近的車，
+            // 在連接段上卡到逾時
+            let waited = match self.movers[i].mode {
+                Mode::Transit { age, .. } => age,
+                _ => 0.0,
+            };
+            let score = (y - target_y).abs() * 100.0 - progress - waited * 150.0;
             if best.is_none_or(|(_, sc)| score < sc) {
                 best = Some((i, score));
             }
