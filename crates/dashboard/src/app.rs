@@ -399,6 +399,13 @@ fn start_frame_loop(rt: RtRef, sig: Sig, refs: Refs) {
                 r.scene.settle();
                 r.fps.restart();
             }
+            // 救護車從路線起點到停止線的總秒數：用感知層實際回報的設定
+            if let Some(t) = sig
+                .health
+                .with_untracked(|h| h.as_ref().and_then(|h| h.sensor.ambulance_approach_s))
+            {
+                r.scene.approach_total_s = f64::from(t);
+            }
             // 倍速 k 時後端每 1000/k 毫秒走一步，動畫的模擬時間也要快 k 倍
             r.scene.advance(dt, sig.speed_untracked());
             if let Some(canvas) = refs.scene.get_untracked() {
