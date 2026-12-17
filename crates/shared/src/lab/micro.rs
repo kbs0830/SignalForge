@@ -98,6 +98,8 @@ pub(crate) struct Veh {
     pub(crate) a_max: f64,
     pub(crate) s0: f64,
     pub(crate) v_cap: f64,
+    /// 死結時被放行的車：通過停止線之前，不再把停著不動的來車當成會衝過來的車（見 `LabSim::break_gridlock`）。
+    pub(crate) forced: bool,
 }
 
 impl Veh {
@@ -253,6 +255,10 @@ pub struct LabSim {
     /// 除錯／測試用：記錄每次通過停止線的 (時間, 路口, 來向, 速度)。
     /// 停車標誌路口：沒完全停下就通過停止線的次數（應為 0）。
     pub(crate) stop_violations: u32,
+    /// 最近一次有車通過整條路網（結束）的時間，偵測全場死結用。
+    last_finish_t: f64,
+    /// 死結時放行的車數（正常運作時為 0；測試用）。
+    pub(crate) forced_total: u32,
     pub(crate) log_conflicts: Option<Vec<String>>,
     pub(crate) log_crossings: Option<Vec<(f64, usize, usize, f64, u8, f64)>>,
 }
@@ -323,7 +329,14 @@ impl LabSim {
             log_crossings: None,
             log_conflicts: None,
             stop_violations: 0,
+            last_finish_t: 0.0,
+            forced_total: 0,
         })
+    }
+
+    /// 死結時放行的車數（見 `break_gridlock`）。正常流量下為 0；大於 0 表示這一趟模擬曾經塞死過。
+    pub fn forced_released(&self) -> u32 {
+        self.forced_total
     }
 
     pub fn time(&self) -> f64 {
@@ -604,6 +617,7 @@ impl LabSim {
                 a_max: k_a,
                 s0: k_s0,
                 v_cap: k_cap,
+                forced: false,
             });
             spawned = true;
         }
@@ -719,6 +733,7 @@ impl LabSim {
         if self.spawn() {
             self.bucket();
         }
+        self.break_gridlock();
         // 號誌
         for ni in 0..self.ctl.len() {
             if let Some(c) = &self.ctl[ni] {
@@ -751,6 +766,49 @@ impl LabSim {
         self.detect_overlaps();
         self.sample_queues();
         self.t += DT;
+    }
+
+    /// 全場死結的處理：車流量調得很大時，停車再開的路口可能四個來向的排頭車都在等對向的空檔，
+    /// 而對向的直行車又排在對向的左轉排頭車後面，沒有人能走。模型原本沒有「強行通過」，會永遠停住。
+    /// 這裡偵測「場內有車、已經 `GRIDLOCK_S` 秒沒有任何車通過整條路網」，把非號誌路口裡已經等了
+    /// `GRIDLOCK_WAIT_S` 秒以上的排頭車中等最久的一輛放行（強行左轉）；放行後它不再把停著不動的來車算進空檔，
+    /// 還在動的來車照常要讓；衝突照樣由 `detect_overlaps` 計數。正常流量下不會觸發（`forced_total` 為 0，有測試鎖住）。
+    fn break_gridlock(&mut self) {
+        let again = self.forced_total > 0;
+        let (idle_s, wait_s) = if again {
+            (GRIDLOCK_S_AGAIN, GRIDLOCK_WAIT_S_AGAIN)
+        } else {
+            (GRIDLOCK_S, GRIDLOCK_WAIT_S)
+        };
+        if self.veh.len() < GRIDLOCK_MIN_VEH || self.t - self.last_finish_t < idle_s {
+            return;
+        }
+        let mut best: Option<(f64, usize)> = None;
+        for i in 0..self.veh.len() {
+            let v = &self.veh[i];
+            if self.rank[i] != 0 || v.forced || v.wait_s < wait_s {
+                continue;
+            }
+            let (seg, _) = v.route[v.ri];
+            let SegKind::Approach { node, .. } = self.net.segs[seg].kind else {
+                continue;
+            };
+            if matches!(
+                self.net.nodes[node].control,
+                Control::Signal(_) | Control::Roundabout { .. }
+            ) {
+                continue;
+            }
+            if best.is_none_or(|(w, _)| v.wait_s > w) {
+                best = Some((v.wait_s, i));
+            }
+        }
+        if let Some((_, i)) = best {
+            self.veh[i].forced = true;
+            self.forced_total += 1;
+        }
+        // 放行一輛之後等 `GRIDLOCK_RETRY_S` 秒，還是沒有車通過再放下一輛
+        self.last_finish_t = self.t - idle_s + GRIDLOCK_RETRY_S;
     }
 
     fn arm_of_seg(&self, seg: usize) -> usize {
@@ -946,6 +1004,11 @@ impl LabSim {
                     if u.v < 0.5 && ((u.last_closed && sig.is_none()) || stop_follower) {
                         continue;
                     }
+                    // 死結時被放行的車：停著不動的來車不算（它們也在等別人，不會真的衝過來）；
+                    // 還在動的來車與已經進到路口裡的車照常要讓
+                    if v.forced && u.v < 0.5 {
+                        continue;
+                    }
                     // 搶尾：對向車若看到黃燈／紅燈而會停下（未承諾通過），就不算來車
                     if sneak && !u.committed {
                         continue;
@@ -984,6 +1047,18 @@ impl LabSim {
                                 ok = false;
                             }
                         } else if t_u - t_v < TC_MERGE {
+                            ok = false;
+                        }
+                    }
+                    Rel::MergeYield(tc) => {
+                        // 對方已在路口裡就等；還在進口道上，只有「正在動」且比我早到合流點才等，
+                        // 停著等對向空檔的不算（它自己都還走不了，不能讓它擋住後面的車）
+                        if in_zone || (u.v >= 0.5 && t_u - t_v < tc) {
+                            ok = false;
+                        }
+                    }
+                    Rel::MergeFirst => {
+                        if in_zone {
                             ok = false;
                         }
                     }
@@ -1405,6 +1480,7 @@ impl LabSim {
                     }
                     let v = &mut self.veh[i];
                     v.committed = false;
+                    v.forced = false;
                     v.line_checked = false;
                     v.stopped_ok = false;
                     v.t_front = INF;
@@ -1416,6 +1492,9 @@ impl LabSim {
                 v.ri += 1;
                 v.pos += v.route[v.ri].1;
             }
+        }
+        if !finished.is_empty() {
+            self.last_finish_t = t;
         }
         // 移除已完成的車（由後往前）
         finished.sort_unstable();

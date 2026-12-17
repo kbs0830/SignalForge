@@ -23,5 +23,6 @@ mod render;
 mod runner;
 mod runtime;
 mod sources;
+mod wide;
 
 pub use page::LabPage;

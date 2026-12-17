@@ -163,6 +163,12 @@ pub const REFS: &[Ref] = &[
         url: "https://www.iot.gov.tw/",
         note: "運研所官網（網址是首頁，「臺灣公路容量分析專區」的確切網址沒有記錄）；原文已讀；沒有固定飽和流率與起動損失；章節與頁碼見 references-addendum §3",
     },
+    Ref {
+        n: 26,
+        title: "全國法規資料庫：《道路交通安全規則》第 102 條第 1 項第 8 款（對向左右轉車進入同一車道，右轉車讓左轉車先行；進入二以上車道時右轉進外側、左轉進內側）",
+        url: "https://law.moj.gov.tw/LawClass/LawSingle.aspx?pcode=K0040013&flno=102",
+        note: "條文文字由專題組員提供，網址尚未在寫程式時實際開啟核對；只用在八車道題目的合流規則",
+    },
 ];
 
 pub fn ref_by_n(n: u8) -> Option<&'static Ref> {

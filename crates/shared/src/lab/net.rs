@@ -81,6 +81,11 @@ pub(crate) enum Rel {
     Gap(f64),
     /// 先到先走。
     Fcfs,
+    /// 合流到同一車道、我要讓已駛入的車（道安規則第 102 條第 1 項第 8 款的右轉車讓左轉車）：
+    /// 對方已在路口裡、或正在動且比我先到合流點（空檔不到這個秒數）才讓；對方還停著等空檔，不算。
+    MergeYield(f64),
+    /// 合流到同一車道、我有先行權：只有對方已經在路口裡（駛入合流點之前）才等，其餘照走。
+    MergeFirst,
 }
 
 #[derive(Debug, Clone)]
@@ -153,6 +158,8 @@ pub(crate) struct NodeNet {
     pub bike_mv: Vec<Option<usize>>,
     /// 汽車停止線後退距離（機車停等區／自行車前置停止線）。
     pub advance: f64,
+    /// 合流處依道安規則第 102 條（見 `Facility::merge_rule_tw102`）。
+    pub merge_tw102: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -277,6 +284,7 @@ impl Net {
                 } else {
                     0.0
                 },
+                merge_tw102: n.facility.merge_rule_tw102,
             });
             let _ = ni;
         }
@@ -564,7 +572,7 @@ impl Net {
                     poly_intersect(&self.segs[ma.seg_cross], &self.segs[mb.seg_cross])
                 };
                 let Some((sa, sb)) = hit else { continue };
-                let rel = rel_for(&ctl, ma, mb, merge);
+                let rel = rel_for(&ctl, ma, mb, merge, self.nodes[ni].merge_tw102);
                 self.moves[a].confs.push(Conf {
                     other: b,
                     s_self: sa,
@@ -881,7 +889,20 @@ impl Net {
     }
 }
 
-fn rel_for(ctl: &Control, a: &Move, b: &Move, merge: bool) -> Rel {
+/// 《道路交通安全規則》第 102 條第 1 項第 8 款：對向的左轉車與右轉車要進入同一車道時，右轉車讓左轉車先行。
+/// 左轉車先行（`MergeFirst`，只在右轉車已經進到路口裡時才等）；右轉車讓已駛入或正在動的左轉車（`MergeYield`），
+/// 還停著等對向空檔的左轉車不算，所以右轉車不會被它擋住（見 `micro.rs` 的 `guard`）。
+/// 出口有兩條以上車道時，右轉進外側、左轉進內側，兩條動線不會進同一條出口車道，根本不會走到這裡。
+/// 其餘組合回 `None`，維持先到先走。
+fn merge_rule_tw102(a: &Move, b: &Move) -> Option<Rel> {
+    match (a.turn, b.turn) {
+        (Turn::Left, Turn::Right) => Some(Rel::MergeFirst),
+        (Turn::Right, Turn::Left) => Some(Rel::MergeYield(TC_MERGE)),
+        _ => None,
+    }
+}
+
+fn rel_for(ctl: &Control, a: &Move, b: &Move, merge: bool, prio_merge: bool) -> Rel {
     let class_rel = |a: &Move, b: &Move, tc_left: f64| -> Rel {
         if merge || a.turn == b.turn {
             Rel::Fcfs
@@ -894,7 +915,10 @@ fn rel_for(ctl: &Control, a: &Move, b: &Move, merge: bool) -> Rel {
     match ctl {
         Control::Uncontrolled | Control::Roundabout { .. } => Rel::Free,
         Control::AllWayStop => Rel::Fcfs,
-        Control::Signal(_) => class_rel(a, b, TC_LEFT_SIGNAL),
+        Control::Signal(_) => (prio_merge && merge)
+            .then(|| merge_rule_tw102(a, b))
+            .flatten()
+            .unwrap_or_else(|| class_rel(a, b, TC_LEFT_SIGNAL)),
         Control::TwoWayStop | Control::TwoWayYield => {
             // minor 旗標在 NodeNet 上；這裡用 Move 的來向無法判斷，由呼叫端另外處理
             class_rel(a, b, TC_LEFT_MAJOR)
@@ -932,7 +956,12 @@ impl Net {
                             } else {
                                 TC_LEFT_MAJOR
                             };
-                            if merge || a_.turn == b.turn {
+                            if let Some(r) = (merge && self.nodes[ni].merge_tw102)
+                                .then(|| merge_rule_tw102(a_, b))
+                                .flatten()
+                            {
+                                r
+                            } else if merge || a_.turn == b.turn {
                                 Rel::Fcfs
                             } else if prio(a_.turn) < prio(b.turn) {
                                 Rel::Free

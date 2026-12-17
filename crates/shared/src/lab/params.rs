@@ -149,3 +149,17 @@ pub const FOCUS_R_M: f64 = 60.0;
 
 /// 已接受空檔、正在起步的許可式左轉車，繼續走完所需的最小空檔（秒）：對向車比我晚到這麼久以上就不反悔。模型假設。
 pub const ROLLING_MIN_GAP_S: f64 = 0.5;
+
+// ---- 全場死結的處理（見 `LabSim::break_gridlock`；全部是模型假設，沒有出處）----
+/// 場內有車、這麼多秒沒有任何車通過整條路網，才算死結。正常運作時從不發生（一般車流下每幾秒就有車通過；
+/// 預設情境全部跑過、放行次數為 0，由測試鎖住）。
+pub const GRIDLOCK_S: f64 = 35.0;
+/// 場內至少要有這麼多輛車才算死結（剛開始、車少的空檔不算）。
+pub const GRIDLOCK_MIN_VEH: usize = 20;
+/// 只放行已經在停止線等了這麼久的排頭車（秒）。
+pub const GRIDLOCK_WAIT_S: f64 = 30.0;
+/// 已經發生過一次死結的那一趟模擬，後面的判斷放寬到這個秒數（同一個擁塞狀態很容易再塞住，不必每次都等滿 45 秒）。
+pub const GRIDLOCK_S_AGAIN: f64 = 15.0;
+pub const GRIDLOCK_WAIT_S_AGAIN: f64 = 10.0;
+/// 放行一輛之後，再等這麼久還沒有車通過才放下一輛（秒）。
+pub const GRIDLOCK_RETRY_S: f64 = 4.0;

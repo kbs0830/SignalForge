@@ -194,6 +194,11 @@ pub struct Facility {
     pub bike_lane: bool,
     /// 轉角護島：右轉車看得到直行自行車（沒有右轉死角）。
     pub protected_corner: bool,
+    /// 合流規則照《道路交通安全規則》第 102 條第 1 項第 8 款：對向的左轉車與右轉車要進入同一車道時，
+    /// 右轉車讓左轉車先行；進入兩條以上車道時，右轉進外側、左轉進內側（模型本來就這樣分配出口車道，不會互讓）。
+    /// 「讓」只對已經駛入路口、或正在動的左轉車；還停在停止線等對向空檔的左轉車不算，免得右轉車被它卡住。
+    /// 預設 `false`（先到先走，既有題目都是這樣）；八車道題目（`MapSpec::wide_arterial`）打開它。
+    pub merge_rule_tw102: bool,
 }
 
 /// 路口管制方式。
@@ -632,6 +637,39 @@ impl Default for MapSpec {
 }
 
 impl MapSpec {
+    /// 八車道幹道：幹道（東西向）雙向各 4 車道、支道（南北向）雙向各 1 車道的十字路口，左轉與直行共用車道。
+    /// 「停車再開 對 紅綠燈」那一題用：`ControlKind::TwoWayStop`（支道停車再開、幹道不管制）或
+    /// `ControlKind::Signal`（固定配時、兩時相、許可式左轉、Webster 自動配時），其餘完全相同。
+    ///
+    /// 每個參數的出處（沒有出處的就是本專題的假設）：
+    /// - 車道數 4＋4＋1＋1：使用者指定的題目。
+    /// - 流量：幹道每進口 1000 veh/h、支道 250 veh/h，**本專題的假設**。沿用既有號誌題目的做法：每條進口車道約 250 veh/h
+    ///   （`cross` 每進口 500 veh/h、2 車道＋左轉專用道；`two_way_stop` 每進口 300 veh/h、單車道）。不是實測。
+    /// - 轉向比例左 15%／直 70%／右 15%、速限 50 km/h、進口長 150 m：`MapSpec` 預設，所有既有題目相同。
+    /// - 停車再開的臨界空檔：《2022 年臺灣公路容量手冊》表 14.5（p.14-14）小型車支道左轉 4.7 s、直進 4.0 s、右轉 2.5 s，
+    ///   「停」管制再乘 1.07／1.18／1.0，與其他題目完全相同（`params.rs`）。手冊表 14.5 的附註只有「停」管制、幹道平均速率、
+    ///   轉角半徑三種調整，**沒有依幹道車道數調整的值**（docs/lab/references-addendum.md §3.2），所以沒有另外加數字。
+    /// - 穿越八車道要多久：模型的讓行判斷本來就要求「空檔 ≥ 自己從停止線走到各衝突點所需時間＋0.5 s」
+    ///   （`micro.rs` 的 `guard`、`CLEAR_MARGIN_S`），衝突點越遠（幹道越寬）要的空檔越長，由幾何與 `IDM_A` 算出來，不是另外給的數字。
+    /// - 號誌：黃燈依速限取 3 s（設置規則第 231 條）、全紅依路口大小算、Webster 週期（飽和流量 `SAT_FLOW`），與其他固定配時題目相同。
+    /// - `Facility::merge_rule_tw102 = true`：合流照道安規則第 102 條第 1 項第 8 款（右轉車讓左轉車），見該欄位說明。
+    pub fn wide_arterial(control: ControlKind) -> MapSpec {
+        MapSpec {
+            major_through_lanes: 4,
+            minor_through_lanes: 1,
+            left_lanes: 0,
+            control,
+            signal: SignalCfg::default(),
+            facility: Facility {
+                merge_rule_tw102: true,
+                ..Facility::default()
+            },
+            major_vph: 1000.0,
+            minor_vph: 250.0,
+            ..MapSpec::default()
+        }
+    }
+
     /// 驗證輸入，回傳清楚的錯誤訊息。
     pub fn validate(&self) -> Result<(), LabError> {
         if !(1..=4).contains(&self.major_through_lanes)

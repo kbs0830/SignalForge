@@ -10,6 +10,33 @@ use signalforge_shared::lab::map::{
 /// 兩邊用同一個種子：只是示範用的一組車流，結論另外用 5 個固定種子算。
 pub const LIVE_SEED: u64 = 1;
 
+/// 車流量可以調的範圍與一格（百分比，100＝模板的流量）。範圍與一格都是介面的設計，不是實測。
+pub const FLOW_MIN_PCT: u32 = 30;
+pub const FLOW_MAX_PCT: u32 = 300;
+pub const FLOW_STEP_PCT: u32 = 10;
+/// 單一進口流量的上限（veh/h），與 `Demand::validate` 一致；倍率乘上去超過就封頂，兩邊同樣處理。
+pub const MAX_ENTRY_VPH: f64 = 4000.0;
+
+/// 百分比夾在範圍內並對齊一格。
+pub fn clamp_pct(p: u32) -> u32 {
+    let p = p.clamp(FLOW_MIN_PCT, FLOW_MAX_PCT);
+    (p + FLOW_STEP_PCT / 2) / FLOW_STEP_PCT * FLOW_STEP_PCT
+}
+
+/// 增減一格（`up` 為真加、否則減），停在範圍的兩端。
+pub fn step_pct(p: u32, up: bool) -> u32 {
+    if up {
+        clamp_pct(p.saturating_add(FLOW_STEP_PCT))
+    } else {
+        clamp_pct(p.saturating_sub(FLOW_STEP_PCT))
+    }
+}
+
+/// 百分比換成倍率。
+pub fn pct_factor(p: u32) -> f64 {
+    f64::from(p) / 100.0
+}
+
 /// 車流：離峰、平常、尖峰。倍率是我們自己的假設，不是實測。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Peak {
@@ -21,11 +48,12 @@ pub enum Peak {
 impl Peak {
     pub const ALL: [Peak; 3] = [Peak::Off, Peak::Normal, Peak::Rush];
 
-    pub fn factor(self) -> f64 {
+    /// 預設鈕對應的百分比（50、100、130）。
+    pub fn pct(self) -> u32 {
         match self {
-            Peak::Off => 0.5,
-            Peak::Normal => 1.0,
-            Peak::Rush => 1.3,
+            Peak::Off => 50,
+            Peak::Normal => 100,
+            Peak::Rush => 130,
         }
     }
 
@@ -39,10 +67,11 @@ impl Peak {
 }
 
 /// 模板的流量乘上倍率（每個進口各乘；車種比例與轉向比例不變）。
+/// 單一進口超過 `MAX_ENTRY_VPH` 就封頂（模型不收更大的流量）；兩邊同樣處理。
 pub fn scale_demand(d: &Demand, k: f64) -> Demand {
     let mut out = d.clone();
     for f in &mut out.flows {
-        f.veh_per_hour *= k;
+        f.veh_per_hour = (f.veh_per_hour * k).min(MAX_ENTRY_VPH);
     }
     out
 }
@@ -56,7 +85,7 @@ pub struct Side {
 }
 
 impl Side {
-    fn from_spec(label: &str, spec: &MapSpec) -> Result<Self, String> {
+    pub(super) fn from_spec(label: &str, spec: &MapSpec) -> Result<Self, String> {
         let (mut map, demand) = spec.build().map_err(|e| e.0)?;
         map.name = label.to_string();
         Ok(Self {
@@ -145,6 +174,13 @@ pub const PRESETS: &[Preset] = &[
         id: "chongzheng",
         label: "中正路交流道：現況 對 分流時相",
         blurb: "中正路兩個相鄰的路口，現況的號誌時相，對比把車流分開放行的分流時相。",
+        focus: Focus::All,
+        why_flat: "",
+    },
+    Preset {
+        id: super::wide::PRESET_ID,
+        label: "八車道幹道：停車再開 對 紅綠燈",
+        blurb: "幹道雙向各四車道、支道各一車道的十字路口，同一組車流：支道只有停車再開標誌（幹道不管制），對比改裝固定配時的紅綠燈。看支道的車要等多久、幹道多等多少、衝突各幾次。對向的左轉車與右轉車要進入同一車道時，照道安規則第 102 條第 1 項第 8 款：右轉車讓左轉車先行。",
         focus: Focus::All,
         why_flat: "",
     },
@@ -298,6 +334,7 @@ pub fn build_preset(id: &str) -> Result<(Side, Side), String> {
             Side::from_template("chongzheng", "現況")?,
             Side::from_template("chongzheng_split", "分流時相")?,
         )),
+        super::wide::PRESET_ID => super::wide::sides(),
         _ => Err(format!("沒有這個比較組：{id}")),
     }
 }
@@ -306,6 +343,7 @@ pub fn build_preset(id: &str) -> Result<(Side, Side), String> {
 mod tests {
     use super::*;
     use signalforge_shared::lab::LabSim;
+    use signalforge_shared::lab::map::VehicleKind;
 
     #[test]
     fn 每個預設組的兩邊都存在而且能開跑() {
@@ -374,15 +412,146 @@ mod tests {
     #[test]
     fn 車流倍率只乘流量() {
         let (a, _) = build_preset("left_lane").unwrap();
-        let peak = scale_demand(&a.demand, Peak::Rush.factor());
+        let peak = scale_demand(&a.demand, pct_factor(Peak::Rush.pct()));
         assert!((peak.flows[0].veh_per_hour - a.demand.flows[0].veh_per_hour * 1.3).abs() < 1e-9);
         assert_eq!(peak.moto_share, a.demand.moto_share);
-        let off = scale_demand(&a.demand, Peak::Off.factor());
+        let off = scale_demand(&a.demand, pct_factor(Peak::Off.pct()));
         assert!(
             off.flows
                 .iter()
                 .zip(&a.demand.flows)
                 .all(|(x, y)| x.veh_per_hour <= y.veh_per_hour)
         );
+    }
+
+    #[test]
+    fn 車流量百分比的範圍與一格() {
+        assert_eq!((FLOW_MIN_PCT, FLOW_MAX_PCT, FLOW_STEP_PCT), (30, 300, 10));
+        // 三顆預設鈕就是 50／100／130，倍率與原本的 ×0.5／×1.0／×1.3 逐位相同
+        assert_eq!(Peak::ALL.map(Peak::pct), [50, 100, 130]);
+        assert_eq!(pct_factor(50), 0.5);
+        assert_eq!(pct_factor(100), 1.0);
+        assert_eq!(pct_factor(130), 1.3);
+        // 一格一格走，兩端停住
+        assert_eq!(step_pct(130, true), 140);
+        assert_eq!(step_pct(130, false), 120);
+        assert_eq!(step_pct(FLOW_MAX_PCT, true), FLOW_MAX_PCT);
+        assert_eq!(step_pct(FLOW_MIN_PCT, false), FLOW_MIN_PCT);
+        let mut p = FLOW_MIN_PCT;
+        let mut n = 0;
+        while p < FLOW_MAX_PCT {
+            p = step_pct(p, true);
+            n += 1;
+        }
+        assert_eq!(n, 27, "30% 到 300% 共 27 格");
+        // 超出範圍或沒對齊的值會被拉回
+        assert_eq!(clamp_pct(0), 30);
+        assert_eq!(clamp_pct(999), 300);
+        assert_eq!(clamp_pct(133), 130);
+    }
+
+    #[test]
+    fn 車流量倍率對每個比較組與自己選的題目都生效() {
+        let k = pct_factor(250);
+        for id in PRESETS.iter().map(|p| p.id).filter(|i| *i != "custom") {
+            let (a, b) = build_preset(id).unwrap();
+            for s in [&a, &b] {
+                let scaled = scale_demand(&s.demand, k);
+                assert!(
+                    (total_vph(&scaled) - total_vph(&s.demand) * k).abs() < 1e-6
+                        || scaled.flows.iter().any(|f| f.veh_per_hour >= MAX_ENTRY_VPH),
+                    "{id}"
+                );
+            }
+        }
+        // 自己選：每個模板都吃倍率，而且兩邊用同一個倍率
+        for (_, ids) in TPL_GROUPS {
+            for id in *ids {
+                let s = pick_side(id).unwrap();
+                let scaled = scale_demand(&s.demand, 3.0);
+                assert!(total_vph(&scaled) >= total_vph(&s.demand), "{id}");
+                // 倍率後的流量模型收得下（驗證通過、能開跑）
+                let mut sim = LabSim::new(&s.map, &scaled, LIVE_SEED).unwrap();
+                sim.run(5.0);
+            }
+        }
+    }
+
+    #[test]
+    fn 單一進口流量封頂() {
+        let (a, _) = build_preset("left_lane").unwrap();
+        let mut d = a.demand.clone();
+        d.flows[0].veh_per_hour = 3000.0;
+        let s = scale_demand(&d, 3.0);
+        assert_eq!(s.flows[0].veh_per_hour, MAX_ENTRY_VPH);
+        // 倍率不變的部分不受影響
+        assert_eq!(s.flows[1].veh_per_hour, d.flows[1].veh_per_hour * 3.0);
+    }
+
+    /// 車流量調到 300% 時，每個比較組的兩邊都能一直跑、同車道的車不重疊、沒有人跑出路外：
+    /// 超出容量的車排在入口外（模擬內部的等候佇列，不畫、不佔路），場內的車照跟車規則排隊。
+    #[test]
+    fn 三倍流量下車不疊在一起也不跑出路外() {
+        for id in PRESETS.iter().map(|p| p.id).filter(|i| *i != "custom") {
+            let (a, b) = build_preset(id).unwrap();
+            for s in [a, b] {
+                let demand = scale_demand(&s.demand, pct_factor(FLOW_MAX_PCT));
+                let mut sim = LabSim::new(&s.map, &demand, LIVE_SEED).unwrap();
+                // 路網的範圍：所有車道中心線外加一點餘裕（取自畫面用的路口幾何）
+                let lay = sim.layout();
+                let (mut lo, mut hi) = ([f64::MAX; 2], [f64::MIN; 2]);
+                for sg in &lay.segs {
+                    for p in &sg.pts {
+                        for k in 0..2 {
+                            lo[k] = lo[k].min(p[k]);
+                            hi[k] = hi[k].max(p[k]);
+                        }
+                    }
+                }
+                for step in 0..3000 {
+                    sim.step(0.1);
+                    if step % 10 != 0 {
+                        continue;
+                    }
+                    let fr = sim.snapshot();
+                    for (i, u) in fr.vehicles.iter().enumerate() {
+                        assert!(
+                            u.x > lo[0] - 8.0
+                                && u.x < hi[0] + 8.0
+                                && u.y > lo[1] - 8.0
+                                && u.y < hi[1] + 8.0
+                                && u.x.is_finite()
+                                && u.y.is_finite(),
+                            "{id}/{} 車 {} 在 ({:.1},{:.1})，路網範圍 {lo:?}–{hi:?}",
+                            s.label,
+                            u.id,
+                            u.x,
+                            u.y
+                        );
+                        for w in &fr.vehicles[i + 1..] {
+                            let same_way = (u.heading_deg - w.heading_deg).rem_euclid(360.0);
+                            let same_way = same_way.min(360.0 - same_way) < 5.0;
+                            // 沿行進方向與橫向的距離：車長 4.5 m、車寬約 1.8 m，兩者都小於這個才算疊在一起
+                            let h = u.heading_deg.to_radians();
+                            let (dx, dy) = (w.x - u.x, w.y - u.y);
+                            let long = (dx * h.cos() + dy * h.sin()).abs();
+                            let side = (-dx * h.sin() + dy * h.cos()).abs();
+                            let near = long.hypot(side);
+                            if same_way
+                                && u.kind == VehicleKind::Car
+                                && w.kind == VehicleKind::Car
+                                && long < 4.0
+                                && side < 1.5
+                            {
+                                panic!(
+                                    "{id}/{} 第 {} 步：車 {} 與 {} 疊在一起（距離 {near:.2} m）",
+                                    s.label, step, u.id, w.id
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
