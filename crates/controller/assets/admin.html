@@ -106,6 +106,16 @@ th{font-size:13px;font-weight:500;color:var(--asphalt2);white-space:nowrap;borde
 td{font-family:var(--num)}
 a{color:var(--blue);text-underline-offset:3px}
 .spin{display:inline-block;width:13px;height:13px;border:2px solid var(--kerb);border-top-color:var(--green);border-radius:50%;animation:sp .8s linear infinite;vertical-align:-2px;margin-right:6px}
+/* 登出鈕與紀錄表 */
+#logoutBtn{min-height:36px;padding:.1rem .9rem;font-size:14px}
+.tablewrap{overflow-x:auto;max-width:100%}
+#auditTbl{min-width:600px}
+#auditTbl th,#auditTbl td{text-align:left;padding-left:0;padding-right:.9rem}
+#auditTbl td{font-family:var(--sans);font-size:14px}
+#auditTbl td.t{font-family:var(--num);white-space:nowrap}
+#auditTbl td.d{overflow-wrap:anywhere}
+#auditTbl tr.denied td:nth-child(2){color:var(--red);font-weight:700}
+.note{margin:8px 0 0;font-size:13px;color:var(--asphalt2)}
 @keyframes sp{to{transform:rotate(360deg)}}
 @media (max-width:640px){
   header.top{padding:12px 16px 0;gap:10px 16px}
@@ -125,7 +135,7 @@ a{color:var(--blue);text-underline-offset:3px}
     <p>桌機與 Raspberry Pi 的即時數值、管理操作</p>
   </div></div>
   <div class="status">
-    <p class="st" title="登入身分"><span class="k">登入</span><b id="who">—</b></p>
+    <p class="st" title="登入身分"><span class="k">登入</span><b id="who">—</b><button class="btn" id="logoutBtn" type="button" hidden title="登出 Cloudflare Access（Google 登入）">登出</button></p>
     <p class="st" title="與 controller 的連線" role="status"><span class="dot" id="connDot"></span><span id="connTxt">連線中…</span></p>
   </div>
   <span class="spacer"></span>
@@ -185,6 +195,17 @@ a{color:var(--blue);text-underline-offset:3px}
       <span class="msg" id="expMsg" role="status"></span>
     </div>
     <div id="expResult"></div>
+  </section>
+
+  <section class="card wide" aria-labelledby="audH">
+    <h2 id="audH">登入與操作紀錄 <span class="tag">最新 50 筆，每 10 秒更新</span></h2>
+    <div class="tablewrap">
+      <table id="auditTbl">
+        <thead><tr><th>時間</th><th>類型</th><th>帳號</th><th>來源</th><th>內容</th></tr></thead>
+        <tbody id="auditBody"></tbody>
+      </table>
+    </div>
+    <p class="note">紀錄存在這台主機的資料目錄，只有登入後台的人看得到；來源位址只留前段。時間為台灣時間（UTC+8）。</p>
   </section>
 </main>
 
@@ -395,6 +416,7 @@ function fillTiming(t) {
 function render(o) {
   lastOverview = o;
   $("who").textContent = o.identity.kind === "local" ? "本機" : o.identity.label;
+  $("logoutBtn").hidden = o.identity.kind === "local"; // 本機沒有登入，沒東西可以登出
   $("who").title = o.identity.kind === "owner" ? "站長" : o.identity.kind === "nkust" ? "學校帳號" : "本機直接連線";
   renderHost(o); renderPi(o); renderController(o); renderLock(o); renderTimingForm(o);
   push(hist.cpu, o.host.cpu_usage_pct);
@@ -430,6 +452,7 @@ async function post(path, body) {
   const res = await fetch(path, init);
   let data = null;
   try { data = await res.json(); } catch (_) { /* 沒有本文 */ }
+  if (path !== "/api/admin/logout") setTimeout(loadAudit, 300); // 操作完馬上看到新的一筆
   return { ok: res.ok, status: res.status, data };
 }
 function say(id, text, cls) { const m = $(id); m.textContent = text; m.className = "msg " + (cls || ""); }
@@ -552,8 +575,51 @@ $("expBtn").addEventListener("click", async () => {
   btn.disabled = false;
 });
 
+/* ---------- 登出 ---------- */
+/* 先記一筆登出，不管成不成功都前往 Cloudflare Access 的登出網址（清掉登入 cookie） */
+$("logoutBtn").addEventListener("click", async () => {
+  $("logoutBtn").disabled = true;
+  try { await post("/api/admin/logout"); } catch (_) { /* 記不到也要登出 */ }
+  location.href = "/cdn-cgi/access/logout";
+});
+
+/* ---------- 登入與操作紀錄 ---------- */
+const AUDIT_MS = 10000;
+const KIND_TEXT = { login: "登入", logout: "登出", denied: "被拒", action: "操作" };
+function twTime(ts) {
+  const t = Date.parse(ts);
+  if (Number.isNaN(t)) return ts;
+  const d = new Date(t + 8 * 3600 * 1000); // 用 UTC 取值，等於台灣時間
+  const p = (n) => String(n).padStart(2, "0");
+  return `${p(d.getUTCMonth() + 1)}-${p(d.getUTCDate())} ${p(d.getUTCHours())}:${p(d.getUTCMinutes())}:${p(d.getUTCSeconds())}`;
+}
+function renderAudit(list) {
+  const body = $("auditBody");
+  body.replaceChildren();
+  if (!list.length) {
+    const tr = el("tr"), td = el("td", "dim", "還沒有紀錄");
+    td.colSpan = 5;
+    tr.appendChild(td); body.appendChild(tr);
+    return;
+  }
+  for (const r of list) {
+    const tr = el("tr", r.kind === "denied" ? "denied" : "");
+    const t = el("td", "t", twTime(r.ts));
+    tr.append(t, el("td", null, KIND_TEXT[r.kind] || r.kind), el("td", null, r.account), el("td", "t", r.source), el("td", "d", r.detail));
+    body.appendChild(tr);
+  }
+}
+async function loadAudit() {
+  try {
+    const res = await fetch("/api/admin/audit?limit=50", { cache: "no-store", credentials: "same-origin" });
+    if (res.ok) renderAudit((await res.json()).records || []);
+  } catch (_) { /* 下次再試 */ }
+}
+
 poll();
+loadAudit();
 setInterval(poll, POLL_MS);
+setInterval(loadAudit, AUDIT_MS);
 </script>
 </body>
 </html>

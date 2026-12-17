@@ -16,6 +16,7 @@
 
 mod admin;
 mod admin_auth;
+mod audit;
 mod coap;
 mod config;
 mod coord;
