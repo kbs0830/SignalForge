@@ -63,8 +63,13 @@ pub struct TimingConfig {
     pub pedestrian_min_s: u8,
     /// 改善後的行人觸動：右轉動線停止的秒數（與感知層的 `ped_hold_s` 同一個值）。
     pub ped_hold_s: u8,
-    /// 救護車優先綠燈的上限；收到通過訊號會提前結束。
+    /// 救護車優先綠燈的上限；收到通過訊號後不是立刻結束（見 `ambulance_clear_s`）。
     pub ambulance_green_s: u8,
+    /// 收到「救護車通過停止線」後，優先綠燈再維持幾秒才結束。感知層在救護車從隊首放行那一秒就回報通過，
+    /// 但救護車從停止線起步到完全開出路口方框還要幾秒：畫面實測（空車道、`scene_tests` 的
+    /// `救護車空車道開出方框的秒數`）從通過回報起約 5.7 秒，加 1.3 秒餘裕取 7 秒。
+    /// 不留的話優先時相立刻轉黃燈，別的來向的綠燈會在救護車還在方框裡的時候亮起。0 ＝ 立刻結束（舊行為）。
+    pub ambulance_clear_s: u8,
     /// 固定配時是否也做救護車優先。預設不做：固定配時是純對照組。
     pub fixed_mode_ambulance_priority: bool,
 }
@@ -89,6 +94,7 @@ impl Default for TimingConfig {
             pedestrian_min_s: 5,
             ped_hold_s: 12,
             ambulance_green_s: 15,
+            ambulance_clear_s: 7,
             fixed_mode_ambulance_priority: false,
         }
     }
@@ -252,6 +258,8 @@ pub struct Machine {
     /// 改善後的行人停止剩餘秒數。
     ped_hold_left_s: u8,
     ambulance_pending: Option<usize>,
+    /// 已收到救護車通過訊號、優先綠燈正在做最後的清空（`ambulance_clear_s`）。
+    ambulance_clearing: bool,
     /// 被救護車中斷的時相與當時剩餘的綠燈秒數。
     compensation: Option<(usize, u8)>,
     /// 最近一次 tick 拿到的觀測；感知離線為 `None`。
@@ -280,6 +288,7 @@ impl Machine {
             pedestrian_served: false,
             ped_hold_left_s: 0,
             ambulance_pending: None,
+            ambulance_clearing: false,
             compensation: None,
             obs: None,
             owed: vec![false; n_phases],
@@ -301,6 +310,7 @@ impl Machine {
         self.pedestrian_served = false;
         self.ped_hold_left_s = 0;
         self.ambulance_pending = None;
+        self.ambulance_clearing = false;
         self.owed = vec![false; self.n_phases];
         if self.junction == Junction::E && self.mode == Mode::Fixed {
             self.align_fixed_offset();
@@ -513,8 +523,18 @@ impl Machine {
     /// 救護車已通過這個路口：結束優先時相；若還沒輪到就取消排入的優先。
     pub fn ambulance_passed(&mut self) -> Vec<Effect> {
         let mut fx = Vec::new();
-        if let SignalState::Ambulance { phase, .. } = self.state {
-            self.end_ambulance(usize::from(phase), true, &mut fx);
+        if let SignalState::Ambulance { phase, remaining } = self.state {
+            if self.cfg.ambulance_clear_s == 0 {
+                self.end_ambulance(usize::from(phase), true, &mut fx);
+            } else if !self.ambulance_clearing {
+                // 綠燈再維持 `ambulance_clear_s` 秒（已經剩得更少就照剩的），讓救護車開出方框
+                self.ambulance_clearing = true;
+                let left = remaining.min(self.cfg.ambulance_clear_s);
+                self.state = SignalState::Ambulance {
+                    phase,
+                    remaining: left,
+                };
+            }
         } else {
             self.ambulance_pending = None;
         }
@@ -557,7 +577,8 @@ impl Machine {
             SignalState::Ambulance { phase, .. } => {
                 self.state = SignalState::Ambulance { phase, remaining };
                 if remaining == 0 {
-                    self.end_ambulance(usize::from(phase), false, &mut fx);
+                    let passed = self.ambulance_clearing;
+                    self.end_ambulance(usize::from(phase), passed, &mut fx);
                 }
             }
         }
@@ -761,6 +782,7 @@ impl Machine {
     }
 
     fn end_ambulance(&mut self, phase: usize, passed: bool, fx: &mut Vec<Effect>) {
+        self.ambulance_clearing = false;
         fx.push(Effect::AmbulanceEnded { phase, passed });
         let continues = self.next_green == phase
             && self.ambulance_pending.is_none()
@@ -1589,13 +1611,35 @@ mod tests {
                 remaining: 13
             }
         );
+        // 通過訊號：綠燈不是立刻結束，再留 `ambulance_clear_s`（7 秒）讓救護車開出方框
         let fx = m.ambulance_passed();
+        assert!(fx.is_empty());
         assert_eq!(
-            fx[0],
-            Effect::AmbulanceEnded {
+            m.state(),
+            SignalState::Ambulance {
                 phase: 2,
-                passed: true
+                remaining: 7
             }
+        );
+        let mut ended = None;
+        for k in 1..=7 {
+            let fx = m.tick(o.as_ref());
+            if let Some(e) = fx
+                .iter()
+                .find(|e| matches!(e, Effect::AmbulanceEnded { .. }))
+            {
+                ended = Some((k, *e));
+            }
+        }
+        assert_eq!(
+            ended,
+            Some((
+                7,
+                Effect::AmbulanceEnded {
+                    phase: 2,
+                    passed: true
+                }
+            ))
         );
         assert_eq!(m.state(), SignalState::yellow(2, 3));
     }
