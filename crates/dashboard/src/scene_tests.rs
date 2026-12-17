@@ -24,6 +24,8 @@ struct Backend {
     seq: u32,
     /// 累計回報過的放行台數（每筆只算一次）。
     reported: u64,
+    /// 不規則的號誌時間表（模擬智慧配時：綠燈長短不一、有黃燈與全紅）；沒有就用固定的 84 秒一輪。
+    timeline: Option<[Vec<SignalState>; 2]>,
 }
 
 impl Backend {
@@ -39,6 +41,7 @@ impl Backend {
             amb_since: [None; 2],
             seq: 0,
             reported: 0,
+            timeline: None,
         }
     }
 
@@ -55,13 +58,20 @@ impl Backend {
             amb_since: [None; 2],
             seq: 0,
             reported: 0,
+            timeline: None,
         }
     }
 
     /// 這一秒的號誌（含救護車優先）：救護車到了停止線後，先走 3 秒黃燈與 2 秒全紅，再給它的時相綠燈
     /// （原本就是它的時相綠燈就直接給）。
     fn signal_now(&mut self, t: u32, j: Junction) -> SignalState {
-        let base = Self::signal(t, j);
+        let base = match &self.timeline {
+            Some(tl) => tl[j.index()]
+                .get(t as usize)
+                .copied()
+                .unwrap_or(SignalState::AllRed { remaining: 1 }),
+            None => Self::signal(t, j),
+        };
         let at_line = self
             .sim
             .ambulance()
@@ -110,7 +120,16 @@ impl Backend {
             .enumerate()
         {
             if p >= start && p < start + len {
-                return SignalState::green(phase as u8, (start + len - p) as u8);
+                let left = start + len - p;
+                // 綠燈最後 3 秒是黃燈（和真的控制器一樣：綠燈結束先黃燈再全紅）
+                return if left <= 3 {
+                    SignalState::Yellow {
+                        phase: phase as u8,
+                        remaining: left as u8,
+                    }
+                } else {
+                    SignalState::green(phase as u8, (left - 3) as u8)
+                };
             }
         }
         SignalState::AllRed { remaining: 1 }
@@ -474,6 +493,12 @@ fn run_scaled(seed: u64, scenario: Scenario, secs: u32, k: f64) -> (Scene, Backe
                     l.total,
                     l.pending.len()
                 );
+                for c in l.cars.iter() {
+                    eprintln!(
+                        "  lane car #{} s={:.1} v={:.1} dest={:?} react={:.1}",
+                        c.id, c.s, c.v, c.dest, c.react
+                    );
+                }
                 for c in s.movers.iter().filter(|c| !matches!(c.mode, Mode::Queue)) {
                     if c.x < 400.0 || matches!(c.mode, Mode::Transit { .. }) {
                         eprintln!(
@@ -732,7 +757,7 @@ fn assert_overlap_ok(rs: &RunStats) {
 #[test]
 fn 後端引擎餵三分鐘_畫面不重疊_不倒退_不瞬移() {
     let (s, _be, rs) = run(20_261_222, Scenario::PeakAsymmetric, 180);
-    assert!(s.stats.started > 300, "放行太少，測試沒意義：{:?}", s.stats);
+    assert!(s.stats.started > 250, "放行太少，測試沒意義：{:?}", s.stats);
     eprintln!(
         "最大瞬移 {:.1}px、最大待放行 {:.2}s",
         rs.max_jump, rs.max_pending_age
@@ -955,8 +980,9 @@ fn 長跑檢查(seed: u64, scenario: Scenario, secs: u32, k: f64) {
     assert_overlap_ok(&rs);
     assert_eq!(s.stats.reported, be.reported, "{:?}", s.stats);
     assert_eq!(s.stats.dropped, 0, "{:?}", s.stats);
+    // 紅燈時被停止線擋下來的車（後端早已記成放行）要等下一輪綠燈才演，所以積壓的上限比沒有停止線時高
     assert!(
-        rs.max_backlog <= 16,
+        rs.max_backlog <= 32,
         "待放行積壓 {}：{:?}",
         rs.max_backlog,
         s.stats
@@ -1816,4 +1842,286 @@ fn wide_amb_sweep() {
         }
     }
     eprintln!("bad={bad}");
+}
+
+/// 不規則的號誌時間表：每個時相綠燈 `min_g..=max_g` 秒（隨機），接 3 秒黃燈與 `all_red` 秒全紅，
+/// 時相順序輪轉。長短不一用來模擬智慧配時（提早結束、延長），兩個路口各自一條。
+fn erratic_timeline(
+    seed: u64,
+    min_g: u32,
+    max_g: u32,
+    all_red: u32,
+    secs: u32,
+) -> [Vec<SignalState>; 2] {
+    [0u64, 1].map(|j| {
+        let mut x =
+            seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (j + 1).wrapping_mul(0xD1B5_4A32_D192_ED03);
+        let mut next = move || {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x
+        };
+        let mut v: Vec<SignalState> = Vec::new();
+        let mut phase = (j * 2) as u8;
+        while (v.len() as u32) < secs {
+            let g = min_g + (next() % u64::from(max_g - min_g + 1)) as u32;
+            for r in (1..=g).rev() {
+                v.push(SignalState::green(phase, r as u8));
+            }
+            for r in (1..=3u8).rev() {
+                v.push(SignalState::Yellow {
+                    phase,
+                    remaining: r,
+                });
+            }
+            for r in (1..=all_red).rev() {
+                v.push(SignalState::AllRed { remaining: r as u8 });
+            }
+            phase = (phase + 1) % 4;
+        }
+        v
+    })
+}
+
+/// 這個號誌狀態下，路口 `j` 的動線 `(arm, dest)`（路口自己的來向與去向）可不可以通過停止線：
+/// 綠燈（含救護車優先）放行的動線，或黃燈時該時相的動線（黃燈中開過算合法）。
+fn may_cross(j: Junction, layout: Layout, sig: &SignalState, arm: Arm, dest: Dest) -> bool {
+    match *sig {
+        SignalState::Green { .. } | SignalState::Ambulance { .. } => {
+            release_moves(j, layout, sig).contains(arm, dest)
+        }
+        SignalState::Yellow { phase, .. } => signalforge_shared::geo::phases(j, layout)
+            .get(usize::from(phase))
+            .is_some_and(|p| p.moves.contains(arm, dest)),
+        _ => false,
+    }
+}
+
+#[derive(Debug, Default)]
+struct RedRun {
+    /// 車頭過停止線的次數，與其中燈號不放行時（黃燈結束後）過線的次數。
+    crossed: usize,
+    red_line: usize,
+    /// 車頭進入路口方框（過了停止線再 14 px）時燈號不放行的次數。
+    red_box: usize,
+    /// 違規的明細（除錯用，最多 12 筆）。
+    detail: Vec<String>,
+    /// 兩台車身重疊持續最久的秒數（路口裡不同軌跡交會會短暫重疊，後端在算那段衝突；卡住才是問題）。
+    max_overlap_s: f64,
+    teleports: usize,
+    /// 最大的單幀位移（px）。
+    max_step: f64,
+    max_cars: usize,
+    /// 已過停止線的駛離車，速度幾乎是 0 的累計「車·秒」與單台連續最久的秒數（卡在路口）。
+    stuck_car_s: f64,
+    max_stuck_s: f64,
+}
+
+/// 照後端引擎＋指定的號誌時間表跑 `secs` 模擬秒，逐幀統計每台車通過停止線時的燈號。
+fn red_run(
+    layout: Layout,
+    k: f64,
+    seed: u64,
+    secs: u32,
+    tl: Option<[Vec<SignalState>; 2]>,
+) -> RedRun {
+    let mut be = Backend::with(seed, Scenario::PeakAsymmetric, layout, false);
+    be.timeline = tl;
+    let mut s = Scene::new();
+    let mut out = RedRun::default();
+    let mut now = 0.0f64;
+    // 每台車上一幀的 (車頭離停止線, 車身中心離停止線)
+    let mut prev: HashMap<u64, (f64, f64)> = HashMap::new();
+    let mut last_pos: HashMap<u64, (f64, f64)> = HashMap::new();
+    let mut stuck: HashMap<u64, f64> = HashMap::new();
+    let mut overlap_since: HashMap<(u64, u64), f64> = HashMap::new();
+    for sec in 0..secs {
+        let st = be.step();
+        s.on_state(&st, now * 1000.0, sec == 0);
+        let mut left = 1.0f64;
+        while left > 1e-9 {
+            let dt = (k / 60.0).min(left);
+            left -= dt;
+            s.advance(dt / k, k);
+            now += dt;
+            // (車, 路口, 來向, 去向, 車心離停止線)；去向都換成路口自己的
+            let mut cars: Vec<(&Car, Junction, Arm, Dest, f64)> = Vec::new();
+            for l in &s.lanes {
+                for c in l.cars.iter().filter(|c| !c.amb) {
+                    cars.push((c, l.j, l.own_arm, Frame::of(l.j).dest(c.dest), c.s));
+                }
+            }
+            for m in s.movers.iter().filter(|m| !m.amb) {
+                if let Mode::Depart {
+                    path, dist, rot, ..
+                } = &m.mode
+                {
+                    let j = if *rot { Junction::E } else { Junction::W };
+                    let fr = Frame::of(j);
+                    let arm = fr.arm(Arm::from_index((path.key / 10_000) as usize).expect("來向"));
+                    cars.push((m, j, arm, fr.dest(m.dest), SLOT0 - dist));
+                }
+            }
+            out.max_cars = out.max_cars.max(cars.len());
+            let mut xs: Vec<&Car> = cars.iter().map(|c| c.0).collect();
+            xs.sort_by(|a, b| a.x.total_cmp(&b.x));
+            let mut now_pairs: HashMap<(u64, u64), f64> = HashMap::new();
+            for (a, ca) in xs.iter().enumerate() {
+                for cb in xs.iter().skip(a + 1) {
+                    if cb.x - ca.x > 24.0 {
+                        break;
+                    }
+                    if overlap(ca, cb) {
+                        let key = (ca.id.min(cb.id), ca.id.max(cb.id));
+                        let since = overlap_since.get(&key).copied().unwrap_or(now);
+                        now_pairs.insert(key, since);
+                        out.max_overlap_s = out.max_overlap_s.max(now - since);
+                    }
+                }
+            }
+            overlap_since = now_pairs;
+            for (c, j, arm, dest, cs) in cars {
+                let front = cs - CAR_L / 2.0;
+                let sig = st.intersections[j.index()].signal;
+                if let Some(&(pf, _)) = prev.get(&c.id) {
+                    if pf > 0.0 && front <= 0.0 {
+                        out.crossed += 1;
+                        let allowed = if matches!(c.mode, Mode::Queue) {
+                            // 排隊中預先起步的車去向只是猜的（後端放行才確定），看整個來向有沒有放行
+                            Dest::ALL
+                                .into_iter()
+                                .any(|d| may_cross(j, layout, &sig, arm, d))
+                        } else {
+                            may_cross(j, layout, &sig, arm, dest)
+                        };
+                        if !allowed {
+                            out.red_line += 1;
+                            if out.detail.len() < 12 {
+                                out.detail.push(format!(
+                                    "越線 t={now:.1} {j:?} {arm:?}->{dest:?} 燈={sig:?} {} v={:.1}",
+                                    if matches!(c.mode, Mode::Queue) {
+                                        "排隊中預先起步"
+                                    } else {
+                                        "已放行"
+                                    },
+                                    c.v
+                                ));
+                            }
+                        }
+                    }
+                    if pf > -LINE_TO_BOX
+                        && front <= -LINE_TO_BOX
+                        && !may_cross(j, layout, &sig, arm, dest)
+                        && !matches!(c.mode, Mode::Queue)
+                    {
+                        out.red_box += 1;
+                        if out.detail.len() < 12 {
+                            out.detail.push(format!(
+                                "進方框 t={now:.1} {j:?} {arm:?}->{dest:?} 燈={sig:?} v={:.1}",
+                                c.v
+                            ));
+                        }
+                    }
+                }
+                if matches!(c.mode, Mode::Depart { .. }) && front < -2.0 && c.v < 0.5 {
+                    out.stuck_car_s += dt;
+                    let e = stuck.entry(c.id).or_insert(0.0);
+                    *e += dt;
+                    out.max_stuck_s = out.max_stuck_s.max(*e);
+                } else {
+                    stuck.remove(&c.id);
+                }
+                prev.insert(c.id, (front, cs));
+                if let Some(&(lx, ly)) = last_pos.get(&c.id) {
+                    let d = (c.x - lx).hypot(c.y - ly);
+                    out.max_step = out.max_step.max(d);
+                    if d > 4.0 * k + 2.0 {
+                        out.teleports += 1;
+                    }
+                }
+                last_pos.insert(c.id, (c.x, c.y));
+            }
+        }
+    }
+    out
+}
+
+/// 固定配時（每個時相綠燈 28 秒）與智慧配時樣（綠燈 10–40 秒隨機，模擬提早結束與延長）的號誌時間表。
+fn red_schedules(secs: u32) -> [(&'static str, Option<[Vec<SignalState>; 2]>); 2] {
+    [
+        ("固定樣", Some(erratic_timeline(7, 28, 28, 1, secs + 60))),
+        ("智慧樣", Some(erratic_timeline(7, 10, 40, 1, secs + 60))),
+    ]
+}
+
+fn check_red_run(layout: Layout, k: f64, secs: u32) {
+    for (name, tl) in red_schedules(secs) {
+        let r = red_run(layout, k, 11, secs, tl);
+        let ctx = format!("{layout:?} {k}× {name}：{r:?}");
+        assert!(r.crossed > 300, "要有足夠的過線車輛 {ctx}");
+        assert_eq!(r.red_line, 0, "紅燈時車頭越過停止線 {ctx}");
+        assert!(
+            r.red_box <= 1,
+            "黃燈結束後才進路口方框（只容許煞不住的兩難區 1 台） {ctx}"
+        );
+        assert!(r.max_overlap_s <= 8.0, "車身重疊太久 {ctx}");
+        assert_eq!(r.teleports, 0, "瞬移 {ctx}");
+        assert!(r.max_stuck_s < 10.0, "車卡在路口 {ctx}");
+    }
+}
+
+#[test]
+fn 停止線不是裝飾品_現況_八倍速_固定與智慧樣號誌() {
+    check_red_run(Layout::Before, 8.0, 600);
+}
+
+#[test]
+fn 停止線不是裝飾品_改善後_八倍速_固定與智慧樣號誌() {
+    check_red_run(Layout::After, 8.0, 600);
+}
+
+#[test]
+fn 停止線不是裝飾品_三十二倍速_兩種配置() {
+    check_red_run(Layout::Before, 32.0, 400);
+    check_red_run(Layout::After, 32.0, 400);
+}
+
+#[test]
+fn 停止線不是裝飾品_一倍速() {
+    check_red_run(Layout::After, 1.0, 400);
+}
+
+#[test]
+#[ignore]
+fn 闖紅燈診斷() {
+    let ks: Vec<f64> = std::env::var("RK").map_or(vec![1.0, 8.0, 32.0], |v| {
+        v.split(',').filter_map(|x| x.parse().ok()).collect()
+    });
+    let secs: u32 = std::env::var("RS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(1500);
+    for layout in [Layout::Before, Layout::After] {
+        for &k in &ks {
+            for (name, tl) in red_schedules(secs) {
+                let r = red_run(layout, k, 11, secs, tl);
+                eprintln!(
+                    "{layout:?} k={k} {name}: 過線={} 紅燈越線={} 進方框={} 車身重疊最久={:.1}s 瞬移={} 最大步={:.1} 車數={} 卡在路口車秒={:.0} 單台最久={:.0}s",
+                    r.crossed,
+                    r.red_line,
+                    r.red_box,
+                    r.max_overlap_s,
+                    r.teleports,
+                    r.max_step,
+                    r.max_cars,
+                    r.stuck_car_s,
+                    r.max_stuck_s
+                );
+                for d in r.detail.iter().take(6) {
+                    eprintln!("    {d}");
+                }
+            }
+        }
+    }
 }
