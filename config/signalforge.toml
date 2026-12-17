@@ -51,6 +51,8 @@ ramp_priority_ratio = 0.7
 pedestrian_s = 15
 pedestrian_min_s = 5
 ambulance_green_s = 15
+# 救護車通過停止線的回報之後，優先綠燈再維持幾秒讓它開出路口方框（畫面實測約 5.7 秒 + 1.3 秒餘裕）
+ambulance_clear_s = 7
 # 固定配時是純對照組，不做救護車優先
 fixed_mode_ambulance_priority = false
 
