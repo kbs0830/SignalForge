@@ -9,7 +9,7 @@ use signalforge_shared::JunctionSignal;
 use signalforge_shared::Mode;
 use signalforge_shared::SignalState;
 use signalforge_shared::api::ExperimentRequest;
-use signalforge_shared::geo::{self, Dest, Junction, Layout, RouteClass};
+use signalforge_shared::geo::{self, Dest, Junction, Layout, Link, RouteClass};
 use signalforge_shared::sim::{Interchange, ReleaseSignal, SimConfig, VehicleKind};
 use signalforge_shared::types::Scenario;
 
@@ -55,7 +55,7 @@ fn overload_then_normal(
     let mut machines = Junction::ALL.map(|j| Machine::new(j, layout, timing.clone(), mode));
     let params = CoordParams {
         layout,
-        link_capacity: sim.link_capacity(),
+        link_capacity: Link::ALL.map(|l| sim.link_capacity(l)),
         priority_ratio: timing.link_priority_ratio,
         ramp_storage_per_lane: sim.config().ramp_storage_per_lane(),
         ramp_priority_ratio: timing.ramp_priority_ratio,
@@ -121,6 +121,11 @@ fn 過載後智慧配時退得回來_現況與改善後都是() {
     // 200% 車流 10 分鐘後兩種配時都很難在 2 小時內退回平常：實測 5 個種子，智慧配時 2 小時後佇列 45–391，
     // 只有 1 個種子回到平常（6659 秒）；固定配時 5 個種子都沒回到平常（結束 155–260）。
     // 所以現況只檢查「在退」，不再要求回到平常；這是模型改變的結果，不是調參。
+    // 【2026-12-18 連接段容量 27 → 東行 54／西行 72 之後（每車道 120 m ÷ 6.5 m ＝ 18 台，假設值）】
+    // 後端不再動不動被「連接段滿載」擋住，過載退得快很多，5 個種子實測：
+    //   現況：智慧 2 小時後佇列 112–143（峰值 590–668，約 20%；之前 244–440），降到一半 925–1052 秒，仍沒有回到平常（≤100）；
+    //   改善後：智慧降到一半 426–619 秒（之前 745–1017）、回到平常 1028–1500 秒（之前 1301–2186）；固定配時仍 2 小時內沒回到平常。
+    // 門檻照「實測最大值加約 40% 餘裕」重訂：改善後回到平常上限 2400 → 2100 秒、降到一半上限 1200 → 900 秒。
     // 【2026-12-17 照交通局圖面改車道之後】現況的車道配置變了（W.Eb 3 直 2 右、E.Wb 4 條全直行且不再有右轉進來的車、
     // 平面側車道 4 條、下匝道多一個左轉進連接段），實測 5 個種子智慧配時 2 小時後佇列是過載峰值的 42%–85%
     // （固定配時 67%–80%，其中 2 個種子智慧比固定退得少），所以現況的「在退」門檻從七成放寬到九成（仍要求有退）；
@@ -151,7 +156,7 @@ fn 過載後智慧配時退得回來_現況與改善後都是() {
             }
             let limit_s = match layout {
                 Layout::Before => unreachable!("現況在上面已檢查完"),
-                Layout::After => 2400,
+                Layout::After => 2100,
             };
             let rec = smart.recovered_after_s.unwrap_or_else(|| {
                 panic!(
@@ -165,10 +170,9 @@ fn 過載後智慧配時退得回來_現況與改善後都是() {
                 smart.peak_queue
             );
             let half = smart.half_peak_after_s.expect("智慧配時應降到峰值一半");
-            // 【2026-12-18 放行順序改成「長隊優先、輪流」之後】上限 1000 → 1200：5 個種子降到一半 745–1017 秒（原本 697–997，
-            // 原上限只比最大值多 0.3%，放行順序一變、同一種子的亂數軌跡就換一條）；兩組平均 873／821 秒。
+            // 【2026-12-18】降到一半的上限先因放行順序改變從 1000 放寬到 1200，連接段容量加大後實測 426–619 秒，改訂 900。
             assert!(
-                half <= 1200,
+                half <= 900,
                 "{layout:?} 種子 {seed}：降到峰值一半花了 {half} 秒"
             );
             assert!(
@@ -369,7 +373,7 @@ fn closed_loop(
     let mut machines = Junction::ALL.map(|j| Machine::new(j, layout, timing.clone(), mode));
     let params = CoordParams {
         layout,
-        link_capacity: sim.link_capacity(),
+        link_capacity: Link::ALL.map(|l| sim.link_capacity(l)),
         priority_ratio: timing.link_priority_ratio,
         ramp_storage_per_lane: sim.config().ramp_storage_per_lane(),
         ramp_priority_ratio: timing.ramp_priority_ratio,

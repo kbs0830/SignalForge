@@ -722,7 +722,7 @@ mod tests {
             link: l,
             in_transit: 3,
             occupancy: 7,
-            capacity: 27,
+            capacity: l.capacity(18),
             full_s: 0,
         };
         LiveState {
@@ -772,7 +772,7 @@ mod tests {
         assert_eq!(serde_json::from_str::<LiveState>(&json).unwrap(), s);
         assert_eq!(s.intersection(Junction::E).junction, Junction::E);
         assert_eq!(s.intersection(Junction::W).queue_len(), 15);
-        assert_eq!(s.link.get(Link::Westbound).capacity, 27);
+        assert_eq!(s.link.get(Link::Westbound).capacity, 72);
 
         let snap = StateSnapshot {
             state: s,
@@ -809,7 +809,7 @@ mod tests {
 
         let geo = GeometryResponse {
             layout: Layout::Before,
-            geometry: GeometryView::build(8, 9),
+            geometry: GeometryView::build(8, 18),
         };
         let json = serde_json::to_string(&geo).unwrap();
         assert!(json.contains(r#""layout":"before""#) && json.contains(r#""junctions""#));
@@ -839,7 +839,7 @@ mod tests {
                 transport: None,
                 layout: Some(Layout::After),
                 link_travel_s: Some(8),
-                link_storage_per_lane: Some(9),
+                link_storage_per_lane: Some(18),
                 discharge_headway_s: Some(2),
                 right_merge_headway_before_s: Some(3),
                 right_merge_headway_after_s: Some(2),
@@ -934,7 +934,7 @@ mod tests {
             traffic: Some(TrafficSettings::default()),
             timing: Some(TimingSetting::default()),
             link_travel_s: Some(8),
-            link_storage_per_lane: Some(9),
+            link_storage_per_lane: Some(18),
             ramp_storage_per_lane: Some(9),
             lanes_per_approach: None,
             turn_left: None,

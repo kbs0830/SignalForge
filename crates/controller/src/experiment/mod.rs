@@ -421,7 +421,7 @@ mod tests {
         assert_eq!(sum.timing, Some(TimingSetting::default()));
         assert_eq!(
             (sum.link_travel_s, sum.link_storage_per_lane),
-            (Some(8), Some(9))
+            (Some(8), Some(18))
         );
         assert_eq!(sum.lanes_per_approach, None, "舊模型的欄位不填");
 

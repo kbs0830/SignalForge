@@ -100,7 +100,7 @@ impl Junction {
     }
 }
 
-/// 兩條連接段（各 [`LINK_LANES`] 車道）。
+/// 兩條連接段（東行 3 車道、西行 4 車道）。
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, Encode, Decode,
 )]
@@ -120,6 +120,19 @@ impl Link {
 
     pub const fn index(self) -> usize {
         self as usize
+    }
+
+    /// 連接段這個方向的車道數：東行 3 條（W.Eb 通往連接段的 3 條直行車道）、西行 4 條（E.Wb 的 4 條車道全往西）。
+    pub const fn lanes(self) -> u32 {
+        match self {
+            Link::Eastbound => 3,
+            Link::Westbound => 4,
+        }
+    }
+
+    /// 這個方向的容量（台）＝車道數 × 每車道儲車量。
+    pub const fn capacity(self, storage_per_lane: u32) -> u32 {
+        self.lanes() * storage_per_lane
     }
 
     pub const fn label(self) -> &'static str {
@@ -143,8 +156,16 @@ impl Link {
     }
 }
 
-/// 連接段的車道數。
+/// 連接段下游那個「被供車來向」的車道數（W.Wb、E.Eb 各 3 條，畫面上接連接段的車道）。
+/// 連接段本身東行 3 條、西行 4 條，見 [`Link::lanes`]。
 pub const LINK_LANES: usize = 3;
+
+/// 兩個路口之間連接段的長度（公分）。**假設值**：使用者估計約 120 公尺，不是實測。
+pub const LINK_LENGTH_CM: u32 = 12_000;
+/// 一台車含前後間距占的路段長度（公分）。**假設值**：6.5 公尺（車長約 4.5 公尺加間距）。
+pub const VEHICLE_PITCH_CM: u32 = 650;
+/// 連接段每車道可儲的車數＝長度 ÷ 每台占用長度（無條件捨去）：120 m ÷ 6.5 m ＝ 18 台。
+pub const LINK_STORAGE_PER_LANE: u32 = LINK_LENGTH_CM / VEHICLE_PITCH_CM;
 
 /// 路口的四個來向。
 ///
@@ -1095,17 +1116,22 @@ pub struct LinkView {
     pub label: String,
     pub from: Junction,
     pub to: Junction,
+    /// 這個方向的車道數。
+    pub lanes: u32,
+    /// 這個方向的容量（台）＝車道數 × 每車道儲車量。
+    pub capacity: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LinkParams {
-    pub lanes: u32,
     /// 行駛時間（秒）。
     pub travel_s: u32,
-    /// 每車道儲車量（台）。
+    /// 每車道儲車量（台）。預設由長度 ÷ 每台占用長度算出（見 [`LINK_STORAGE_PER_LANE`]）。
     pub storage_per_lane: u32,
-    /// 容量（台）＝車道數 × 每車道儲車量。
-    pub capacity: u32,
+    /// 連接段長度（公分），假設值。
+    pub length_cm: u32,
+    /// 每台車含間距占用的長度（公分），假設值。
+    pub vehicle_pitch_cm: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1171,6 +1197,8 @@ impl GeometryView {
                 label: l.label().to_owned(),
                 from: l.from_junction(),
                 to: l.to_junction(),
+                lanes: l.lanes(),
+                capacity: l.capacity(link_storage_per_lane),
             })
             .collect();
         Self {
@@ -1178,10 +1206,10 @@ impl GeometryView {
             layouts,
             links,
             link: LinkParams {
-                lanes: LINK_LANES as u32,
                 travel_s: link_travel_s,
                 storage_per_lane: link_storage_per_lane,
-                capacity: LINK_LANES as u32 * link_storage_per_lane,
+                length_cm: LINK_LENGTH_CM,
+                vehicle_pitch_cm: VEHICLE_PITCH_CM,
             },
             route_classes: RouteClass::ALL
                 .into_iter()
@@ -1756,8 +1784,21 @@ mod tests {
     }
 
     #[test]
+    fn 連接段車道數與進連接段的車道配置一致() {
+        // 東行連接段由 W.Eb 通往東的車道供車，西行由 E.Wb 通往西的車道供車（下匝道的左轉併入另算，不改車道數）
+        let feeding = |j: Junction, arm: Arm| {
+            lane_dests(j, arm)
+                .iter()
+                .filter(|d| d.contains(&j.link_dest()))
+                .count() as u32
+        };
+        assert_eq!(feeding(Junction::W, Arm::Eb), Link::Eastbound.lanes());
+        assert_eq!(feeding(Junction::E, Arm::Wb), Link::Westbound.lanes());
+    }
+
+    #[test]
     fn 幾何快照由資料表建出() {
-        let g = GeometryView::build(8, 9);
+        let g = GeometryView::build(8, 18);
         assert_eq!(g.junctions.len(), 2);
         let w = &g.junctions[0];
         assert_eq!(w.junction, Junction::W);
@@ -1778,7 +1819,10 @@ mod tests {
                 dest: Dest::Surface
             }]
         );
-        assert_eq!(g.link.capacity, 27);
+        // 連接段容量：每車道 120 m ÷ 6.5 m ＝ 18 台（假設值），東行 3 條 54 台、西行 4 條 72 台
+        assert_eq!(LINK_STORAGE_PER_LANE, 18);
+        assert_eq!(g.links[Link::Eastbound.index()].capacity, 54);
+        assert_eq!(g.links[Link::Westbound.index()].capacity, 72);
         assert_eq!(g.route_classes.len(), 14);
         let json = serde_json::to_string(&g).unwrap();
         assert!(json.contains("平面側車道"));

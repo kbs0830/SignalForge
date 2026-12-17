@@ -20,7 +20,7 @@ use signalforge_shared::api::{
     HistoryPoint, IntersectionState, LaneState, LinkDirState, LinkState, LiveEvent, LiveState,
     SensorHealth, SensorView, StateSnapshot, TransportInfo,
 };
-use signalforge_shared::geo::{self, Arm, Junction, LINK_LANES, Layout, Link, PhaseView};
+use signalforge_shared::geo::{self, Arm, Junction, Layout, Link, PhaseView};
 use signalforge_shared::pi::PiHealth;
 use signalforge_shared::traffic::{TimingSetting, TrafficSettings};
 use signalforge_shared::types::{LEGACY_MAX_SPEED, MAX_SPEED, SPEEDS, speed_period};
@@ -738,15 +738,16 @@ impl Engine {
         }
     }
 
-    /// 連接段容量：感知層回報的每車道儲車量優先，沒有就用設定檔。
-    fn link_capacity(&self) -> u32 {
+    /// 兩條連接段各自的容量（依 `Link::index`）：感知層回報的每車道儲車量優先，沒有就用設定檔；
+    /// 再乘上該方向的車道數（東行 3、西行 4）。
+    fn link_capacity(&self) -> [u32; 2] {
         let per_lane = self
             .sensor_health
             .as_ref()
             .map_or(self.link_storage_cfg, |h| {
                 u32::from(h.link_storage_per_lane)
             });
-        LINK_LANES as u32 * per_lane
+        Link::ALL.map(|l| l.capacity(per_lane))
     }
 
     fn link_travel_s(&self) -> u32 {
@@ -1650,7 +1651,7 @@ impl Engine {
                 link,
                 in_transit: r.map_or(0, |l| u32::from(l.in_transit)),
                 occupancy: r.map_or(0, |l| u32::from(l.occupancy)),
-                capacity,
+                capacity: capacity[link.index()],
                 full_s: r.map_or(0, |l| l.full_s),
             }
         };

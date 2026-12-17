@@ -68,8 +68,8 @@ impl Sensing for Interchange {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CoordParams {
     pub layout: Layout,
-    /// 連接段容量（台）＝車道數 × 每車道儲車量。
-    pub link_capacity: u32,
+    /// 兩條連接段各自的容量（台）＝該方向車道數 × 每車道儲車量，依 [`Link::index`]：東行 54、西行 72（預設）。
+    pub link_capacity: [u32; 2],
     /// 連接段優先的門檻比例（0–1）。
     pub priority_ratio: f64,
     /// 目前配置下，下匝道停等區每車道可停台數。
@@ -107,7 +107,8 @@ pub fn observe(src: &impl Sensing, p: &CoordParams) -> [Obs; 2] {
 }
 
 fn observe_junction(src: &impl Sensing, p: &CoordParams, j: Junction) -> Obs {
-    let blocked = p.link_capacity > 0 && src.link_occupancy(j.out_link()) >= p.link_capacity;
+    let out_cap = p.link_capacity[j.out_link().index()];
+    let blocked = out_cap > 0 && src.link_occupancy(j.out_link()) >= out_cap;
     let phases = geo::phases(j, p.layout);
     let queues: [Vec<u32>; 4] = Arm::ALL.map(|arm| src.lane_queues(j, arm));
     let queue_at = |arm: Arm, lane: usize| queues[arm.index()].get(lane).copied().unwrap_or(0);
@@ -132,9 +133,11 @@ fn observe_junction(src: &impl Sensing, p: &CoordParams, j: Junction) -> Obs {
 
     let fed_arm = j.link_fed_arm();
     let fed_queue: u32 = queues[fed_arm.index()].iter().sum();
-    let threshold = f64::from(p.link_capacity) * p.priority_ratio;
+    // 供車給這個來向的是進入本路口的那條連接段（另一個路口的出口）
+    let in_cap = p.link_capacity[j.other().out_link().index()];
+    let threshold = f64::from(in_cap) * p.priority_ratio;
     let priority_phase =
-        (p.link_capacity > 0 && f64::from(fed_queue) >= threshold && fed_queue > 0).then(|| {
+        (in_cap > 0 && f64::from(fed_queue) >= threshold && fed_queue > 0).then(|| {
             // 被供車來向跨好幾個時相：選這個來向關鍵車道最長的那個時相，平手取前面的（直行）
             let mut best: Option<(usize, u32)> = None;
             for (i, phase) in phases.iter().enumerate() {
@@ -185,7 +188,8 @@ mod tests {
         JunctionReport, LinkReport, PROTO_VER, lane_offset, lane_slots,
     };
 
-    const CAP: u32 = 27;
+    /// 東行 3 車道 × 18、西行 4 車道 × 18（每車道 120 m ÷ 6.5 m，假設值）
+    const CAP: [u32; 2] = [54, 72];
 
     fn params(layout: Layout) -> CoordParams {
         CoordParams {
@@ -311,23 +315,23 @@ mod tests {
             (Junction::W, Arm::Eb, 3, 3, Dest::Surface),
             (Junction::W, Arm::Wb, 1, 2, Dest::West),
         ];
-        // 連接段東行占用 26 < 27：不堵，12 算
-        let r = report(&set, [26, 0]);
+        // 連接段東行占用 53 < 54：不堵，12 算
+        let r = report(&set, [53, 0]);
         assert_eq!(observe(&r, &params(Layout::After))[0].demand[0], 12);
-        // 占用 27 ≥ 容量：隊首要進連接段的車道不算，剩 Surface 的 3 與 Wb 的 2
-        let r = report(&set, [27, 0]);
+        // 占用 54 ≥ 容量（東行 3 車道 × 18）：隊首要進連接段的車道不算，剩 Surface 的 3 與 Wb 的 2
+        let r = report(&set, [54, 0]);
         assert_eq!(observe(&r, &params(Layout::After))[0].demand[0], 3);
         // 西行連接段（E 的出口）占用不影響 W
-        let r = report(&set, [0, 27]);
+        let r = report(&set, [0, 72]);
         assert_eq!(observe(&r, &params(Layout::After))[0].demand[0], 12);
         // 只剩被擋的車道時需求為 0 → 狀態機會提早結束讓給別的時相
-        let r = report(&[(Junction::W, Arm::Eb, 0, 12, Dest::East)], [30, 0]);
+        let r = report(&[(Junction::W, Arm::Eb, 0, 12, Dest::East)], [60, 0]);
         assert_eq!(observe(&r, &params(Layout::After))[0].demand[0], 0);
     }
 
     #[test]
     fn 連接段優先_供車來向排隊達容量六成() {
-        // 容量 27 × 0.6 = 16.2：16 不到、17 才到
+        // W.Wb 由西行連接段供車：容量 72（4 車道 × 18）× 0.6 = 43.2：43 不到、44 才到
         let q = |n: u16| {
             report(
                 &[
@@ -338,19 +342,19 @@ mod tests {
             )
         };
         assert_eq!(
-            observe(&q(16), &params(Layout::After))[0].priority_phase,
+            observe(&q(43), &params(Layout::After))[0].priority_phase,
             None
         );
         assert_eq!(
-            observe(&q(17), &params(Layout::After))[0].priority_phase,
+            observe(&q(44), &params(Layout::After))[0].priority_phase,
             Some(0)
         );
         // 左轉車道（L0）比直行車道長：優先給左轉專用時相，免得左轉車排滿連接段儲車位
         let left_heavy = report(
             &[
-                (Junction::W, Arm::Wb, 0, 12, Dest::Surface),
-                (Junction::W, Arm::Wb, 1, 3, Dest::West),
-                (Junction::W, Arm::Wb, 2, 2, Dest::West),
+                (Junction::W, Arm::Wb, 0, 36, Dest::Surface),
+                (Junction::W, Arm::Wb, 1, 5, Dest::West),
+                (Junction::W, Arm::Wb, 2, 3, Dest::West),
             ],
             [0, 0],
         );
@@ -365,9 +369,9 @@ mod tests {
         // 一樣長：給直行（main）
         let tie = report(
             &[
-                (Junction::W, Arm::Wb, 0, 6, Dest::Surface),
-                (Junction::W, Arm::Wb, 1, 6, Dest::West),
-                (Junction::W, Arm::Wb, 2, 5, Dest::West),
+                (Junction::W, Arm::Wb, 0, 15, Dest::Surface),
+                (Junction::W, Arm::Wb, 1, 15, Dest::West),
+                (Junction::W, Arm::Wb, 2, 14, Dest::West),
             ],
             [0, 0],
         );
@@ -375,8 +379,8 @@ mod tests {
             observe(&tie, &params(Layout::After))[0].priority_phase,
             Some(0)
         );
-        // E 鏡像：左轉車道是 Eb 的 0 號車道
-        let e_left = report(&[(Junction::E, Arm::Eb, 0, 17, Dest::Surface)], [0, 0]);
+        // E 鏡像：左轉車道是 Eb 的 0 號車道；E.Eb 由東行連接段供車，容量 54 × 0.6 = 32.4，33 台才到
+        let e_left = report(&[(Junction::E, Arm::Eb, 0, 33, Dest::Surface)], [0, 0]);
         assert_eq!(
             observe(&e_left, &params(Layout::After))[1].priority_phase,
             Some(1)
@@ -387,7 +391,7 @@ mod tests {
             None
         );
         // E 的供車來向是 Eb
-        let r = report(&[(Junction::E, Arm::Eb, 1, 20, Dest::East)], [0, 0]);
+        let r = report(&[(Junction::E, Arm::Eb, 1, 33, Dest::East)], [0, 0]);
         assert_eq!(
             observe(&r, &params(Layout::Before))[1].priority_phase,
             Some(2)
