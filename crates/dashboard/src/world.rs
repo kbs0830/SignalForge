@@ -4,10 +4,13 @@
 //! E 的 `Eb` 來向在本地座標就是 W 的 `Wb` 幾何（從連接段來），E 的 `Wb` 對應 `Eb`（4 車道、從外面來），
 //! 去向的西與東對調；平面側車道、下匝道、車道編號（0＝行車方向最左）都不變。
 //! 這個對應有測試對照 `shared::geo` 的車道表，車道數與用途不在這裡另外寫死。
+//!
+//! 照交通局圖面調整車道後兩個路口**不再完全對稱**：W.Eb 有 5 條（3 直 2 右）、E.Wb 只有 4 條全直行，
+//! 所以 E 的來向用本地座標前 4 條車道；E 看不到的第 5 條車道與機車道只畫在 W 那一側（見 [`local_lanes`]）。
 
 use std::f64::consts::{FRAC_PI_2, PI};
 
-use signalforge_shared::geo::{Arm, Dest, Junction};
+use signalforge_shared::geo::{Arm, Dest, Junction, lane_dests};
 
 pub const WORLD_W: f64 = 1200.0;
 pub const WORLD_TOP: f64 = 160.0;
@@ -26,10 +29,14 @@ pub const CY: f64 = 520.0;
 /// 路口方框（本地座標）。
 pub const BOX_HW: f64 = 58.0;
 pub const BOX_HH: f64 = 60.0;
+/// 方框南緣離中線的距離：W.Eb 有 5 條車道（外加機車道），方框南緣比北緣多留 24 px。
+pub const BOX_HB: f64 = 84.0;
 pub const BOX_L: f64 = XW - BOX_HW;
 pub const BOX_R: f64 = XW + BOX_HW;
 pub const BOX_T: f64 = ROAD_Y - BOX_HH;
-pub const BOX_B: f64 = ROAD_Y + BOX_HH;
+pub const BOX_B: f64 = ROAD_Y + BOX_HB;
+/// 機車道（只畫、不模擬）的寬度，緊貼 W.Eb 最外側車道的外緣。
+pub const MOTO_W: f64 = 10.0;
 /// 各來向停止線的位置（北來向是 y，東行是 x，西行是 x）。
 pub const N_STOP: f64 = BOX_T - 14.0;
 pub const EB_STOP: f64 = BOX_L - 14.0;
@@ -47,6 +54,16 @@ pub const SLOT0: f64 = 12.0;
 /// 通往南邊的出口車道 x：平面道路 3 條（由東到西）、上國道 2 條（由西到東）。
 pub const SURF_X: [f64; 3] = [XW - 16.0, XW - 30.0, XW - 44.0];
 pub const ONR_X: [f64; 2] = [XW + 16.0, XW + 30.0];
+
+/// 本地座標下，路口 `j`（W 或 E）某個來向各車道的去向（E 的去向已換成本地座標：西與東對調）。
+/// 畫車道箭頭、導引線用這個，才不會把 W 的 5 條 W.Eb 車道畫到 E 的 4 條 E.Wb 上。
+pub fn local_lanes(j: Junction, local: Arm) -> Vec<Vec<Dest>> {
+    let f = Frame::of(j);
+    lane_dests(j, f.arm(local))
+        .iter()
+        .map(|ds| ds.iter().map(|&d| f.dest(d)).collect())
+        .collect()
+}
 
 /// 路口座標轉換：W 是本地座標，E 是點對稱。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -311,6 +328,8 @@ pub const fn arm_heading(arm: Arm) -> f64 {
 pub fn turn_of(arm: Arm, dest: Dest) -> i8 {
     match (arm, dest) {
         (Arm::Frontage | Arm::OffRamp, Dest::West) => 1,
+        // 下匝道直左車道的左轉（往連接段方向匯入中正一路）
+        (Arm::OffRamp, Dest::East) => -1,
         (Arm::Eb, Dest::Surface) => 1,
         (Arm::Wb, Dest::Surface) => -1,
         _ => 0,
@@ -319,7 +338,7 @@ pub fn turn_of(arm: Arm, dest: Dest) -> i8 {
 
 /// 這個動線離開路口後是不是進連接段（本地座標：東行來向往東）。
 pub fn enters_link(arm: Arm, dest: Dest) -> bool {
-    arm == Arm::Eb && dest == Dest::East
+    matches!(arm, Arm::Eb | Arm::OffRamp) && dest == Dest::East
 }
 
 // ---------------------------------------------------------------- 軌跡
@@ -448,6 +467,16 @@ pub const fn merge_taper_start_x(after: bool) -> f64 {
     EB_STOP - merge_len(after) + 30.0
 }
 
+/// 進連接段的軌跡接到連接段的哪一條車道（0＝最靠分向帶）。連接段 3 條車道到對岸路口接的是
+/// 左轉專用（0）與兩條直行（1、2），直行與下匝道左轉進來的車都接到直行車道（1、2），
+/// 不接進左轉專用車道：不然要直行的車會卡在左轉車的隊尾。
+pub fn link_lane(arm: Arm, lane: usize) -> usize {
+    match arm {
+        Arm::OffRamp => 1,
+        _ => lane.clamp(1, 2),
+    }
+}
+
 /// 某來向、車道、去向的駛離軌跡（本地座標）。`arm`、`dest` 都是本地座標下的值。
 /// 起點是隊首車中心，終點是離開畫面或連接段起點。
 pub fn build_path(arm: Arm, lane: usize, dest: Dest, after: bool) -> Path {
@@ -474,7 +503,15 @@ pub fn build_path(arm: Arm, lane: usize, dest: Dest, after: bool) -> Path {
                         b.line((xe, 900.0));
                     }
                 }
-                Dest::West | Dest::East => {
+                Dest::East => {
+                    // 下匝道直左車道：沿車道開進方框，在方框東緣前轉向東，進連接段的內側車道
+                    let ye = y_eb(link_lane(arm, lane));
+                    b.line((xa, ye - 36.0));
+                    b.quad((xa, ye), (BOX_R, ye));
+                    b.line((LINK_START, ye));
+                    turn_end = 0.7;
+                }
+                Dest::West => {
                     b.line((xa, BOX_T - 8.0));
                     b.cubic(
                         (xa, BOX_T + 3.0),
@@ -497,17 +534,16 @@ pub fn build_path(arm: Arm, lane: usize, dest: Dest, after: bool) -> Path {
             b = Builder::start((EB_STOP - SLOT0, la));
             match dest {
                 Dest::Surface => {
-                    // 右轉往南：留在鋪面內。最外側車道（y≈573）離方框南緣只有 7 px，
-                    // 轉進最靠路緣的出口車道（x=286）車身會壓到路緣外，所以轉進中間的出口車道，
-                    // 用小半徑的彎（8 px）在方框南緣前後完成。
-                    let xe = SURF_X[1];
+                    // 右轉往南（2 條右轉專用車道，L3、L4）：留在鋪面內，用小半徑的彎（8 px）完成。
+                    // L3 轉進中間的出口車道、L4 轉進最靠路緣的出口車道，兩條各走各的，不在出口交會。
+                    let xe = SURF_X[(lane + 1).saturating_sub(3).min(2)];
                     b.line((xe - 8.0, la));
                     b.cubic((xe - 3.5, la), (xe, la + 3.5), (xe, la + 8.0));
                     b.line((xe, 900.0));
                     turn_end = 0.3;
                 }
                 _ => {
-                    let ye = y_eb(lane.min(2));
+                    let ye = y_eb(link_lane(arm, lane));
                     b.line((BOX_L, la));
                     b.cubic((310.0, la), (350.0, ye), (BOX_R, ye));
                     b.line((LINK_START, ye));
@@ -536,13 +572,13 @@ pub fn build_path(arm: Arm, lane: usize, dest: Dest, after: bool) -> Path {
     path
 }
 
-/// 導引線／車輛用的顏色對應（避開號誌紅綠）：右轉中正一路＝藍 #114B9B、直行上匝道＝黃 #F4B400、
-/// 直行平面道路（三多路）＝洋紅紅 #B24A8E。
+/// 導引線的顏色對應（交通局改善構想圖）：紅＝右轉中正一路、綠＝直行上國道、藍＝直行三多路。
+/// 下匝道直左車道的左轉也是進中正一路，同用紅色。顏色取比號誌燈暗一點的色調，免得和燈號混在一起。
 pub const fn guide_rgb(dest: Dest) -> (u8, u8, u8) {
     match dest {
-        Dest::West | Dest::East => (0x11, 0x4B, 0x9B),
-        Dest::OnRamp => (0xF4, 0xB4, 0x00),
-        Dest::Surface => (0xB2, 0x4A, 0x8E),
+        Dest::West | Dest::East => (0xC9, 0x3A, 0x32),
+        Dest::OnRamp => (0x2E, 0x9E, 0x57),
+        Dest::Surface => (0x2A, 0x6C, 0xC8),
     }
 }
 
@@ -553,15 +589,23 @@ mod tests {
 
     #[test]
     fn 點對稱對應的車道數與去向和車道表一致() {
+        // 照交通局圖面調整後兩個路口不再完全對稱：W.Eb 5 條、E.Wb 4 條；
+        // E 的車道是本地（W）車道的前幾條，去向必須是本地車道去向的子集
         for arm in Arm::ALL {
             for j in Junction::ALL {
                 let f = Frame::of(j);
                 let local = f.arm(arm);
-                assert_eq!(
-                    lane_count(j, arm),
-                    lane_count(Junction::W, local),
+                assert!(
+                    lane_count(j, arm) <= lane_count(Junction::W, local),
                     "{j:?}.{arm:?}"
                 );
+                if (j, arm) != (Junction::E, Arm::Wb) {
+                    assert_eq!(
+                        lane_count(j, arm),
+                        lane_count(Junction::W, local),
+                        "{j:?}.{arm:?}"
+                    );
+                }
                 for (i, dests) in lane_dests(j, arm).iter().enumerate() {
                     let w_dests = lane_dests(Junction::W, local)[i];
                     for d in *dests {
@@ -571,8 +615,12 @@ mod tests {
                         );
                     }
                 }
+                // 本地車道表（給畫圖用）與 E 的車道表同形
+                assert_eq!(local_lanes(j, local).len(), lane_count(j, arm));
             }
         }
+        assert_eq!(lane_count(Junction::W, Arm::Eb), 5);
+        assert_eq!(lane_count(Junction::E, Arm::Wb), 4);
     }
 
     #[test]
@@ -707,11 +755,11 @@ mod tests {
             x >= x0 - tol && x <= x1 + tol && y >= y0 - tol && y <= y1 + tol
         };
         // 西段：北邊多一條匯入車道，南邊到東行最外側車道外緣
-        inside(-60.0, BOX_L, ROAD_Y - MED / 2.0 - 4.0 * LW, ROAD_Y + MED / 2.0 + 4.0 * LW)
+        inside(-60.0, BOX_L, ROAD_Y - MED / 2.0 - 4.0 * LW, ROAD_Y + MED / 2.0 + 5.0 * LW + MOTO_W)
             // 路口方框
             || inside(BOX_L, BOX_R, BOX_T, BOX_B)
             // 北、南向的路：XW ± 51
-            || inside(XW - 51.0, XW + 51.0, 0.0, BOX_T)
+            || inside(XW - 65.0, XW + 59.0, 0.0, BOX_T)
             || inside(XW - 51.0, XW + 51.0, BOX_B, 1000.0)
             // 連接段（東行 3 車道、西行 3 車道）
             || inside(BOX_R, LINK_START + 50.0, ROAD_Y - MED / 2.0 - 3.0 * LW, ROAD_Y + MED / 2.0 + 3.0 * LW)
@@ -791,7 +839,7 @@ mod tests {
                         if enters_link(arm, dest) {
                             // 進連接段：終點在連接段起點，y 剛好是對岸路口那條車道的中心線（點對稱換算）
                             let want = Frame::of(Junction::E)
-                                .pt((0.0, lane_lat(Arm::Wb, lane.min(2))))
+                                .pt((0.0, lane_lat(Arm::Wb, link_lane(arm, lane))))
                                 .1;
                             assert!((xe - LINK_START).abs() < tol, "{ctx}: 連接段起點 x={xe}");
                             assert!(

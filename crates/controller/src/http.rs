@@ -1432,7 +1432,7 @@ mod tests {
         assert_eq!(after.model, "interchange");
         assert_eq!(after.fixed.weaving_conflicts, 0);
         assert_eq!(after.smart.weaving_conflicts, 0);
-        assert_eq!(after.fixed.avg_wait_by_route.len(), 12);
+        assert_eq!(after.fixed.avg_wait_by_route.len(), 14);
 
         // 現況：同種子同情境（四個時相輪流放行，停等區較短）
         let body = r#"{"scenario":"peak_asymmetric","seed":20261222,"layout":"before"}"#.to_owned();

@@ -1971,7 +1971,18 @@ fn red_run(
     secs: u32,
     tl: Option<[Vec<SignalState>; 2]>,
 ) -> RedRun {
-    let mut be = Backend::with(seed, Scenario::PeakAsymmetric, layout, false);
+    red_run_sc(layout, k, seed, secs, tl, Scenario::PeakAsymmetric)
+}
+
+fn red_run_sc(
+    layout: Layout,
+    k: f64,
+    seed: u64,
+    secs: u32,
+    tl: Option<[Vec<SignalState>; 2]>,
+    scenario: Scenario,
+) -> RedRun {
+    let mut be = Backend::with(seed, scenario, layout, false);
     be.timeline = tl;
     let mut s = Scene::new();
     let mut out = RedRun::default();
@@ -2186,6 +2197,20 @@ struct AmbStuckRun {
     spawned: usize,
     /// 後端重置之後，畫面上殘留的救護車數（含接近動畫、隊首標記）。
     after_reset_ambs: usize,
+    /// 後端重置之後，畫面上殘留的行駛中車數。
+    after_reset_movers: usize,
+    /// 救護車與別的車外框重疊的幀數。
+    amb_overlap_frames: usize,
+    /// 每秒對帳：畫面各車道車數（含欠著的）與後端排隊數（含待放行、受畫面車道容量限制）的差，取每秒加總的最大值。
+    max_count_diff: u32,
+    /// 保險機制觸發次數與其他累計（見 `Stats`）。
+    stats: Stats,
+    /// 救護車到了停止線（接近動畫收尾）、但它的動線沒有放行的累計秒數。
+    nongreen_at_line_s: f64,
+    /// 救護車從出現（接近動畫開始）到開過停止線（交給路口車流）的最長秒數。
+    max_appear_to_cross_s: f64,
+    /// 救護車開過停止線後在路口裡（駛離狀態）連續待的最長秒數。
+    max_depart_s: f64,
     /// 描述最糟的一刻，方便除錯。
     worst: String,
 }
@@ -2194,24 +2219,29 @@ fn in_world_box(c: &Car) -> bool {
     Scene::in_any_box(c)
 }
 
-/// 不規則號誌時間表上再插入行人時相（整個路口全紅）：測救護車剛好遇到行人時相。
-fn with_ped_phases(mut tl: [Vec<SignalState>; 2], seed: u64) -> [Vec<SignalState>; 2] {
+/// 不規則號誌時間表上再插入行人時相（整個路口全紅，12 秒）：只插在「黃燈、全紅之後」，
+/// 不會把還沒結束的綠燈攔腰切成行人時相（那不是真的控制器會做的事，會被誤判成紅燈越線）。
+fn with_ped_phases(tl: [Vec<SignalState>; 2], seed: u64) -> [Vec<SignalState>; 2] {
     let mut x = seed.wrapping_mul(0x2545_F491_4F6C_DD1D) | 1;
-    for line in &mut tl {
-        let mut t = 20usize;
-        while t + 14 < line.len() {
-            x ^= x << 13;
-            x ^= x >> 7;
-            x ^= x << 17;
-            for r in 0..12usize {
-                line[t + r] = SignalState::Pedestrian {
-                    remaining: (12 - r) as u8,
-                };
+    tl.map(|line| {
+        let mut out = Vec::with_capacity(line.len() + 64);
+        for (i, st) in line.iter().enumerate() {
+            out.push(*st);
+            let end_of_red = matches!(st, SignalState::AllRed { remaining: 1 })
+                && !matches!(line.get(i + 1), Some(SignalState::AllRed { .. }));
+            if end_of_red {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                if x.is_multiple_of(3) {
+                    for r in (1..=12u8).rev() {
+                        out.push(SignalState::Pedestrian { remaining: r });
+                    }
+                }
             }
-            t += 50 + (x % 40) as usize;
         }
-    }
-    tl
+        out
+    })
 }
 
 struct AmbScan {
@@ -2230,6 +2260,8 @@ struct AmbScan {
     inject: bool,
     /// 在這一秒模擬後端重置（換一個全新的引擎、冷卻跳高），之後檢查畫面清乾淨。
     reset_at: Option<u32>,
+    /// 後端自己隨機放救護車（每秒機率）；有設就不用 `chain_gap` 連續放。
+    random_amb: f64,
 }
 
 impl AmbScan {
@@ -2247,6 +2279,7 @@ impl AmbScan {
             volume: 1.0,
             inject: false,
             reset_at: None,
+            random_amb: 0.0,
         }
     }
 }
@@ -2298,6 +2331,7 @@ fn amb_stuck_run(p: &AmbScan) -> AmbStuckRun {
     let cfg = SimConfig {
         layout: p.layout,
         volume: p.volume,
+        random_ambulance_per_s: p.random_amb,
         ..SimConfig::default()
     };
     let mut be = Backend::with(p.seed, p.scenario, p.layout, p.prio);
@@ -2317,11 +2351,12 @@ fn amb_stuck_run(p: &AmbScan) -> AmbStuckRun {
     let mut dir_flip = p.seed.is_multiple_of(2);
     let mut pinned: Option<(u64, f64)> = None;
     let mut injected = false;
+    let (mut appear_t, mut depart_t): (Option<f64>, Option<f64>) = (None, None);
     for sec in 0..(p.warm_s + p.total_s) {
         if p.reset_at == Some(sec) {
             be.sim = Interchange::new(cfg.clone(), p.seed + 1000, p.scenario);
         }
-        if sec >= p.warm_s && p.reset_at != Some(sec) {
+        if sec >= p.warm_s && p.reset_at != Some(sec) && p.random_amb == 0.0 {
             let want = !be.sim.ambulance().is_some() && {
                 none_for += 1;
                 none_for > p.chain_gap
@@ -2347,7 +2382,24 @@ fn amb_stuck_run(p: &AmbScan) -> AmbStuckRun {
         }
         let backend_has = st.ambulance.is_some();
         s.on_state(&st, now * 1000.0, sec == 0);
+        if sec > 5 {
+            let mut diff = 0u32;
+            for j in Junction::ALL {
+                for a in &st.intersection(j).arms {
+                    for (lane, ls) in a.lanes.iter().enumerate() {
+                        if let Some(ix) = s.lane_ix(j, a.arm, lane) {
+                            let l = &s.lanes[ix];
+                            let cap = world::lane_cap(l.arm);
+                            let want = (ls.queue as usize + l.pending.len()).min(cap);
+                            diff += (l.cars.len() + l.owed as usize).abs_diff(want) as u32;
+                        }
+                    }
+                }
+            }
+            out.max_count_diff = out.max_count_diff.max(diff);
+        }
         if p.reset_at == Some(sec) {
+            out.after_reset_movers = s.movers.len();
             out.after_reset_ambs = s.movers.iter().filter(|c| c.amb).count()
                 + usize::from(s.approach.is_some())
                 + s.lanes
@@ -2388,6 +2440,28 @@ fn amb_stuck_run(p: &AmbScan) -> AmbStuckRun {
                     injected = pinned.is_some();
                 }
             }
+            if let Some(ap) = &s.approach {
+                appear_t.get_or_insert(now);
+                if ap.prog >= 1.0 - 1e-9
+                    && s.move_since[ap.j.index()][ap.own_arm.index()]
+                        [usize::from(ap.own_dest.code())]
+                    .is_none()
+                {
+                    out.nongreen_at_line_s += dt;
+                }
+            } else if let Some(t0) = appear_t.take() {
+                out.max_appear_to_cross_s = out.max_appear_to_cross_s.max(now - t0);
+            }
+            let amb_departing = s
+                .movers
+                .iter()
+                .any(|c| c.amb && matches!(c.mode, Mode::Depart { .. }));
+            if amb_departing {
+                let t0 = *depart_t.get_or_insert(now);
+                out.max_depart_s = out.max_depart_s.max(now - t0);
+            } else {
+                depart_t = None;
+            }
             let ambs: Vec<&Car> = s
                 .approach
                 .as_ref()
@@ -2395,10 +2469,84 @@ fn amb_stuck_run(p: &AmbScan) -> AmbStuckRun {
                 .into_iter()
                 .chain(s.movers.iter().filter(|c| c.amb))
                 .collect();
+            if let Some(a) = ambs.first() {
+                let hit = s
+                    .movers
+                    .iter()
+                    .chain(s.lanes.iter().flat_map(|l| l.cars.iter()))
+                    .any(|c| !c.amb && overlap(a, c));
+                out.amb_overlap_frames += usize::from(hit);
+            }
             if !ambs.is_empty() && !backend_has {
                 resid += dt;
             } else {
                 resid = 0.0;
+            }
+            if resid > 10.0 && resid < 10.0 + dt + 1e-6 && std::env::var("ADUMP").is_ok() {
+                if let Some(ap) = &s.approach {
+                    eprintln!(
+                        "RDUMP t={now:.1} approach j={:?} arm={:?} lane={} prog={:.2} landing={} gone={} placed={} car=({:.0},{:.0}) s={:.0} v={:.1} no_amb={:.1}",
+                        ap.j,
+                        ap.arm,
+                        ap.lane,
+                        ap.prog,
+                        ap.landing,
+                        ap.gone,
+                        ap.placed,
+                        ap.car.x,
+                        ap.car.y,
+                        ap.car.s,
+                        ap.car.v,
+                        s.no_amb_s
+                    );
+                    for l in s
+                        .lanes
+                        .iter()
+                        .filter(|l| l.j == ap.j && l.arm == ap.arm && l.lane == ap.lane)
+                    {
+                        for c in l.cars.iter().take(6) {
+                            eprintln!("   Q s={:.0} lat={:.1} v={:.1}", c.s, c.lat, c.v);
+                        }
+                    }
+                    eprintln!(
+                        "   limit={:.0} live_amb={:?}",
+                        s.approach_limit(ap),
+                        s.live.as_ref().and_then(|l| l.ambulance)
+                    );
+                } else {
+                    for amb in s.movers.iter().filter(|c| c.amb && c.v < 1.0) {
+                        let near =
+                            |c: &Car| (c.x - amb.x).hypot(c.y - amb.y) < 70.0 && c.id != amb.id;
+                        for l in &s.lanes {
+                            for c in l.cars.iter().filter(|c| near(c)) {
+                                eprintln!(
+                                    "   NQ {:?}{:?}L{} ({:.0},{:.0}) s={:.0} lat={:.1} v={:.1}",
+                                    l.j, l.own_arm, l.lane, c.x, c.y, c.s, c.lat, c.v
+                                );
+                            }
+                        }
+                        for c in s.movers.iter().filter(|c| near(c)) {
+                            eprintln!(
+                                "   NM ({:.0},{:.0}) v={:.1} {}",
+                                c.x,
+                                c.y,
+                                c.v,
+                                mode_name(c)
+                            );
+                        }
+                    }
+                    for c in s.movers.iter().filter(|c| c.amb) {
+                        eprintln!(
+                            "RDUMP t={now:.1} mover amb ({:.0},{:.0}) v={:.1} {} still={:.1} push={}",
+                            c.x,
+                            c.y,
+                            c.v,
+                            mode_name(c),
+                            c.still_s,
+                            c.push
+                        );
+                    }
+                }
             }
             if resid > out.max_residual_s {
                 out.max_residual_s = resid;
@@ -2459,6 +2607,7 @@ fn amb_stuck_run(p: &AmbScan) -> AmbStuckRun {
             out.max_car_box_still_s = out.max_car_box_still_s.max(car_still);
         }
     }
+    out.stats = s.stats;
     out
 }
 
@@ -2466,7 +2615,7 @@ fn amb_stuck_run(p: &AmbScan) -> AmbStuckRun {
 /// 方框裡靜止超過保險門檻（`AMB_FORCE_S`）加上一點餘裕；後端沒有救護車後留在畫面上的時間不超過
 /// 淡出門檻（`RESID_FADE_S`）加淡出時間。
 const SCAN_BOX_STILL_MAX_S: f64 = 6.0;
-const SCAN_RESIDUAL_MAX_S: f64 = 22.0;
+const SCAN_RESIDUAL_MAX_S: f64 = 42.0;
 
 fn check_scan(p: &AmbScan, r: &AmbStuckRun, ctx: &str) {
     assert!(
@@ -2587,4 +2736,163 @@ fn 救護車卡死寬掃描() {
         }
     }
     eprintln!("scan total={total} bad={bad}");
+}
+
+/// 異常計數矩陣：現況／改善後 × 固定樣／智慧樣（含行人時相與提早換燈）× 尖峰／離峰／突發壅塞 × 倍速 × 多個種子，
+/// 每組只印一行計數；全 0（或在寫明的門檻內）才算過，非 0 的才深入看。不開瀏覽器，用真後端引擎餵 Scene。
+/// 環境變數：`MX_SEEDS`（每格種子數，預設 2）、`MX_KS`（倍速清單，預設 1,8,32）、`MX_SECS`（每次模擬秒數，預設 300）、
+/// `MX_AMB_RANDOM`（隨機救護車每秒機率，預設 0.01）。只看彙總：`cargo test --release 異常計數矩陣 -- --ignored --nocapture | grep MX`
+#[test]
+#[ignore]
+fn 異常計數矩陣() {
+    let env_u = |k: &str, d: u64| {
+        std::env::var(k)
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(d)
+    };
+    let seeds = env_u("MX_SEEDS", 2);
+    let secs = env_u("MX_SECS", 300) as u32;
+    let amb_p: f64 = std::env::var("MX_AMB_RANDOM")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0.01);
+    let ks: Vec<f64> = std::env::var("MX_KS").map_or(vec![1.0, 8.0, 32.0], |v| {
+        v.split(',').filter_map(|x| x.parse().ok()).collect()
+    });
+    let mut bad_cells = 0;
+    let mut cells = 0;
+    let mut tot = Stats::default();
+    for layout in [Layout::Before, Layout::After] {
+        for smart in [false, true] {
+            for scenario in [
+                Scenario::PeakAsymmetric,
+                Scenario::OffPeakBalanced,
+                Scenario::Surge,
+            ] {
+                for &k in &ks {
+                    // 一格 ＝ 一個設定、`seeds` 個種子的彙總（取最大值或加總）
+                    let (mut rl, mut rb, mut ov, mut tp, mut stuck) = (0, 0, 0.0f64, 0, 0.0f64);
+                    let (mut bs, mut rs_, mut cs, mut aov, mut cd) = (0.0f64, 0.0f64, 0.0f64, 0, 0);
+                    let (mut rst_a, mut rst_m) = (0, 0);
+                    let (mut ng, mut a2c, mut dep) = (0.0f64, 0.0f64, 0.0f64);
+                    let mut st = Stats::default();
+                    for seed in 0..seeds {
+                        let sd = 100 + seed;
+                        let tl = if smart {
+                            with_ped_phases(erratic_timeline(sd, 10, 40, 1, secs + 400), sd)
+                        } else {
+                            erratic_timeline(sd, 28, 28, 1, secs + 400)
+                        };
+                        let r = red_run_sc(layout, k, sd, secs, Some(tl.clone()), scenario);
+                        rl += r.red_line;
+                        rb += r.red_box;
+                        ov = ov.max(r.max_overlap_s);
+                        tp += r.teleports;
+                        stuck = stuck.max(r.max_stuck_s);
+                        // 救護車：隨機放（後端自己放）；偶數種子再加一次「重置」
+                        let p = AmbScan {
+                            erratic: smart,
+                            scenario,
+                            total_s: secs,
+                            random_amb: amb_p,
+                            reset_at: (seed % 2 == 1).then_some(120 + secs / 2),
+                            ..AmbScan::base(sd, layout, k)
+                        };
+                        let a = amb_stuck_run(&p);
+                        bs = bs.max(a.max_box_still_s);
+                        rs_ = rs_.max(a.max_residual_s);
+                        cs = cs.max(a.max_car_box_still_s);
+                        aov += a.amb_overlap_frames;
+                        cd = cd.max(a.max_count_diff);
+                        if p.reset_at.is_some() {
+                            rst_a += a.after_reset_ambs;
+                            rst_m += a.after_reset_movers;
+                        }
+                        ng += a.nongreen_at_line_s;
+                        a2c = a2c.max(a.max_appear_to_cross_s);
+                        dep = dep.max(a.max_depart_s);
+                        st.amb_hold_ms += a.stats.amb_hold_ms;
+                        st.amb_hold_outside_ms += a.stats.amb_hold_outside_ms;
+                        st.amb_faded += a.stats.amb_faded;
+                        st.stuck_faded += a.stats.stuck_faded;
+                        st.amb_pushed += a.stats.amb_pushed;
+                        st.resid_forced += a.stats.resid_forced;
+                        st.dropped += a.stats.dropped;
+                        st.ttl_killed += a.stats.ttl_killed;
+                    }
+                    cells += 1;
+                    tot.amb_faded += st.amb_faded;
+                    tot.stuck_faded += st.stuck_faded;
+                    tot.amb_pushed += st.amb_pushed;
+                    tot.resid_forced += st.resid_forced;
+                    // 門檻：重疊 ≤ 8 秒（路口交會的短暫重疊）、紅燈進方框 ≤ 1 台/種子、方框靜止 ≤ 6 秒、
+                    // 殘留 ≤ 22 秒、保險觸發與丟棄 0、重置後 0、車數差 ≤ 6
+                    let bad = rl > 0
+                        || rb > seeds as usize
+                        || ov > 8.0
+                        || tp > 0
+                        || stuck >= 10.0
+                        || bs > SCAN_BOX_STILL_MAX_S
+                        || rs_ > SCAN_RESIDUAL_MAX_S
+                        || cs > 12.0
+                        || aov > 0
+                        || st.amb_faded + st.stuck_faded + st.amb_pushed + st.resid_forced > 0
+                        || st.dropped > 0
+                        || st.ttl_killed > 0
+                        || rst_a + rst_m > 0
+                        || cd > 6;
+                    bad_cells += usize::from(bad);
+                    eprintln!(
+                        "MX {}{:?} {} {:?} {k}x | 紅燈越線{rl} 紅燈進框{rb} 重疊{ov:.1}s 瞬移{tp} 路口卡{stuck:.0}s | 方框靜止{bs:.1}s 殘留{rs_:.0}s 框內車靜止{cs:.0}s 救護重疊{aov} | 救護: 線前非綠{ng:.0}s 出現到過線{a2c:.0}s 路口內{dep:.0}s 擋他向{:.0}s(框外{:.0}s) | 保險: 推進{} 殘留強制{} 救護淡出{} 車淡出{} | 丟棄{} 逾時{} 車數差{cd} 重置殘留{rst_a}+{rst_m}",
+                        if bad { "異常 " } else { "" },
+                        layout,
+                        if smart { "智慧樣" } else { "固定樣" },
+                        scenario,
+                        st.amb_hold_ms as f64 / 1000.0,
+                        st.amb_hold_outside_ms as f64 / 1000.0,
+                        st.amb_pushed,
+                        st.resid_forced,
+                        st.amb_faded,
+                        st.stuck_faded,
+                        st.dropped,
+                        st.ttl_killed,
+                    );
+                }
+            }
+        }
+    }
+    eprintln!(
+        "MX 彙總：{cells} 格，異常 {bad_cells} 格；保險觸發 推進{} 殘留強制{} 救護淡出{} 車淡出{}",
+        tot.amb_pushed, tot.resid_forced, tot.amb_faded, tot.stuck_faded
+    );
+}
+
+#[test]
+#[ignore]
+fn 救護車隨機單跑() {
+    let env = |k: &str| std::env::var(k).ok();
+    let layout = if env("RL").as_deref() == Some("Before") {
+        Layout::Before
+    } else {
+        Layout::After
+    };
+    let seed: u64 = env("RS").and_then(|v| v.parse().ok()).unwrap_or(100);
+    let p = AmbScan {
+        total_s: env("RT").and_then(|v| v.parse().ok()).unwrap_or(300),
+        random_amb: 0.01,
+        erratic: env("RE").is_some(),
+        scenario: if env("RSC").as_deref() == Some("Surge") {
+            Scenario::Surge
+        } else {
+            Scenario::PeakAsymmetric
+        },
+        ..AmbScan::base(
+            seed,
+            layout,
+            env("RK").and_then(|v| v.parse().ok()).unwrap_or(1.0),
+        )
+    };
+    let r = amb_stuck_run(&p);
+    eprintln!("RND {r:?}");
 }

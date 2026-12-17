@@ -9,7 +9,6 @@ use std::f64::consts::PI;
 use signalforge_shared::api::{IntersectionState, LiveState};
 use signalforge_shared::geo::{
     Arm, Dest, HeadAspect, HeadDef, HeadKind, Junction, Layout, Link, head_aspect, heads,
-    lane_count, lane_dests,
 };
 use signalforge_shared::types::SignalState;
 use wasm_bindgen::JsValue;
@@ -24,9 +23,10 @@ use crate::state::View;
 use crate::viewctl::UserView;
 use crate::world::RAMP_AXIS_X;
 use crate::world::{
-    self, BOX_B, BOX_L, BOX_R, BOX_T, CAR_L, CAR_W, CX, CY, EB_STOP, Frame, GAP, LW, MED, N_STOP,
-    ROAD_Y, WB_STOP, WORLD_BOTTOM, WORLD_H, WORLD_TOP, WORLD_W, XW, XWALK, arm_heading, build_path,
-    guide_rgb, lane_lat, merge_len, merge_taper_start_x, queue_xy, ramp_storage_end_s, y_eb, y_wb,
+    self, BOX_B, BOX_L, BOX_R, BOX_T, CAR_L, CAR_W, CX, CY, EB_STOP, Frame, GAP, LW, MED, MOTO_W,
+    N_STOP, ROAD_Y, WB_STOP, WORLD_BOTTOM, WORLD_H, WORLD_TOP, WORLD_W, XW, XWALK, arm_heading,
+    build_path, guide_rgb, lane_lat, local_lanes, merge_len, merge_taper_start_x, queue_xy,
+    ramp_storage_end_s, y_eb, y_wb,
 };
 
 // 配色集中在 `gfx::PAL`（路面、標線、文字）與 `gfx::{RED, YELLOW, GREEN}`（燈號）；
@@ -292,10 +292,10 @@ fn paint_base(ctx: &CanvasRenderingContext2d, after: bool, scale: f64, vis: (f64
         with_frame(ctx, rot, || paint_blocks(ctx));
     }
     for rot in [false, true] {
-        with_frame(ctx, rot, || paint_roads(ctx, after));
+        with_frame(ctx, rot, || paint_roads(ctx, after, rot));
     }
     for rot in [false, true] {
-        with_frame(ctx, rot, || paint_markings(ctx, after));
+        with_frame(ctx, rot, || paint_markings(ctx, after, rot));
     }
     paint_labels(ctx, scale, vis);
 }
@@ -304,17 +304,25 @@ fn paint_blocks(ctx: &CanvasRenderingContext2d) {
     for (x, y, w, h) in [
         (10.0, 172.0, 236.0, 268.0),
         (410.0, 172.0, 124.0, 268.0),
-        (10.0, 602.0, 236.0, 268.0),
-        (410.0, 602.0, 124.0, 268.0),
+        (10.0, 614.0, 236.0, 256.0),
+        (410.0, 614.0, 124.0, 256.0),
     ] {
         ctx.fill_rrect(PAL.block, x, y, w, h, 10.0);
     }
 }
 
-fn paint_roads(ctx: &CanvasRenderingContext2d, after: bool) {
+/// 本地座標下，西側外部段南緣（y）：W.Eb 5 條車道外加機車道，E.Wb 只有 4 條。
+fn west_south_edge(rot: bool) -> f64 {
+    let j = if rot { Junction::E } else { Junction::W };
+    let n = local_lanes(j, Arm::Eb).len() as f64;
+    ROAD_Y + MED / 2.0 + n * LW + if rot { 0.0 } else { MOTO_W }
+}
+
+fn paint_roads(ctx: &CanvasRenderingContext2d, after: bool, rot: bool) {
     ctx.fill_c(PAL.asphalt);
-    // 中正一路西側（外部）：北半 3 車道、南半 4 車道
-    ctx.fill_rect(0.0, 474.0, BOX_L, 580.0 - 474.0);
+    // 中正一路西側（外部）：北半 3 車道（外加匯入車道）、南半 W 側 5 條車道＋機車道、E 側 4 條
+    let south = west_south_edge(rot);
+    ctx.fill_rect(0.0, 474.0, BOX_L, south - 474.0);
     // 右轉匯入段（第 4 條西行車道，只有 W 側有）：改善前短、改善後長
     let xs = merge_taper_start_x(after);
     path_poly(
@@ -331,9 +339,9 @@ fn paint_roads(ctx: &CanvasRenderingContext2d, after: bool) {
     ctx.fill_rect(BOX_L, BOX_T, BOX_R - BOX_L, BOX_B - BOX_T);
     // 連接段（本路口這一半）
     ctx.fill_rect(BOX_R, 474.0, CX - BOX_R, 92.0);
-    // 北側：平面側車道、下匝道與兩者之間
-    ctx.fill_rect(XW - 51.0, 230.0, 102.0, BOX_T - 230.0);
-    ctx.fill_rect(XW - 51.0, WORLD_TOP, 42.0, 70.0);
+    // 北側：平面側車道（4 條）、下匝道（3 條，東側多留一條分隔島的位置）與兩者之間
+    ctx.fill_rect(FRONT_X0, 230.0, XW + 59.0 - FRONT_X0, BOX_T - 230.0);
+    ctx.fill_rect(FRONT_X0, WORLD_TOP, XW - 9.0 - FRONT_X0, 70.0);
     // 下匝道：從高架橋斜下來
     ctx.save();
     ctx.stroke_c(PAL.asphalt, 44.0);
@@ -359,13 +367,14 @@ fn paint_roads(ctx: &CanvasRenderingContext2d, after: bool) {
     ctx.restore();
     // 路緣
     ctx.stroke_c(PAL.curb, 1.6);
-    ctx.stroke_rect(0.0, 474.0, BOX_L, 106.0);
+    ctx.stroke_rect(0.0, 474.0, BOX_L, south - 474.0);
 }
 
 /// 近路口的一段車道線改白色實線的長度。
 const NEAR_SOLID: f64 = 40.0;
 
-fn paint_markings(ctx: &CanvasRenderingContext2d, after: bool) {
+fn paint_markings(ctx: &CanvasRenderingContext2d, after: bool, rot: bool) {
+    let junction = if rot { Junction::E } else { Junction::W };
     // 東西向：車道線（白虛線，近路口一段改實線）與中央分向線（雙黃實線）
     for (x0, x1) in [(0.0, BOX_L - 2.0), (BOX_R + 2.0, CX)] {
         let west_side = x0 < 100.0;
@@ -376,7 +385,7 @@ fn paint_markings(ctx: &CanvasRenderingContext2d, after: bool) {
             (x0 + NEAR_SOLID, x1, x0, x0 + NEAR_SOLID)
         };
         let southern: &[f64] = if west_side {
-            &EB_DIVIDERS[..3]
+            &EB_DIVIDERS[..local_lanes(junction, Arm::Eb).len() - 1]
         } else {
             &EB_DIVIDERS[..2]
         };
@@ -393,13 +402,29 @@ fn paint_markings(ctx: &CanvasRenderingContext2d, after: bool) {
             ctx.line_c(PAL.line_yellow, 1.6, x0, y, x1, y);
         }
     }
-    ctx.line_c(PAL.line_white, 1.4, 0.0, EB_EDGE_WEST, BOX_L, EB_EDGE_WEST);
+    let west_edge = west_south_edge(rot) - if rot { 0.0 } else { MOTO_W };
+    ctx.line_c(PAL.line_white, 1.4, 0.0, west_edge, BOX_L, west_edge);
+    if !rot {
+        // 機車道（只畫、不模擬）：最外側車道外緣再加一條窄道，淡色底＋白虛線
+        ctx.fill_rect_c("rgba(255,255,255,0.10)", 0.0, west_edge, BOX_L, MOTO_W);
+        dash(ctx, 6.0, 6.0);
+        ctx.line_c(
+            PAL.line_white,
+            1.0,
+            0.0,
+            west_edge + 0.5,
+            EB_STOP - 4.0,
+            west_edge + 0.5,
+        );
+        no_dash(ctx);
+    }
     ctx.line_c(PAL.line_white, 1.4, BOX_R, EB_EDGE_LINK, CX, EB_EDGE_LINK);
     ctx.line_c(PAL.line_white, 1.4, BOX_R, WB_EDGE, CX, WB_EDGE);
 
     // 北側各車道線：白虛線，近停止線一段改實線
     let far_end = N_STOP - NEAR_SOLID;
     for x in [
+        FRONT_DIVIDERS[2],
         FRONT_DIVIDERS[1],
         FRONT_DIVIDERS[0],
         OFF_DIVIDERS[0],
@@ -442,7 +467,7 @@ fn paint_markings(ctx: &CanvasRenderingContext2d, after: bool) {
 
     // 停止線：粗白實線，垂直於車道、緊貼斑馬線
     for arm in Arm::ALL {
-        let (a, b) = lane_span(arm);
+        let (a, b) = lane_span(junction, arm);
         let (p0, p1) = stop_line_ends(arm, a, b);
         ctx.line_c(PAL.line_white, STOP_LINE_W, p0.0, p0.1, p1.0, p1.1);
     }
@@ -457,14 +482,15 @@ fn paint_markings(ctx: &CanvasRenderingContext2d, after: bool) {
         if after && matches!(arm, Arm::Frontage | Arm::OffRamp) {
             continue;
         }
-        paint_lane_arrows(ctx, arm);
+        paint_lane_arrows(ctx, junction, arm);
     }
 
     if after {
-        // 彩色導引線：藍＝右轉中正一路、黃＝直行上匝道、洋紅紅＝直行三多路（底下墊一條白邊，深色路面上才看得清楚）
+        // 彩色導引線（依交通局圖面）：紅＝右轉中正一路、綠＝直行上國道、藍＝直行三多路
+        // （底下墊一條白邊，深色路面上才看得清楚）。下匝道直左車道的左轉也是進中正一路，同用紅色。
         for arm in [Arm::Frontage, Arm::OffRamp] {
-            for lane in 0..lane_count(Junction::W, arm) {
-                let dests = lane_dests(Junction::W, arm)[lane];
+            let lanes = local_lanes(junction, arm);
+            for (lane, dests) in lanes.iter().enumerate() {
                 let n = dests.len();
                 for (k, &dest) in dests.iter().enumerate() {
                     let path = build_path(arm, lane, dest, true);
@@ -477,7 +503,7 @@ fn paint_markings(ctx: &CanvasRenderingContext2d, after: bool) {
                             if y < N_STOP - 130.0 {
                                 continue;
                             }
-                            if y > BOX_B + 8.0 || x < BOX_L - 30.0 {
+                            if y > BOX_B + 8.0 || x < BOX_L - 30.0 || x > BOX_R + 8.0 {
                                 break;
                             }
                             let (px, py) = if y < BOX_T { (x + off, y) } else { (x, y) };
@@ -516,10 +542,53 @@ fn paint_markings(ctx: &CanvasRenderingContext2d, after: bool) {
             474.0,
         );
         no_dash(ctx);
+        paint_after_features(ctx);
     }
     // 行人觸動按鈕的桿子（西北角）
-    ctx.fill_circle(PAL.deck_edge, 262.0, BOX_T - 22.0, 2.4);
+    ctx.fill_circle(PAL.deck_edge, FRONT_X0 - 5.0, BOX_T - 22.0, 2.4);
 }
+
+/// 改善構想圖上的設施（只在改善後畫）：實體分隔島（下匝道東側）、行人庇護島（北側斑馬線中間，
+/// 平面側車道與下匝道之間的槽化區正對面）、指示牌（平面側車道上游）。
+/// 位置依圖面的相對關係估的，不是量測值。
+fn paint_after_features(ctx: &CanvasRenderingContext2d) {
+    // 實體分隔島：下匝道最東側車道外緣，深綠色加淺色邊
+    let (ix, iy, iw, ih) = (XW + 52.0, N_STOP - 150.0, 8.0, 104.0);
+    ctx.fill_rrect(ISLAND_GREEN, ix, iy, iw, ih, 4.0);
+    ctx.stroke_c("rgba(245,245,240,0.8)", 1.0);
+    ctx.rrect_path(ix, iy, iw, ih, 4.0);
+    ctx.stroke();
+    // 行人庇護島：北側斑馬線中間的淺綠色小島（行人過一半可以停在這裡），上面畫斜線
+    let (rx0, rx1) = (XW - GAP / 2.0 + 1.0, XW + GAP / 2.0 - 1.0);
+    let (ry0, ry1) = (BOX_T - XWALK + 1.0, BOX_T - 3.0);
+    let refuge = [(rx0, ry0), (rx1, ry0), (rx1, ry1), (rx0, ry1)];
+    ctx.fill_rrect(REFUGE_GREEN, rx0, ry0, rx1 - rx0, ry1 - ry0, 2.0);
+    hatch(ctx, &refuge, "rgba(255,255,255,0.7)");
+    // 指示牌：兩面綠底白箭頭的牌子，立在平面側車道上游的路肩
+    for x in [FRONT_X0 + 6.0, FRONT_X0 + 34.0] {
+        let y = WORLD_TOP + 14.0;
+        ctx.fill_rrect(SIGN_GREEN, x, y, 24.0, 15.0, 2.0);
+        ctx.line_c(
+            "rgba(255,255,255,0.95)",
+            1.4,
+            x + 12.0,
+            y + 12.0,
+            x + 12.0,
+            y + 4.0,
+        );
+        path_poly(
+            ctx,
+            &[(x + 12.0, y + 3.0), (x + 8.0, y + 7.5), (x + 16.0, y + 7.5)],
+        );
+        ctx.fill_c("rgba(255,255,255,0.95)");
+        ctx.fill();
+    }
+}
+
+/// 設施顏色：深綠（實體分隔島）、淺綠（行人庇護島）、指示牌綠。
+const ISLAND_GREEN: &str = "#2F7D52";
+const REFUGE_GREEN: &str = "#5FAE82";
+const SIGN_GREEN: &str = "#1E7A4C";
 
 /// 停止線粗度。
 const STOP_LINE_W: f64 = 3.2;
@@ -527,20 +596,26 @@ const STOP_LINE_W: f64 = 3.2;
 /// 東西向車道分隔線（y）：由車道中心線算出，兩側共用同一組數字，所以路口兩邊共線。
 /// 西行（北側）兩條、東行（南側）三條，各是相鄰兩車道中心的中點。
 const WB_DIVIDERS: [f64; 2] = [ROAD_Y - MED_HALF - LW, ROAD_Y - MED_HALF - 2.0 * LW];
-const EB_DIVIDERS: [f64; 3] = [
+const EB_DIVIDERS: [f64; 4] = [
     ROAD_Y + MED_HALF + LW,
     ROAD_Y + MED_HALF + 2.0 * LW,
     ROAD_Y + MED_HALF + 3.0 * LW,
+    ROAD_Y + MED_HALF + 4.0 * LW,
 ];
 const MED_HALF: f64 = MED / 2.0;
 /// 道路邊線。
 const WB_EDGE: f64 = ROAD_Y - MED_HALF - 3.0 * LW;
-const EB_EDGE_WEST: f64 = ROAD_Y + MED_HALF + 4.0 * LW;
 const EB_EDGE_LINK: f64 = ROAD_Y + MED_HALF + 3.0 * LW;
 /// 北側兩組車道（平面側車道、下匝道）的分隔線與邊線（x）。
-const FRONT_DIVIDERS: [f64; 2] = [XW - GAP / 2.0 - LW, XW - GAP / 2.0 - 2.0 * LW];
+const FRONT_DIVIDERS: [f64; 3] = [
+    XW - GAP / 2.0 - LW,
+    XW - GAP / 2.0 - 2.0 * LW,
+    XW - GAP / 2.0 - 3.0 * LW,
+];
 const OFF_DIVIDERS: [f64; 2] = [XW + GAP / 2.0 + LW, XW + GAP / 2.0 + 2.0 * LW];
-const FRONT_EDGE: f64 = XW - GAP / 2.0 - 3.0 * LW;
+const FRONT_EDGE: f64 = XW - GAP / 2.0 - 4.0 * LW;
+/// 平面側車道（4 條）鋪面的西緣。
+const FRONT_X0: f64 = FRONT_EDGE - 1.0;
 const OFF_EDGE: f64 = XW + GAP / 2.0 + 3.0 * LW;
 
 /// 四條斑馬線（x, y, 寬, 高, 條紋是否沿 x 排列）：深度 `XWALK - 2`，
@@ -594,23 +669,20 @@ fn turn_kind(arm: Arm, dest: Dest) -> Option<i8> {
 }
 
 /// 在每條車道停止線後方畫白色導向箭頭（直行、右轉、左轉可疊畫）。
-fn paint_lane_arrows(ctx: &CanvasRenderingContext2d, arm: Arm) {
+fn paint_lane_arrows(ctx: &CanvasRenderingContext2d, junction: Junction, arm: Arm) {
     let ang = match arm {
         Arm::Frontage | Arm::OffRamp => PI / 2.0,
         Arm::Eb => 0.0,
         Arm::Wb => PI,
     };
-    for lane in 0..lane_count(Junction::W, arm) {
+    for (lane, dests) in local_lanes(junction, arm).iter().enumerate() {
         let lat = lane_lat(arm, lane);
         let (sx, sy) = match arm {
             Arm::Frontage | Arm::OffRamp => (lat, N_STOP - 38.0),
             Arm::Eb => (EB_STOP - 30.0, lat),
             Arm::Wb => (WB_STOP + 30.0, lat),
         };
-        let kinds: Vec<i8> = lane_dests(Junction::W, arm)[lane]
-            .iter()
-            .filter_map(|&d| turn_kind(arm, d))
-            .collect();
+        let kinds: Vec<i8> = dests.iter().filter_map(|&d| turn_kind(arm, d)).collect();
         if kinds.is_empty() {
             continue;
         }
@@ -664,7 +736,7 @@ fn paint_labels(ctx: &CanvasRenderingContext2d, scale: f64, vis: (f64, f64)) {
         ctx.text_halo(s, ax, y, fs, "700", PAL.text, align);
     };
     // 路名放在路面外側的街廓上，避開號誌燈箱（EB/WB 燈箱在停止線外 8px 處）與倒數數字
-    t("中正一路", 130.0, 618.0, "center");
+    t("中正一路", 130.0, 626.0, "center");
     t("中正一路", 1070.0, 422.0, "center");
     // 兩個路口對稱，路名只標一次（西側路口的那一組）
     t("平面側車道", 266.0, 268.0, "right");
@@ -778,7 +850,7 @@ fn arm_lamp(j: Junction, layout: Layout, inter: &IntersectionState, arm: Arm) ->
 fn head_slot(local: Arm, i: usize) -> (f64, f64) {
     let step = 18.0 * i as f64;
     match local {
-        Arm::Frontage => (XW - 51.0 - 22.0, N_STOP - 34.0 + step),
+        Arm::Frontage => (FRONT_X0 - 22.0, N_STOP - 34.0 + step),
         Arm::OffRamp => (XW + 51.0 + 22.0, N_STOP - 34.0 + step),
         Arm::Eb => (EB_STOP - 8.0, BOX_B + 24.0 + step),
         Arm::Wb => (WB_STOP + 36.0 + 46.0 * i as f64, WB_EDGE - 26.0),
@@ -808,8 +880,8 @@ fn lamp_rgb(l: Lamp) -> Rgb {
     }
 }
 
-fn lane_span(arm: Arm) -> (f64, f64) {
-    let n = lane_count(Junction::W, arm);
+fn lane_span(j: Junction, arm: Arm) -> (f64, f64) {
+    let n = local_lanes(j, arm).len();
     let (a, b) = (lane_lat(arm, 0), lane_lat(arm, n - 1));
     (a.min(b) - LW / 2.0, a.max(b) + LW / 2.0)
 }
@@ -1129,12 +1201,14 @@ fn paint_signals(
         let local = f.arm(own);
         // 行人觸動：W 的右轉車道暫停（停止線改紅）
         if j == Junction::W && inter.ped_hold_s > 0 && matches!(own, Arm::Frontage | Arm::OffRamp) {
-            let lat = lane_lat(local, 2);
             ctx.stroke_c(&rgba(RED, 1.0), 4.0);
-            ctx.begin_path();
-            ctx.move_to(lat - LW / 2.0 + 1.0, N_STOP);
-            ctx.line_to(lat + LW / 2.0 - 1.0, N_STOP);
-            ctx.stroke();
+            for lane in signalforge_shared::geo::lanes_for(j, own, j.right_out()) {
+                let lat = lane_lat(local, lane);
+                ctx.begin_path();
+                ctx.move_to(lat - LW / 2.0 + 1.0, N_STOP);
+                ctx.line_to(lat + LW / 2.0 - 1.0, N_STOP);
+                ctx.stroke();
+            }
         }
         // 燈頭：每個來向實際有的燈頭（圓形、左轉箭頭、右轉箭頭），顏色由 head_aspect 決定
         let mut show = false;
@@ -1385,7 +1459,7 @@ fn paint_overflow(ctx: &CanvasRenderingContext2d, scene: &Scene) {
             let fsz = MIN_PX + 1.0;
             let w = ctx.text_width(&text, fsz, "800") + 20.0;
             let h = 22.0;
-            let (a, b) = lane_span(local);
+            let (a, b) = lane_span(j, local);
             let tail = world::arm_len(local);
             // 本地座標下的牌子中心
             let p = match local {
@@ -1899,31 +1973,45 @@ fn paint_hud(ctx: &CanvasRenderingContext2d, scene: &Scene, fit: Fit, cam: Cam) 
         if hot { "#FFFFFF" } else { PAL.text },
         "center",
     );
-    // 左下：導引線圖例（改善後）
-    if after && !small {
-        let items = [
-            (guide_rgb(Dest::West), "右轉中正一路"),
-            (guide_rgb(Dest::OnRamp), "直行上匝道"),
-            (guide_rgb(Dest::Surface), "直行三多路"),
-        ];
+    // 左下：導引線圖例（改善後）。顏色與名稱照交通局改善構想圖；機車道只畫、不模擬，現況也要註明
+    if !small {
+        let items: Vec<(Rgb, &str)> = if after {
+            vec![
+                (guide_rgb(Dest::West), "右轉中正一路"),
+                (guide_rgb(Dest::OnRamp), "直行上國道"),
+                (guide_rgb(Dest::Surface), "直行三多路"),
+            ]
+        } else {
+            Vec::new()
+        };
         let y = fit.css_h - pad - 13.0;
-        let title = "導引線";
-        let mut total = 10.0 + ctx.text_width(title, MIN_PX, "700") + 12.0;
-        for (_, t) in &items {
-            total += 24.0 + ctx.text_width(t, MIN_PX, "500") + 12.0;
+        let title = if after { "導引線" } else { "" };
+        let note = "機車道僅示意、不模擬";
+        let mut total = 10.0 + 12.0;
+        if after {
+            total += ctx.text_width(title, MIN_PX, "700");
+            for (_, t) in &items {
+                total += 24.0 + ctx.text_width(t, MIN_PX, "500") + 12.0;
+            }
+            total += 6.0;
         }
+        total += ctx.text_width(note, MIN_PX, "500");
         ctx.fill_rrect(CARD_BG, pad, y - 13.0, total, 26.0, 13.0);
         ctx.stroke_c(CARD_EDGE, 1.0);
         ctx.rrect_path(pad, y - 13.0, total, 26.0, 13.0);
         ctx.stroke();
         let mut x = pad + 10.0;
-        ctx.text_at(title, x, y, MIN_PX, "700", PAL.text, "left");
-        x += ctx.text_width(title, MIN_PX, "700") + 12.0;
-        for (c, t) in items {
-            ctx.line_c(&rgba(c, 1.0), 3.4, x, y, x + 16.0, y);
-            ctx.text_at(t, x + 21.0, y, MIN_PX, "500", PAL.text, "left");
-            x += 24.0 + ctx.text_width(t, MIN_PX, "500") + 12.0;
+        if after {
+            ctx.text_at(title, x, y, MIN_PX, "700", PAL.text, "left");
+            x += ctx.text_width(title, MIN_PX, "700") + 12.0;
+            for (c, t) in items {
+                ctx.line_c(&rgba(c, 1.0), 3.4, x, y, x + 16.0, y);
+                ctx.text_at(t, x + 21.0, y, MIN_PX, "500", PAL.text, "left");
+                x += 24.0 + ctx.text_width(t, MIN_PX, "500") + 12.0;
+            }
+            x += 6.0;
         }
+        ctx.text_at(note, x, y, MIN_PX, "500", TEXT_SUB, "left");
     }
     if !st.sensor.online {
         let t = "感知層離線：排隊數字為最後一筆";
@@ -2059,19 +2147,23 @@ mod tests {
                 "東行分隔線 {k}"
             );
         }
-        assert!((EB_EDGE_WEST - (y_eb(3) + LW / 2.0)).abs() < 1e-9);
+        // 西側段南緣：W.Eb 5 條車道（外加機車道）、E.Wb 4 條
+        assert!((west_south_edge(false) - MOTO_W - (y_eb(4) + LW / 2.0)).abs() < 1e-9);
+        assert!((west_south_edge(true) - (y_eb(3) + LW / 2.0)).abs() < 1e-9);
         assert!((EB_EDGE_LINK - (y_eb(2) + LW / 2.0)).abs() < 1e-9);
         // 北側
         let f = |l: usize| lane_lat(Arm::Frontage, l);
         let o = |l: usize| lane_lat(Arm::OffRamp, l);
-        for k in 0..2_usize {
-            let (fd, od) = (FRONT_DIVIDERS[k], OFF_DIVIDERS[k]);
-            assert!((fd - (f(k) + f(k + 1)) / 2.0).abs() < 1e-9);
-            assert!((od - (o(2 - k) + o(1 - k)) / 2.0).abs() < 1e-9);
+        for (k, d) in FRONT_DIVIDERS.iter().enumerate() {
+            assert!((d - (f(k) + f(k + 1)) / 2.0).abs() < 1e-9);
         }
+        for (k, d) in OFF_DIVIDERS.iter().enumerate() {
+            assert!((d - (o(2 - k) + o(1 - k)) / 2.0).abs() < 1e-9);
+        }
+        assert!((FRONT_EDGE - (f(3) - LW / 2.0)).abs() < 1e-9);
         // 停止線垂直車道（與行進方向正交）、內緣貼齊斑馬線外緣（誤差 0.5px 內）
         for arm in Arm::ALL {
-            let (a, b) = lane_span(arm);
+            let (a, b) = lane_span(Junction::W, arm);
             let (p0, p1) = stop_line_ends(arm, a, b);
             let vertical = matches!(arm, Arm::Frontage | Arm::OffRamp);
             if vertical {

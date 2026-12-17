@@ -771,7 +771,7 @@ mod tests {
         assert!(json.contains(r#""junction":"w""#) && json.contains(r#""arm":"off_ramp""#));
         assert_eq!(serde_json::from_str::<LiveState>(&json).unwrap(), s);
         assert_eq!(s.intersection(Junction::E).junction, Junction::E);
-        assert_eq!(s.intersection(Junction::W).queue_len(), 13);
+        assert_eq!(s.intersection(Junction::W).queue_len(), 15);
         assert_eq!(s.link.get(Link::Westbound).capacity, 27);
 
         let snap = StateSnapshot {
