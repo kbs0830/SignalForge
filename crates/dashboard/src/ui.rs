@@ -738,7 +738,7 @@ pub fn SystemDetails() -> impl IntoView {
                                     <th scope="col">"連接段"</th>
                                     <th scope="col">"占用／容量"</th>
                                     <th scope="col">"行駛中"</th>
-                                    <th scope="col">"累計滿載"</th>
+                                    <th scope="col">"累計滿載（自啟動或重置）"</th>
                                 </tr>
                             </thead>
                             <tbody>
@@ -748,6 +748,9 @@ pub fn SystemDetails() -> impl IntoView {
                         </table>
                     </div>
                     <p class="note mt-2">{move || scope.get()}</p>
+                    <p class="note mt-1">
+                        "「累計滿載」和上面的通過、平均等待起算點不同：它是感知層從啟動或重置起累計的秒數，切換情境不會歸零，所以可以比「本情境累計模擬時間」長。"
+                    </p>
                 </div>
 
                 <div class="min-w-0">

@@ -157,6 +157,13 @@ pub struct Preset {
 /// 預設的比較組。第一個是預設。
 pub const PRESETS: &[Preset] = &[
     Preset {
+        id: "chongzheng",
+        label: "中正路交流道：現況 對 分流時相",
+        blurb: "中正路兩個相鄰的路口，兩邊都是智慧（感應式）號誌：現況的時相，對比把車流分開放行的分流時相。",
+        focus: Focus::All,
+        why_flat: "",
+    },
+    Preset {
         id: "timing",
         label: "智慧號誌：固定配時 對 智慧配時",
         blurb: "幹道（東西向）每個進口 5 車道、車多；支道（南北向）每個進口 3 車道、車少（車道分配與流量是本專題的假設）。兩邊路口與車流完全相同，左轉都有專用號誌：左轉專用道有自己的綠燈和箭頭燈，左轉車不用跟對向直行搶空檔。左邊固定配時：綠燈秒數用同一份車流依 Webster 法算好，沒車也照放。右邊智慧配時（感應式）：依偵測到的車流延長或縮短綠燈，連左轉時相也是智慧的，左轉道沒車就跳過、有車排隊就延長；每個時相的最大綠燈各自設定：等於當下流量用 Webster 法算出的該時相綠燈的 1.5 倍（和左邊固定配時同一個基準，調車流量時兩邊一起重算）。車流超過路口容量時，每個綠燈都用到上限，智慧配時就沒有時間可以挪了，只能和調好的固定配時打平。流量上看到的差別照數字寫，詳見 docs/LAB-MODEL.md §16。",
@@ -220,13 +227,6 @@ pub const PRESETS: &[Preset] = &[
         why_flat: "",
     },
     Preset {
-        id: "chongzheng",
-        label: "中正路交流道：現況 對 分流時相",
-        blurb: "中正路兩個相鄰的路口，兩邊都是智慧（感應式）號誌：現況的時相，對比把車流分開放行的分流時相。",
-        focus: Focus::All,
-        why_flat: "",
-    },
-    Preset {
         id: "custom",
         label: "自己選",
         blurb: "自己挑兩個路口模板並排比。各模板的車流不一定相同，兩邊車流不同時數字不能直接比。",
@@ -235,7 +235,7 @@ pub const PRESETS: &[Preset] = &[
     },
 ];
 
-pub const DEFAULT_PRESET: &str = "timing";
+pub const DEFAULT_PRESET: &str = "chongzheng";
 
 pub fn preset(id: &str) -> Option<&'static Preset> {
     PRESETS.iter().find(|p| p.id == id)

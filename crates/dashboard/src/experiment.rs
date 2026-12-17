@@ -68,11 +68,12 @@ fn fmt_local(ms: u64) -> String {
 
 fn option_label(e: &ExperimentSummary) -> String {
     format!(
-        "#{}・{}・{}・種子 {}・{}",
+        "#{}・{}・{}・種子 {}・{} 秒・{}",
         e.id,
         e.layout.map_or("—", |l| l.label()),
         e.scenario.label(),
         e.seed,
+        e.duration_s,
         fmt_local(e.created_ms)
     )
 }
@@ -828,6 +829,28 @@ pub fn ExperimentPanel() -> impl IntoView {
             <details class="fold mt-4">
                 <summary>"單次實驗明細"</summary>
                 <div class="pb-2 pt-2">
+                    {move || {
+                        sig.experiments
+                            .with(|l| {
+                                l.as_ref()
+                                    .map(interchange_only)
+                                    .filter(|v| !v.is_empty())
+                                    .map(|v| {
+                                        let (lo, hi) = (
+                                            v.iter().map(|e| e.id).min().unwrap_or(0),
+                                            v.iter().map(|e| e.id).max().unwrap_or(0),
+                                        );
+                                        view! {
+                                            <p class="note mb-2 max-w-[60rem]">
+                                                {format!(
+                                                    "這裡列出全部 {} 次實驗紀錄（編號 {lo}–{hi}），含不同秒數（選單裡每筆都標了秒數）、不同時間重跑的批次、手動調過車流的；上面「實驗結果」的平均只取其中標明編號的那一批。",
+                                                    v.len()
+                                                )}
+                                            </p>
+                                        }
+                                    })
+                            })
+                    }}
                     <div class="mb-3 flex flex-wrap items-center gap-2">
                         {move || {
                             sig.experiments

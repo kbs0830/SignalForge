@@ -105,7 +105,7 @@ impl Sig {
             experiments: RwSignal::new(None),
             exp_error: RwSignal::new(None),
             exp_busy: RwSignal::new(false),
-            session: RwSignal::new(crate::session::Session::GUEST),
+            session: RwSignal::new(crate::session::Session::CHECKING),
         }
     }
 }

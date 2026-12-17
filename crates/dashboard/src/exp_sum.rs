@@ -31,6 +31,8 @@ pub const fn layout_short(l: Layout) -> &'static str {
 /// 一次實驗拿來平均的數字。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Obs {
+    /// 實驗編號（同一組設定重跑過，取最新那次的編號）。
+    pub id: u64,
     pub scenario: Scenario,
     pub layout: Layout,
     pub seed: u64,
@@ -64,6 +66,7 @@ pub fn observe(e: &ExperimentSummary) -> Option<Obs> {
         return None;
     }
     Some(Obs {
+        id: e.id,
         scenario: e.scenario,
         layout,
         seed: e.seed,
@@ -130,6 +133,8 @@ pub struct Summary {
     /// 平均所用的實驗時長（取最多次實驗用的那種）。
     pub duration_s: u32,
     pub total: usize,
+    /// 這一批實驗的編號範圍（最小、最大）。
+    pub id_range: (u64, u64),
 }
 
 pub fn summarize(obs: &[Obs]) -> Option<Summary> {
@@ -173,10 +178,17 @@ pub fn summarize(obs: &[Obs]) -> Option<Summary> {
         }
     }
     let total = groups.iter().map(|g| g.n).sum();
+    let used = || {
+        obs.iter()
+            .filter(|o| o.duration_s == duration_s)
+            .map(|o| o.id)
+    };
+    let id_range = (used().min().unwrap_or(0), used().max().unwrap_or(0));
     (!groups.is_empty()).then_some(Summary {
         groups,
         duration_s,
         total,
+        id_range,
     })
 }
 
@@ -368,11 +380,18 @@ pub fn conclude(s: &Summary) -> Conclusion {
         format!("每組 {nmin} 到 {nmax} 次")
     };
     let seeds = s.groups.iter().map(|g| g.seeds).max().unwrap_or(0);
+    let d = TrafficSettings::default();
     let basis = format!(
-        "{} 次實驗平均（{} 組，{per}，最多 {seeds} 個不同種子，每次模擬 {}）。固定與智慧用同一組種子，數字照實驗結果，沒有挑選。",
+        "{} 次實驗平均（這一批：實驗編號 {}–{}，每次模擬 {} 秒＝{}，{} 組，{per}，最多 {seeds} 個不同種子）。固定與智慧用同一組種子，數字照實驗結果，沒有挑選。只取標準車流（流量 {}%、下匝道右轉 {}%、平面側車道上國道 {}%、不開隨機事件）、同一組設定重跑只留最新一次、秒數取次數最多的那種；其他秒數與手動調過車流的實驗另列在「單次實驗明細」。",
         s.total,
+        s.id_range.0,
+        s.id_range.1,
+        s.duration_s,
+        fmt_duration(s.duration_s),
         s.groups.len(),
-        fmt_duration(s.duration_s)
+        d.volume_pct,
+        d.offramp_right_pct,
+        d.frontage_onramp_pct
     );
 
     Conclusion {
@@ -389,6 +408,7 @@ mod tests {
 
     fn obs(sc: Scenario, l: Layout, seed: u64, fw: f64, sw: f64, fr: u64, sr: u64) -> Obs {
         Obs {
+            id: seed,
             scenario: sc,
             layout: l,
             seed,
@@ -480,6 +500,8 @@ mod tests {
     fn 結論照實寫取捨() {
         let c = conclude(&summarize(&sample()).unwrap());
         // 主角是回堵：有回堵的 2 組（尖峰改善前、離峰改善前）裡，尖峰那組從 200 秒降到 40 秒
+        assert!(c.basis.contains("實驗編號 1–2"), "{}", c.basis);
+        assert!(c.basis.contains("600 秒"), "{}", c.basis);
         assert!(c.headline.contains("回堵到國道"), "{}", c.headline);
         assert!(c.headline.contains("200 秒降到 40 秒"), "{}", c.headline);
         assert!(c.headline.contains("4 種情況"), "{}", c.headline);

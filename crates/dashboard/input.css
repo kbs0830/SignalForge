@@ -174,11 +174,17 @@
     opacity: 1;
   }
   /* 倍速：控制區裡最大、最好按的一排 */
+  /* 六顆等寬撐滿一列（窄欄裡每顆約 48px）：左右內距收小、字級 18px，「32×」才不會被切掉 */
   .sw-big .sw {
     min-height: 52px;
+    min-width: 2.75rem;
+    padding-left: 0.1rem;
+    padding-right: 0.1rem;
     font-family: var(--font-num);
-    font-size: 20px;
+    font-size: 18px;
     font-weight: 700;
+    letter-spacing: 0;
+    text-align: center;
   }
   .sw-sm {
     min-height: 40px;

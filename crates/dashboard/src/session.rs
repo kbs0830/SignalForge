@@ -28,6 +28,8 @@ pub struct Session {
     pub blocked: bool,
     /// 本機存取（沒經過 Cloudflare）：不顯示登出。
     pub local: bool,
+    /// 開頁後登入狀態還沒查回來：控制區顯示中性的「確認登入狀態…」，不先閃「未登入」。
+    pub pending: bool,
 }
 
 impl Session {
@@ -35,6 +37,13 @@ impl Session {
         role: Role::Anonymous,
         blocked: false,
         local: false,
+        pending: false,
+    };
+
+    /// 開頁時的初始值：還在查。查回來（登入或訪客）都會被換掉。
+    pub const CHECKING: Self = Self {
+        pending: true,
+        ..Self::GUEST
     };
 
     pub fn logged_in(self) -> bool {
@@ -70,6 +79,7 @@ pub fn parse_me(status: u16, body: &str) -> Session {
         // 停用只對操作員有意義；站長不受影響
         blocked: me.blocked && role == Role::Operator,
         local: me.local,
+        pending: false,
     }
 }
 
@@ -97,11 +107,22 @@ pub enum Notice {
 }
 
 pub const BLOCKED_TEXT: &str = "這個帳號已被站長停用操作";
+pub const CHECKING_TEXT: &str = "確認登入狀態…";
 pub const LOGIN_PROMPT: &str = "登入後才能操作（限高科大帳號）";
 pub const EXPIRED_TEXT: &str = "登入已過期，請重新登入";
 
 /// 身分、前台是否鎖定 → 控制區的樣子。站長不受鎖定限制；停用優先於鎖定。
 pub fn control_view(s: Session, locked: bool) -> ControlView {
+    if s.pending {
+        return ControlView {
+            caption: CHECKING_TEXT,
+            show_login: false,
+            show_admin: false,
+            show_logout: false,
+            enabled: false,
+            notice: Notice::None,
+        };
+    }
     let (caption, enabled, notice) = match s.role {
         Role::Anonymous => (LOGIN_PROMPT, false, Notice::None),
         Role::Operator => {
@@ -184,6 +205,17 @@ pub fn watch_session(sig: Sig) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn 登入狀態還沒查回來_不顯示未登入也不給登入鈕() {
+        let v = control_view(Session::CHECKING, false);
+        assert_eq!(v.caption, CHECKING_TEXT);
+        assert!(!v.enabled && !v.show_login && !v.show_admin && !v.show_logout);
+        // 查回來是訪客才顯示登入提示
+        let g = control_view(Session::GUEST, false);
+        assert_eq!(g.caption, LOGIN_PROMPT);
+        assert!(g.show_login);
+    }
 
     const OP: &str = r#"{"role":"operator","account":"x","blocked":false,"locked":false}"#;
 
