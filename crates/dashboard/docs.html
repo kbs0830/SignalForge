@@ -497,13 +497,23 @@ cargo test   -p signalforge-shared -p signalforge-controller -p signalforge-link
 </tbody></table></div>
 <p>已量到的紀錄：桌機 Chromium（240 Hz 螢幕）連續 8 秒共 1920 幀，沒有任何一幀超過 12 ms，每幀繪製與更新 0.5–0.8 ms；同機 SSE 推播延遲 0–2 ms。經 Cloudflare Tunnel 的外部量測見<a href="#cloudflare">第 06 節</a>。<strong>尚未驗證</strong>：真實手機裝置與 <code>prefers-reduced-motion</code>。</p>
 
-<h3>即時倍速（1×／2×／4×／8×）</h3>
+<h3>地圖車流：停止線、救護車與行人（2026-12-17，只動前端）</h3>
+<ul>
+<li><strong>紅燈不越線</strong>：後端只在綠燈放行，但畫面上被放行的車（待放行回報、綠燈剩 2 秒才放行的遠處車）會拖到黃燈或紅燈才過線，駛離車也沒有停止線可擋。實測約 7% 的過線是紅燈越線，原因在前端放行時機，不在模型。現在隊首車依運動學估「車頭進方框要幾秒」，來不及在黃燈結束前進去就停在線前等下一輪綠燈；修完在 1×／8×／32× 下紅燈越線與進方框都是 0。代價：畫面通過的車數比沒有停止線少約 5%，被擋下的車（後端已記成放行）要等下一輪綠燈才演。</li>
+<li><strong>救護車讓路</strong>：同車道隊列裡的車往路邊讓、救護車反向偏一點；起步與放行在救護車通過前暫停；穿越方框的車與救護車互相當前車。有真後端測試：兩條路線 × 現況／改善後 × 1／8／32 倍速，外框重疊、瞬移、倒退皆為 0。</li>
+<li><strong>行人</strong>：斑馬線從人行道走到對面人行道（不再只走一半），步行速度放慢到走完約 4–7 秒；通行剩下的時間不夠走完就不再放新的人。</li>
+<li><strong>救護車卡死的保險</strong>：連續修正救護車動畫後，正式站回報救護車停在方框中間、重置也清不掉。修正（已合併進主線，尚未在正式站驗證）：已過停止線的側向車先走完、救護車只等這些車；救護車在方框靜止 3 秒起不再等側向車、10 秒仍走不了就淡出；後端已無救護車而畫面殘留 8 秒起強制開走、20 秒淡出；一般車在方框靜止 15 秒淡出；後端重置時畫面的車、救護車與讓路狀態一次清空（細節見專案的 docs/ISSUES-LOG.md）。</li>
+</ul>
+
+<h3>即時倍速（1×／2×／4×／8×／16×／32×）</h3>
 <p>發表時間有限，所以整條即時鏈路可以加速，不是只有畫面動畫變快。</p>
 <ul>
 <li><strong>定義</strong>：倍速 k 的意思是每一步仍代表模擬的 1 秒，但現實時間每 1000/k 毫秒走一步。燈號秒數、排隊、等待時間都是模擬秒，不變。</li>
 <li><strong>誰跟著加速</strong>：Pi 上的 simulator 與桌機 controller 的引擎都每 1000/k 毫秒走一步，瀏覽器照 SSE 收到的狀態畫。控制器引擎有自己的 1 秒時鐘，只加快 Pi 的話燈號會與車流脫節。</li>
 <li><strong>怎麼傳給 Pi</strong>：倍速放在每一筆 CoAP 回覆的 CBOR 欄位裡（缺值當 1×），Pi 重連後第一筆回覆就對齊，不需要另一套同步流程。裝置段仍然只有 CoAP over DTLS 1.3 ＋ CBOR。</li>
-<li><strong>端點</strong>：登入後 <code>POST /api/admin/control/speed</code>（本機另可用 <code>/api/control/speed</code>），body 為 <code>{"speed": 1|2|4|8}</code>，其他值回 400；與切換智慧／固定配時共用同一組 20 秒冷卻與前台鎖定（423）。</li>
+<li><strong>端點</strong>：登入後 <code>POST /api/admin/control/speed</code>（本機另可用 <code>/api/control/speed</code>），body 為 <code>{"speed": 1|2|4|8|16|32}</code>，其他值回 400；與切換智慧／固定配時共用同一組 20 秒冷卻與前台鎖定（423）。</li>
+<li><strong>16× 與 32×（2026-12-17）</strong>：節拍用微秒計算（32× 是 31.25 毫秒）。Windows 計時器解析度約 15 毫秒，tokio 的 <code>Interval</code> 在 32× 會把晚到 5 毫秒以上的 tick 當成錯過而跳掉，所以改用自己寫的補步節拍器（<code>link::pacer</code>）：醒來時把所有到期的步補跑，控制器引擎與感知層模擬器都用它。</li>
+<li><strong>舊版感知層</strong>：健康回報加了選用欄位 <code>max_speed</code>（同協定版本內往後加，協定版本不變）。舊版樹莓派沒有這個欄位，controller 就當它最高 8×，拒絕切到 16× 與 32×（否則舊版會悄悄當成 1×）；新版樹莓派才能用。</li>
 <li><strong>仍用現實時間的計時</strong>：感知離線判定（5 秒）、控制冷卻、Pi 重連退避、健康回報（每 10 現實秒）、推播延遲與幀率量測。</li>
 </ul>
 <div class="tw"><table>
@@ -513,6 +523,8 @@ cargo test   -p signalforge-shared -p signalforge-controller -p signalforge-link
 <tr><td>2×</td><td>1.95</td><td>未量</td></tr>
 <tr><td>4×</td><td>4.07</td><td>4.01</td></tr>
 <tr><td>8×</td><td>8.08</td><td>7.97</td></tr>
+<tr><td>16×</td><td>未量</td><td>未量</td></tr>
+<tr><td>32×</td><td>32.00（30 秒 960 步，感知層上報 960 筆）</td><td>未量</td></tr>
 </tbody></table></div>
 <p>Pi 實機經 Wi-Fi，60 秒內有 1 筆上報逾期警告，往返約 7–9.5 ms，溫度 52.1°C，FR24 雷達服務仍在運行。計時器一開始用 Delay（晚到一次就把後面全部順延），Windows 計時器解析度約 15 毫秒，8× 時 8 秒只走 57–58 步（理想 64 步）；改成跳過漏掉的格點後走滿 64 步。本機也測過 4× 下停掉模擬器會判定離線，重開後重新握手並回到 4×。</p>
 
@@ -794,7 +806,8 @@ dmesg | grep -i undervolt      # 核心有沒有記到供電不足</code></pre>
 <thead><tr><th>項目</th><th>做法</th></tr></thead><tbody>
 <tr><td>登入</td><td>Cloudflare Access：Google 登入，限高科大（nkust）網域帳號與站長；範圍為 <code>/admin</code>、<code>/api/admin</code> 底下，前台操作也走 <code>/api/admin/control/*</code></td></tr>
 <tr><td>二次驗證</td><td>controller 再驗一次 Access 簽的 JWT（RS256、iss、aud、exp、nbf、email）；後台頁面驗不過一律 <strong>404</strong>；外部請求打舊的 <code>/api/control/*</code> 回 401 <code>login_required</code>；本機直接放行</td></tr>
-<tr><td>操作與登入紀錄</td><td>每個會改變狀態的操作成功時記一筆（時間、帳號、角色、來源前段、內容），被拒的也記；後台「登入與操作紀錄」顯示最新 50 筆，<code>GET /api/admin/audit?limit=N</code>（上限 200）。紀錄存在桌機的資料目錄，只有登入後台的人看得到。</td></tr>
+<tr><td>操作與登入紀錄</td><td>每個會改變狀態的操作成功時記一筆（時間、帳號、角色、來源前段、內容），被拒的也記；後台「登入與操作紀錄」分五個分頁（全部、登入、即時路況操作、後台操作、實驗室操作），每頁顯示最新 50 筆，<code>GET /api/admin/audit?limit=N&amp;category=all|login|live|admin|lab</code>（<code>limit</code> 上限 200，並回各分類總筆數；舊紀錄沒有分類欄位，依內容歸類）。紀錄存在桌機的資料目錄，只有登入後台的人看得到。</td></tr>
+<tr><td>實驗室操作紀錄</td><td>登入者 <code>POST /api/admin/lab/log</code>，記帳號；訪客 <code>POST /api/lab/log</code>，帳號與角色欄記「訪客」。只收「動作種類＋題目 id＋數值」，白名單欄位、多餘欄位一律拒絕，本文上限 512 位元組，題目 id 只准小寫英數與底線；訪客端點每個來源位址每分鐘 30 筆、瞬間 10 筆，要帶 CSRF 標頭，來源位址只留前段；訪客紀錄另存一個檔，只保留最近 2000 筆。這兩個端點只寫紀錄，不改任何系統狀態。</td></tr>
 <tr><td>CSRF 防護</td><td>本機請求免登入，所以所有非 GET 的後台請求都要帶 <code>x-signalforge-admin: 1</code>，且 <code>Sec-Fetch-Site</code> 有的話必須是 <code>same-origin</code>，否則 403（有測試）</td></tr>
 <tr><td>前台鎖定</td><td>站長一鍵鎖定前台控制，操作員回 <strong>423</strong>、前台顯示「展示中，控制已鎖定」；站長照常；重啟 controller 預設解鎖</td></tr>
 <tr><td>冷卻與防連點</td><td>登入後的前台操作仍受 20 秒全站冷卻與每帳號限流；站長專用的後台操作不受 20 秒冷卻限制，但每種操作 2 秒內不重複（429 <code>too_fast</code>）</td></tr>
@@ -804,7 +817,9 @@ dmesg | grep -i undervolt      # 核心有沒有記到供電不足</code></pre>
 <thead><tr><th>端點</th><th>說明</th></tr></thead><tbody>
 <tr><td class="mono">GET /api/admin/me</td><td>查自己的角色、帳號、是否被停用、前台是否鎖定</td></tr>
 <tr><td class="mono">POST /api/admin/control/{mode,scenario,ambulance,pedestrian,traffic,speed,reset-vehicles}</td><td>登入後的前台操作（操作員與站長），請求與回應同舊的公開路徑</td></tr>
-<tr><td class="mono">GET /api/admin/audit</td><td>登入與操作紀錄</td></tr>
+<tr><td class="mono">GET /api/admin/audit</td><td>登入與操作紀錄（可用 <code>category</code> 篩選，回各分類筆數）</td></tr>
+<tr><td class="mono">POST /api/admin/lab/log</td><td>登入者的實驗室操作紀錄（只寫紀錄）</td></tr>
+<tr><td class="mono">POST /api/lab/log</td><td>訪客的實驗室操作紀錄（公開、有限流、只寫紀錄）</td></tr>
 <tr><td class="mono">POST /api/admin/{lock,lab,timing,sensor-outage,reset,experiments/run}</td><td>站長專用：鎖定前台、開關實驗室、配時、模擬斷線、重置展示、執行實驗</td></tr>
 <tr><td class="mono">GET／POST /api/admin/access/{accounts,account}</td><td>帳號清單（唯讀）；停用或恢復操作員（站長；不能停用站長自己）</td></tr>
 </tbody></table></div>
