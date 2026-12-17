@@ -3,6 +3,7 @@
 //! - 模式、情境、改善前／改善後、救護車、行人：單擊就送。
 //! - 車流設定（流量、兩個轉向比例、隨機事件）：先改草稿，顯示與目前設定的差異，按「套用」才一起送出。
 //! - 每個端點有各自的冷卻倒數（來自 `LiveState.cooldown`，429 時再讀後端回的剩餘秒數）。
+//! - 要登入才能操作（訪客全部停用，登入狀態見 `session.rs`）；操作走 `/api/admin/control/*`，後端會記錄帳號。
 //! - 失敗時 toast 顯示後端回的訊息；423 Locked 另外標成「控制已鎖定」並停用按鈕。
 //!
 //! 「重置車輛」要按兩次（第一次變成「再按一次確認」，4 秒內再按才送出）；只清車與統計，設定不變。
@@ -24,15 +25,19 @@ use signalforge_shared::types::{Direction, Mode, SPEEDS, Scenario};
 
 use crate::anim::perf_now;
 use crate::net::{CtlError, post_empty, post_json};
+use crate::session::{
+    BLOCKED_TEXT, ControlView, EXPIRED_TEXT, Failure, Notice, Session, classify_failure,
+    control_view, refresh_session,
+};
 use crate::state::{Sig, ToastKind, toast};
 
-const API_MODE: &str = "/api/control/mode";
-const API_SCENARIO: &str = "/api/control/scenario";
-const API_AMBULANCE: &str = "/api/control/ambulance";
-const API_PEDESTRIAN: &str = "/api/control/pedestrian";
-const API_TRAFFIC: &str = "/api/control/traffic";
-const API_SPEED: &str = "/api/control/speed";
-const API_RESET_VEHICLES: &str = "/api/control/reset-vehicles";
+const API_MODE: &str = "/api/admin/control/mode";
+const API_SCENARIO: &str = "/api/admin/control/scenario";
+const API_AMBULANCE: &str = "/api/admin/control/ambulance";
+const API_PEDESTRIAN: &str = "/api/admin/control/pedestrian";
+const API_TRAFFIC: &str = "/api/admin/control/traffic";
+const API_SPEED: &str = "/api/admin/control/speed";
+const API_RESET_VEHICLES: &str = "/api/admin/control/reset-vehicles";
 
 /// 本機冷卻格的索引（與 `Sig::local_cd` 對應）。
 const CD_AMBULANCE: usize = 0;
@@ -64,7 +69,8 @@ fn act(
     fut: impl Future<Output = Result<ControlOk, CtlError>> + 'static,
     on_ok: impl FnOnce() + 'static,
 ) {
-    if sig.busy.get_untracked() {
+    // 訪客按停用的按鈕也不可以送出請求（保險：按鈕本來就停用）
+    if sig.busy.get_untracked() || !sig.session.get_untracked().logged_in() {
         return;
     }
     sig.busy.set(true);
@@ -75,8 +81,16 @@ fn act(
                 toast(sig, ToastKind::Ok, ok.message);
                 on_ok();
             }
-            Err(e) => match e.status {
-                423 => {
+            Err(e) => match classify_failure(e.status, &e.code) {
+                Failure::LoginExpired => {
+                    sig.session.set(Session::GUEST);
+                    toast(sig, ToastKind::Err, EXPIRED_TEXT);
+                }
+                Failure::Blocked => {
+                    refresh_session(sig);
+                    toast(sig, ToastKind::Err, BLOCKED_TEXT);
+                }
+                Failure::Locked => {
                     let msg = e.message.clone();
                     sig.locked.set(Some(msg.clone()));
                     toast(sig, ToastKind::Locked, msg.clone());
@@ -89,7 +103,7 @@ fn act(
                         Duration::from_secs(LOCK_RECHECK_S),
                     );
                 }
-                429 => {
+                Failure::RateLimited => {
                     if let Some(s) = e.retry_after_s {
                         sig.local_cd.update(|c| {
                             c[cd_idx] = perf_now() + f64::from(s) * 1000.0;
@@ -97,7 +111,7 @@ fn act(
                     }
                     toast(sig, ToastKind::Err, e.message);
                 }
-                _ => toast(sig, ToastKind::Err, e.message),
+                Failure::Other => toast(sig, ToastKind::Err, e.message),
             },
         }
         sig.busy.set(false);
@@ -110,9 +124,17 @@ fn server_locked(sig: Sig) -> bool {
         .with(|l| l.as_ref().is_some_and(|s| s.controls_locked))
 }
 
-/// 控制是否被停用：正在送請求，或被後端鎖定（狀態推播或 423 回應）。
+/// 目前身分看到的控制區（站長不受前台鎖定限制）。
+fn cview(sig: Sig) -> ControlView {
+    control_view(
+        sig.session.get(),
+        sig.locked.get().is_some() || server_locked(sig),
+    )
+}
+
+/// 控制是否被停用：正在送請求，或沒登入、被停用、被鎖定。
 fn blocked(sig: Sig) -> bool {
-    sig.busy.get() || sig.locked.get().is_some() || server_locked(sig)
+    sig.busy.get() || !cview(sig).enabled
 }
 
 // ---------------------------------------------------------------- 小元件
@@ -355,21 +377,86 @@ pub fn ControlPanel() -> impl IntoView {
         <section class="blk" aria-labelledby="ctl-title">
             <div class="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-0.5">
                 <h2 id="ctl-title" class="blk-title">"控制"</h2>
-                <p class="note">"所有觀眾共用同一個路口，操作有冷卻時間"</p>
+                {move || {
+                    let v = cview(sig);
+                    (!v.show_login).then(|| view! { <p class="note">{v.caption}</p> })
+                }}
             </div>
 
             {move || {
-                sig.locked
-                    .get()
-                    .or_else(|| server_locked(sig).then(|| "展示中，控制已鎖定".to_owned()))
-                    .map(|m| {
+                let v = cview(sig);
+                v.show_login
+                    .then(|| {
+                        view! {
+                            <div class="strip mt-3 flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
+                                <p>{v.caption}</p>
+                                <a
+                                    class="go inline-flex items-center"
+                                    href="/admin/login"
+                                >
+                                    "登入"
+                                </a>
+                            </div>
+                        }
+                    })
+            }}
+            {move || {
+                let v = cview(sig);
+                (v.show_admin)
+                    .then(|| {
+                        view! {
+                            <p class="mt-2 flex flex-wrap gap-2">
+                                <a
+                                    class="linkbtn"
+                                    href="/admin"
+                                    target="_blank"
+                                    rel="noopener"
+                                >
+                                    "後台"
+                                    <span class="sr-only">"（另開新分頁）"</span>
+                                </a>
+                                {v
+                                    .show_logout
+                                    .then(|| {
+                                        view! {
+                                            <a class="linkbtn" href="/cdn-cgi/access/logout">
+                                                "登出"
+                                            </a>
+                                        }
+                                    })}
+                            </p>
+                        }
+                    })
+            }}
+
+            {move || match cview(sig).notice {
+                Notice::None => None,
+                Notice::Blocked => {
+                    Some(
+                        view! {
+                            <p class="strip strip-red mt-3" role="alert">
+                                <span class="font-bold">"已停用"</span>
+                                "：" {BLOCKED_TEXT}
+                            </p>
+                        }
+                            .into_any(),
+                    )
+                }
+                Notice::Locked => {
+                    let m = sig
+                        .locked
+                        .get()
+                        .unwrap_or_else(|| "展示中，控制已鎖定".to_owned());
+                    Some(
                         view! {
                             <p class="strip strip-red mt-3" role="alert">
                                 <span class="font-bold">"控制已鎖定"</span>
                                 "：" {m}
                             </p>
                         }
-                    })
+                            .into_any(),
+                    )
+                }
             }}
 
             <div class="mt-2.5 grid gap-2">
@@ -431,11 +518,10 @@ pub fn ControlPanel() -> impl IntoView {
                                     Scenario::Surge => ("突發壅塞", "下匝道車流暫時暴增，之後自動回尖峰"),
                                 };
                                 let on = Signal::derive(move || scenario.get() == Some(sc));
-                                let dis = off_cd(cd_scn);
                                 seg(
                                     name,
                                     on,
-                                    Signal::derive(move || dis.get() && !on.get()),
+                                    Signal::derive(move || off.get() || (cd_scn.get() > 0 && !on.get())),
                                     tip,
                                     Box::new(move || send_scenario(sc)),
                                 )

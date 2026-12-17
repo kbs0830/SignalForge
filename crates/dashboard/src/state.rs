@@ -75,6 +75,8 @@ pub struct Sig {
     pub experiments: RwSignal<Option<ExperimentList>>,
     pub exp_error: RwSignal<Option<String>>,
     pub exp_busy: RwSignal<bool>,
+    /// 登入狀態；還沒查到之前是訪客。
+    pub session: RwSignal<crate::session::Session>,
 }
 
 impl Sig {
@@ -103,6 +105,7 @@ impl Sig {
             experiments: RwSignal::new(None),
             exp_error: RwSignal::new(None),
             exp_busy: RwSignal::new(false),
+            session: RwSignal::new(crate::session::Session::GUEST),
         }
     }
 }

@@ -42,6 +42,7 @@ features = [
     "Performance",
     "PointerEvent",
     "RequestCache",
+    "RequestRedirect",
     "TextMetrics",
     "WheelEvent",
     "Window",
