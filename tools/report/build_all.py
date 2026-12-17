@@ -123,7 +123,7 @@ def build_flowcharts_all():
 
 def build_figures_all():
     for f in (build_figures.fig_phases, build_figures.fig_arch, build_figures.fig_bench, build_figures.fig_payload, build_figures.fig_export,
-              build_figures.fig_wait, build_figures.fig_conflict_amb, build_figures.fig_overload,
+              build_figures.fig_wait, build_figures.fig_ramp_amb, build_figures.fig_overload,
               build_figures.fig_lab_a, build_figures.fig_lab_b, build_figures.fig_h3):
         f()
 

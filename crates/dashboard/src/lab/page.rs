@@ -16,6 +16,7 @@ use super::fields::CiteBox;
 use super::form_ui::CustomForm;
 use super::gap::{Tally, gap_sentence};
 use super::headline::{Claim, headline, headline_scenarios};
+use super::oplog;
 use super::pairs::{
     FLOW_MAX_PCT, FLOW_MIN_PCT, FLOW_STEP_PCT, Focus, PRESETS, Peak, TPL_GROUPS, pct_factor,
     preset, step_pct, template_label,
@@ -63,6 +64,7 @@ fn LabHeader() -> impl IntoView {
 #[component]
 pub fn LabPage() -> impl IntoView {
     let ctl = SimCtl::new();
+    oplog::init();
     let results: RwSignal<Vec<ScenarioResult>> = RwSignal::new(Vec::new());
     let head_status = RwSignal::new(Cmp::Idle);
     let head_alive: AliveSv = StoredValue::new_local(Arc::new(AtomicBool::new(true)));
@@ -169,6 +171,7 @@ fn PresetRow(ctl: SimCtl) -> impl IntoView {
     let pick = move |id: &'static str| {
         ctl.preset.set(id);
         ctl.select();
+        oplog::topic(id);
     };
     let btn = move |id: &'static str, label: &'static str| {
         view! {
@@ -256,6 +259,7 @@ fn PickTwo(ctl: SimCtl) -> impl IntoView {
                         on:change=move |ev| {
                             sig.set(event_target_value(&ev));
                             ctl.select();
+                            oplog::custom();
                         }
                     >
                         {options()}
@@ -295,6 +299,7 @@ fn ControlRow(ctl: SimCtl) -> impl IntoView {
                 on:click=move |_| {
                     ctl.flow_pct.set(p.pct());
                     ctl.reload();
+                    oplog::flow_preset(p.pct());
                 }
             >
                 {p.label()}
@@ -307,7 +312,10 @@ fn ControlRow(ctl: SimCtl) -> impl IntoView {
                 type="button"
                 class=move || if (ctl.speed.get() - v).abs() < 1e-9 { "sw sw-on" } else { "sw" }
                 aria-pressed=move || ((ctl.speed.get() - v).abs() < 1e-9).to_string()
-                on:click=move |_| ctl.set_speed(v)
+                on:click=move |_| {
+                    ctl.set_speed(v);
+                    oplog::speed(v);
+                }
             >
                 {label}
             </button>
@@ -320,6 +328,7 @@ fn ControlRow(ctl: SimCtl) -> impl IntoView {
         if next != cur {
             ctl.flow_pct.set(next);
             ctl.reload();
+            oplog::flow_pct(next);
         }
     };
     // 比較運算寫在 view! 外面（`>=` 放在屬性裡會被巨集當成標籤結尾）
@@ -375,11 +384,21 @@ fn ControlRow(ctl: SimCtl) -> impl IntoView {
                     type="button"
                     class="quiet max-sm:!px-3"
                     aria-pressed=move || ctl.paused.get().to_string()
-                    on:click=move |_| ctl.paused.update(|p| *p = !*p)
+                    on:click=move |_| {
+                        ctl.paused.update(|p| *p = !*p);
+                        oplog::pause(ctl.paused.get_untracked());
+                    }
                 >
                     {move || if ctl.paused.get() { "繼續" } else { "暫停" }}
                 </button>
-                <button type="button" class="quiet max-sm:!px-3" on:click=move |_| ctl.reload()>
+                <button
+                    type="button"
+                    class="quiet max-sm:!px-3"
+                    on:click=move |_| {
+                        ctl.reload();
+                        oplog::restart();
+                    }
+                >
                     "重來"
                 </button>
                 // 只有縮放或平移過才出現，平常不佔位子

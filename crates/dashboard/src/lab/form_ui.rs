@@ -340,7 +340,10 @@ pub fn CustomForm(ctl: SimCtl) -> impl IntoView {
                 type="button"
                 class="go self-start"
                 disabled=move || form_err.get().is_some()
-                on:click=move |_| ctl.apply_form()
+                on:click=move |_| {
+                    ctl.apply_form();
+                    super::oplog::custom();
+                }
             >
                 "放到右邊比較"
             </button>

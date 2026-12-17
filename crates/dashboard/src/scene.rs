@@ -420,16 +420,26 @@ pub struct Approach {
     pub prog: f64,
     /// 預計到停止線的場景時間（模擬秒）。
     arrive_t: f64,
-    /// 到站了（後端已把它排進隊首），動畫收尾到停止線就收掉。
+    /// 到站了（後端已說它在停止線），動畫收尾到停止線，等到放行就交給路口的車流開過去。
     landing: bool,
+    /// 後端已經說它通過了（或救護車不見了）：快點收尾到停止線就開過去，不可以直接消失。
+    gone: bool,
+    /// 路口自己的來向與去向（查放行用）。
+    own_arm: Arm,
+    own_dest: Dest,
 }
 
 /// 接近階段靠近停止線時的減速曲線指數：大於 1 ＝ 起點快、到站慢下來。
 const APPROACH_EASE: f64 = 1.35;
 /// 接近中的救護車最多偏向車道邊緣多少（px）：從車陣旁邊開進來，不是疊在隊首上。
 const APPROACH_SWAY: f64 = 4.0;
-/// 進度落後時最多用幾倍的速度追上。
-const APPROACH_CATCHUP: f64 = 3.0;
+/// 每收到一筆推播，預計到站時間最多往後端的值挪這麼多秒（後端的剩餘秒數是整數，單筆可能差一秒，
+/// 一次校正到位會讓車忽快忽慢或停下來；慢慢挪，速度變化不超過幾成）。
+const APPROACH_SLEW_S: f64 = 0.3;
+/// 後端說到了（或已通過）時，收尾到停止線用幾秒。
+const APPROACH_LAND_S: f64 = 0.4;
+/// 離開連接段的救護車（不受排隊限制、直直開過去）的巡航速度與離開畫面的邊界。
+const AMB_TRANSIT_V: f64 = 62.0;
 
 pub struct Scene {
     pub lanes: Vec<Lane>,
@@ -451,6 +461,8 @@ pub struct Scene {
     pub approach: Option<Approach>,
     /// 這台救護車已經在路口（接近或排隊）出現過：之後 `junction` 為空才是在連接段上。
     amb_seen: bool,
+    /// 這台救護車的接近動畫已經交給路口車流（開過停止線了）：隊首不再標救護車、也不再補車。
+    amb_handed: bool,
     pub stats: Stats,
     /// 各路口各來向（路口自己的來向編號）綠燈放行開始的場景時間；沒在放行為 `None`。
     move_since: [[[Option<f64>; 4]; 4]; 2],
@@ -528,6 +540,7 @@ impl Scene {
             approach_total_s: 8.0,
             approach: None,
             amb_seen: false,
+            amb_handed: false,
             stats: Stats::default(),
             move_since: [[[None; 4]; 4]; 2],
             phase_track: [PhaseTrack::default(), PhaseTrack::default()],
@@ -868,6 +881,9 @@ impl Scene {
             let Mode::Transit { dir, .. } = c.mode else {
                 continue;
             };
+            if c.amb {
+                continue; // 救護車不排進任何車道，直直開過路口
+            }
             let wall = if dir > 0.0 {
                 2.0 * world::CX - 391.0
             } else {
@@ -970,7 +986,7 @@ impl Scene {
             .iter()
             .enumerate()
             .filter_map(|(i, c)| match c.mode {
-                Mode::Transit { dir, .. } if (dir - toward).abs() < 0.1 => {
+                Mode::Transit { dir, .. } if (dir - toward).abs() < 0.1 && !c.amb => {
                     Some((i, c.x * toward, c.y))
                 }
                 _ => None,
@@ -1059,13 +1075,16 @@ impl Scene {
         for l in &mut self.lanes {
             let is_target = l.lane == 0 && target == Some((l.j, l.own_arm));
             for (k, c) in l.cars.iter_mut().enumerate() {
-                c.amb = is_target && k == 0 && !animating;
+                c.amb = is_target && k == 0 && !animating && !self.amb_handed;
             }
         }
         // 救護車在連接段上：要先看過它在路口（接近或排隊），`junction` 是空的才是進了連接段；
         // 不然剛按下按鈕、後端還沒讓它出現的那一刻會誤補一台
         match st.ambulance {
-            None => self.amb_seen = false,
+            None => {
+                self.amb_seen = false;
+                self.amb_handed = false;
+            }
             Some(a) if a.junction.is_some() => self.amb_seen = true,
             Some(_) => {}
         }
@@ -1074,6 +1093,8 @@ impl Scene {
             && a.direction == Direction::EastWest
             && a.junction.is_none()
             && !self.movers.iter().any(|c| c.amb)
+            && !self.amb_handed
+            && self.approach.is_none()
         {
             let mut car = self.new_car(Dest::East, Arm::Eb);
             car.amb = true;
@@ -1093,9 +1114,9 @@ impl Scene {
         let total = self.approach_total_s.max(1.0);
         match (approaching, self.approach.as_mut()) {
             (Some((a, j)), Some(ap)) if ap.j == j && ap.direction == a.direction => {
-                // 校正預計到站時間：只往新值靠一半，兩筆推播間的抖動不會讓車忽快忽慢
+                // 預計到站時間：慢慢往後端的值挪（見 APPROACH_SLEW_S），車速平順變化、不會停下來等
                 let want = self.time + f64::from(a.approach_s);
-                ap.arrive_t += (want - ap.arrive_t) * 0.5;
+                ap.arrive_t += (want - ap.arrive_t).clamp(-APPROACH_SLEW_S, APPROACH_SLEW_S);
                 ap.landing = false;
             }
             (Some((a, j)), _) => {
@@ -1123,52 +1144,90 @@ impl Scene {
                     prog,
                     arrive_t: self.time + f64::from(a.approach_s),
                     landing: false,
+                    gone: false,
+                    own_arm,
+                    own_dest: match a.direction {
+                        Direction::NorthSouth => Dest::Surface,
+                        Direction::EastWest => Dest::East,
+                    },
                 };
                 ap.place();
                 self.approach = Some(ap);
             }
             (None, Some(ap)) => {
-                // 後端已把它排進隊首：動畫收尾到停止線；救護車消失或換了路線就直接收掉
+                // 後端說它到了停止線：動畫收尾到停止線，等放行就開過去。
+                // 後端說它已經通過（救護車不見了、或換到連接段）：快點收尾、直接開過去，不可以憑空消失
                 let still = st
                     .ambulance
                     .is_some_and(|a| a.direction == ap.direction && a.junction == Some(ap.j));
-                if still {
-                    ap.landing = true;
-                } else {
-                    self.approach = None;
-                }
+                ap.landing = true;
+                ap.gone = !still;
             }
             (None, None) => {}
         }
     }
 
-    /// 每幀推進接近動畫的進度與位置。
+    /// 每幀推進接近動畫的進度與位置；到了停止線而且放行（或後端已說通過）就交給路口的車流開過去。
     fn update_approach(&mut self, dt: f64) {
         let now = self.time;
-        let total = self.approach_total_s.max(1.0);
         let Some(ap) = self.approach.as_mut() else {
             return;
         };
-        let want = if ap.landing {
-            1.0
+        // 進度：剩下的路除以剩下的時間，等於以平順的速度在預計時刻到站；
+        // 進度只增不減，後端說到了就用很短的時間收尾到停止線
+        let remain_t = if ap.landing {
+            APPROACH_LAND_S
         } else {
-            (1.0 - (ap.arrive_t - now).max(0.0) / total).clamp(0.0, 1.0)
+            (ap.arrive_t - now).max(APPROACH_LAND_S)
         };
-        let step = APPROACH_CATCHUP * dt / total;
-        if want > ap.prog {
-            ap.prog = (ap.prog + step).min(want);
+        ap.prog = (ap.prog + (1.0 - ap.prog) / remain_t * dt).clamp(ap.prog, 1.0);
+        if ap.prog > 1.0 - 1e-3 {
+            ap.prog = 1.0;
         }
-        if ap.landing && ap.prog >= 1.0 {
-            self.approach = None;
+        let at_line = ap.prog >= 1.0 - 1e-9;
+        let released = self.move_since[ap.j.index()][ap.own_arm.index()]
+            [usize::from(ap.own_dest.code())]
+        .is_some();
+        if at_line && (ap.gone || (ap.landing && released)) {
+            if let Some(ap) = self.approach.take() {
+                self.hand_off(ap);
+            }
             return;
         }
         ap.place();
+    }
+
+    /// 接近動畫的救護車開過停止線：變成一台沿軌跡通過路口的車（和排隊車放行後一樣），
+    /// 一路開到離開路口（往東的還會開進連接段）才收掉。
+    fn hand_off(&mut self, ap: Approach) {
+        let f = Frame::of(ap.j);
+        let dest = f.dest(ap.own_dest);
+        let mut car = ap.car;
+        car.amb = true;
+        car.dest = dest;
+        car.turn = turn_of(ap.arm, dest);
+        car.react = 0.0;
+        car.seq = self.next_seq;
+        self.next_seq += 1;
+        car.eta = self.time + self.link_travel_s.max(2.0);
+        car.v = car.v.max(8.0);
+        car.slip = (0.0, 0.0);
+        car.mode = Mode::Depart {
+            dist: (SLOT0 - car.s).max(0.0),
+            rot: f.rot,
+            link: enters_link(ap.arm, dest),
+            path: self.path_for(ap.arm, ap.lane, dest),
+        };
+        sync_pos(&mut car);
+        self.movers.push(car);
+        self.amb_handed = true;
     }
 
     /// 切回前景、中斷很久之後：丟掉所有動態物件，車輛直接就位。
     pub fn settle(&mut self) {
         self.movers.clear();
         self.approach = None;
+        self.amb_handed = false;
         self.peds.clear();
         for l in &mut self.lanes {
             self.stats.dropped += l.pending.len() as u64;
@@ -1456,6 +1515,10 @@ impl Scene {
         let release_ago = self.link_travel_s.max(2.0);
         let leads: Vec<Option<Lead>> = (0..n)
             .map(|i| {
+                // 救護車不跟車、不等前車：它在連接段與路口裡直直開過去（車流讓它）
+                if self.movers[i].amb {
+                    return None;
+                }
                 let lead = find_lead(i, &self.movers, &bodies, &obs);
                 // 左轉車放行後還沒進方框：對向直行車還在方框裡就先停在方框外（虛擬的牆），
                 // 不是開進去跟它同時在路口裡；放行後最多等 LEFT_HOLD_S 秒，不會卡死
@@ -1509,6 +1572,20 @@ impl Scene {
                     got_acc = acc;
                     c.v = nv;
                     *dist += dx;
+                }
+                Mode::Transit { dir, age } if c.amb => {
+                    *age += dt;
+                    let (nv, dx, acc) = step_smooth(
+                        &AMBULANCE,
+                        c.v,
+                        AMB_TRANSIT_V.min(AMBULANCE.v0),
+                        None,
+                        dt,
+                        c.acc,
+                    );
+                    got_acc = acc;
+                    c.v = nv;
+                    c.x += *dir * dx;
                 }
                 Mode::Transit { dir, age } => {
                     *age += dt;
@@ -1598,6 +1675,15 @@ impl Scene {
                         done.push(i);
                     }
                 }
+                // 救護車開到畫面外才收掉（不受下面幾條「卡在隊尾」的收掉規則影響）
+                Mode::Transit { dir, .. }
+                    if c.amb
+                        && ((*dir > 0.0 && c.x > world::WORLD_W + 30.0)
+                            || (*dir < 0.0 && c.x < -30.0)) =>
+                {
+                    done.push(i);
+                }
+                Mode::Transit { .. } if c.amb => {}
                 // 開到隊尾、而下游車道排的車已經多到畫不下（數字牌在數）：併進數字牌，不是憑空消失
                 Mode::Transit { dir, .. }
                     if c.v < 3.0
@@ -1670,6 +1756,12 @@ impl Scene {
         let ped_phase = matches!(w.signal, SignalState::Pedestrian { .. });
         let hold = w.ped_hold_s > 0;
         let active = ped_phase || hold;
+        // 通行還剩幾秒：行人時相看號誌的倒數，改善後的右轉暫停看停止剩餘秒數
+        let left_s = if ped_phase {
+            f64::from(w.signal.remaining())
+        } else {
+            f64::from(w.ped_hold_s)
+        };
         for p in &mut self.peds {
             p.t += p.speed * dt;
             p.phase += dt * 7.0;
@@ -1683,10 +1775,18 @@ impl Scene {
         if self.ped_timer > 0.0 || self.peds.len() >= MAX_PEDS {
             return;
         }
-        self.ped_timer = if ped_phase { 0.35 } else { 1.1 };
         let lines = ped_lines(ped_phase);
         let k = self.rng.below(lines.len());
         let (a, b) = lines[k];
+        let len = (b.0 - a.0).hypot(b.1 - a.1).max(1.0);
+        // 走完這一條要幾秒；通行剩下的時間不夠就不再放新的行人，
+        // 不然綠燈亮了、車開了，人還在斑馬線上
+        let walk_s = len / PED_SPEED;
+        if left_s < walk_s + PED_MARGIN_S {
+            self.ped_timer = 0.2;
+            return;
+        }
+        self.ped_timer = if ped_phase { 0.7 } else { 1.2 };
         let rev = self.rng.next_f64() < 0.5;
         let (from, to) = if rev { (b, a) } else { (a, b) };
         let jitter = (self.rng.next_f64() - 0.5) * 5.0;
@@ -1697,21 +1797,25 @@ impl Scene {
                 (p.0, p.1 + jitter)
             }
         };
-        let len = (to.0 - from.0).hypot(to.1 - from.1).max(1.0);
-        let speed = 9.0 / len;
         let tone = self.rng.below(4);
         self.peds.push(Ped {
             from: off(from),
             to: off(to),
             t: 0.0,
-            speed,
+            speed: PED_SPEED / len,
             tone,
             phase: self.rng.next_f64() * 6.0,
         });
     }
 }
 
-/// 行人過街的路線（本地座標的線段）：行人時相走路口四邊的斑馬線；改善後的右轉暫停只走右轉車道那一段。
+/// 行人的步行速度（世界座標 px／模擬秒）：走完一條斑馬線約 4–7 秒。
+const PED_SPEED: f64 = 14.0;
+/// 通行剩下的秒數要比走完一條線多出這麼多，才放新的行人（號誌倒數是整數秒，留一秒的餘裕）。
+const PED_MARGIN_S: f64 = 1.0;
+
+/// 行人過街的路線（本地座標的線段）：行人時相走路口四邊的斑馬線；
+/// 改善後的右轉暫停走西側斑馬線的北半段（右轉車匯入中正一路的那幾條車道）。
 pub fn ped_lines(ped_phase: bool) -> Vec<((f64, f64), (f64, f64))> {
     let (x0, x1, y0, y1) = (world::BOX_L, world::BOX_R, world::BOX_T, world::BOX_B);
     if ped_phase {
@@ -1722,7 +1826,11 @@ pub fn ped_lines(ped_phase: bool) -> Vec<((f64, f64), (f64, f64))> {
             ((x1 + 6.0, y0 + 8.0), (x1 + 6.0, y1 - 8.0)),
         ]
     } else {
-        vec![((x0 - 6.0, y0 - 18.0), (x0 - 6.0, y0 + 22.0))]
+        // 西側斑馬線（x0 − 7 ＝ 斑馬線中線）從方框上緣到中央分隔島，不超出斑馬線
+        vec![(
+            (x0 - 7.0, y0 + 4.0),
+            (x0 - 7.0, world::ROAD_Y - world::MED / 2.0),
+        )]
     }
 }
 
@@ -2236,9 +2344,21 @@ pub mod tests {
         for _ in 0..120 {
             s.update(1.0 / 60.0);
         }
+        // 到了停止線但還沒放行（測試的號誌沒有放行）：停在停止線等，不消失、隊首也不重複標
+        let ap = s.approach.as_ref().expect("等放行時還在停止線");
+        assert!((ap.prog - 1.0).abs() < 1e-6);
+        assert!(!s.lanes[ix].cars[0].amb);
+        // 後端說通過了（救護車不見）：交給路口車流開過去，不是直接消失
+        let mut gone = live(1, 3, vec![]);
+        gone.ambulance = None;
+        s.on_state(&gone, 11000.0, false);
+        s.update(1.0 / 60.0);
         assert!(s.approach.is_none());
-        s.on_state(&st, 10000.0, false);
-        assert!(s.lanes[ix].cars[0].amb);
+        assert!(
+            s.movers.iter().any(|c| c.amb),
+            "開過停止線的救護車要還在畫面上"
+        );
+        assert!(!s.lanes[ix].cars[0].amb);
     }
 
     #[test]
@@ -2280,12 +2400,17 @@ pub mod tests {
     }
 
     #[test]
-    fn 救護車接近中被重置時收掉() {
+    fn 救護車接近中後端說沒了_開走而不是消失() {
         let (mut s, _) = run_approach(Direction::NorthSouth, 8);
         let mut st = live(1, 3, vec![]);
         st.ambulance = None;
         s.on_state(&st, 20000.0, false);
+        // 不憑空消失：快速收尾到停止線後開走，開完路口才收掉
+        for _ in 0..60 * 30 {
+            s.update(1.0 / 60.0);
+        }
         assert!(s.approach.is_none());
+        assert!(!s.movers.iter().any(|c| c.amb), "開走之後收掉");
     }
 
     #[test]

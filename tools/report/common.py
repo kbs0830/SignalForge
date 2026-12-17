@@ -66,21 +66,22 @@ def raw():
     return _raw
 
 
-def exp(scenario, layout, mode, field):
-    """對照實驗 5 種子平均。mode: fixed / smart。
-    field：avg_wait、p90、max_wait、unfinished、weaving、amb_avg、amb_max、queue_w、queue_e、link_full。"""
-    return raw()["experiments"]["cells"][f"{scenario}/{layout}/{mode}"][field]["mean"]
+def exp(scenario, layout, mode, field, cells="cells"):
+    """對照實驗 5 種子平均。mode: fixed / smart；cells: "cells"（600 秒）或 "cells3600"（3600 秒）。
+    field：avg_wait、p90、max_wait、unfinished、passed、weaving、amb_avg、amb_max、queue_w、queue_e、link_full、
+    ramp_w、ramp_e、ramp_total（匝道回堵秒數，西側、東側、合計）、max_ramp_w。"""
+    return raw()["experiments"][cells][f"{scenario}/{layout}/{mode}"][field]["mean"]
 
 
-def exp_range(scenario, layout, mode, field):
+def exp_range(scenario, layout, mode, field, cells="cells"):
     """回傳 (最小, 最大)，5 個種子之間。"""
-    c = raw()["experiments"]["cells"][f"{scenario}/{layout}/{mode}"][field]
+    c = raw()["experiments"][cells][f"{scenario}/{layout}/{mode}"][field]
     return c["min"], c["max"]
 
 
-def exp_route(scenario, layout, mode, cls):
-    """各路線平均等待（5 種子平均）。after 沒有的路線回傳 None。"""
-    r = raw()["experiments"]["cells"][f"{scenario}/{layout}/{mode}"]["routes"].get(cls)
+def exp_route(scenario, layout, mode, cls, cells="cells"):
+    """各路線平均等待（5 種子平均）。沒有的路線回傳 None。"""
+    r = raw()["experiments"][cells][f"{scenario}/{layout}/{mode}"]["routes"].get(cls)
     return None if r is None else r["mean"]
 
 
@@ -91,7 +92,7 @@ def exp_routes(scenario="peak_asymmetric"):
 
 
 def exp_prev(scenario, layout, mode):
-    """加入左轉專用時相之前的 12-16 版平均等待。"""
+    """12-16 左轉專用時相版（現況三個時相、停等區不影響指標）的平均等待，600 秒。"""
     return raw()["experiments"]["prev"][f"{scenario}/{layout}/{mode}"]["avg_wait"]
 
 

@@ -30,7 +30,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use axum::extract::rejection::JsonRejection;
-use axum::extract::{Extension, Query, Request, State};
+use axum::extract::{DefaultBodyLimit, Extension, Query, Request, State};
 use axum::http::{HeaderMap, HeaderName, Method, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{Html, IntoResponse, Response};
@@ -220,6 +220,10 @@ where
         .route("/api/admin/control/speed", post(fc_speed))
         .route("/api/admin/control/reset-vehicles", post(fc_reset_vehicles))
         .route("/api/admin/audit", get(audit_log))
+        .route(
+            "/api/admin/lab/log",
+            post(lab_log).layer(DefaultBodyLimit::max(crate::lab_log::MAX_BODY)),
+        )
         .route("/api/admin/logout", post(logout))
         .route("/api/admin/access/accounts", get(access_accounts))
         .route("/api/admin/access/account", post(access_set_account))
@@ -638,14 +642,26 @@ async fn run_experiment(
 #[derive(Debug, Deserialize)]
 struct AuditQuery {
     limit: Option<usize>,
+    /// `login`、`live`、`admin`、`lab`；不帶或 `all` ＝全部。
+    category: Option<String>,
 }
 
-/// 最新的登入與操作紀錄（新的在前）。
+/// 最新的登入與操作紀錄（新的在前）；`category` 篩選分類，回傳另帶各分類的總筆數。
 async fn audit_log(State(st): State<Arc<AdminState>>, Query(q): Query<AuditQuery>) -> Response {
     let limit = q.limit.unwrap_or(LIMIT_DEFAULT);
+    let Ok(category) = audit::Category::parse(q.category.as_deref().unwrap_or("")) else {
+        return api_error(
+            StatusCode::BAD_REQUEST,
+            "bad_category",
+            "category 只能是 all、login、live、admin、lab".to_owned(),
+            None,
+        );
+    };
     let audit = st.audit.clone();
-    match tokio::task::spawn_blocking(move || audit.recent(limit)).await {
-        Ok(records) => no_store(Json(serde_json::json!({ "records": records }))),
+    match tokio::task::spawn_blocking(move || audit.query(category, limit)).await {
+        Ok((records, counts)) => no_store(Json(
+            serde_json::json!({ "records": records, "counts": counts }),
+        )),
         Err(_) => api_error(
             StatusCode::INTERNAL_SERVER_ERROR,
             "audit_read",
@@ -653,6 +669,44 @@ async fn audit_log(State(st): State<Arc<AdminState>>, Query(q): Query<AuditQuery
             None,
         ),
     }
+}
+
+/// 已登入者的實驗室操作紀錄（訪客走公開的 `POST /api/lab/log`）。只寫紀錄，不改任何系統狀態。
+/// 權限 `Need::Any`（停用的帳號 403）；每帳號限流沿用前台操作的額度。
+async fn lab_log(
+    State(st): State<Arc<AdminState>>,
+    Extension(identity): Extension<AdminIdentity>,
+    headers: HeaderMap,
+    body: Result<Json<crate::lab_log::LabLogRequest>, JsonRejection>,
+) -> Response {
+    let Json(req) = match body {
+        Ok(b) => b,
+        Err(e) => return bad_body("需要 action，可選 topic、value（白名單）", &e),
+    };
+    if let Err(r) = st.gate(&identity, &headers, Need::Any, "實驗室操作紀錄") {
+        return r;
+    }
+    let detail = match req.detail() {
+        Ok(d) => d,
+        Err(why) => {
+            return api_error(
+                StatusCode::BAD_REQUEST,
+                "invalid_request",
+                why.to_owned(),
+                None,
+            );
+        }
+    };
+    if let Err(wait) = st.account_limiter.check(identity.label()) {
+        return api_error(
+            StatusCode::TOO_MANY_REQUESTS,
+            "rate_limited",
+            "操作太頻繁，請稍後再試".to_owned(),
+            Some(wait),
+        );
+    }
+    st.audit.action(&identity, &headers, detail);
+    no_store(Json(serde_json::json!({ "ok": true })))
 }
 
 /// 只記一筆登出。真正的登出（清掉 Access 的 cookie）由頁面接著前往 `/cdn-cgi/access/logout`。
@@ -1680,5 +1734,101 @@ mod tests {
                 "{uri}"
             );
         }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn 實驗室操作紀錄_登入者記帳號與分類_停用的帳號_403_不合規_400() {
+        let app = role_app().await;
+        let op = operator();
+        let (s, _, v) = call(
+            &app,
+            &op,
+            "POST",
+            "/api/admin/lab/log",
+            Some(r#"{"action":"topic","topic":"curb_bay"}"#),
+        )
+        .await;
+        assert_eq!((s, v["ok"].as_bool()), (StatusCode::OK, Some(true)));
+        let (s, _, _) = call(
+            &app,
+            &op,
+            "POST",
+            "/api/admin/lab/log",
+            Some(r#"{"action":"speed","value":32}"#),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK);
+        // 不合規：未知動作、未知欄位、超出範圍
+        for body in [
+            r#"{"action":"nuke"}"#,
+            r#"{"action":"pause","x":1}"#,
+            r#"{"action":"flow_pct","value":9999}"#,
+        ] {
+            let (s, _, _) = call(&app, &op, "POST", "/api/admin/lab/log", Some(body)).await;
+            assert!(s.is_client_error(), "{body}：{s}");
+        }
+        let recent = app.st.audit.recent(50);
+        let labs: Vec<_> = recent
+            .iter()
+            .filter(|r| r.category == Some(audit::Category::Lab))
+            .collect();
+        assert_eq!(labs.len(), 2, "{recent:?}");
+        assert!(labs.iter().all(|r| r.account == OP_MAIL));
+        assert!(labs.iter().any(|r| r.detail == "實驗室：選題目 路邊臨停"));
+        assert!(labs.iter().any(|r| r.detail == "實驗室：速度 32×"));
+
+        // 站長停用操作員：實驗室紀錄也 403，且不新增紀錄
+        let (s, _, _) = call(
+            &app,
+            &AdminIdentity::Local,
+            "POST",
+            "/api/admin/access/account",
+            Some(&format!(r#"{{"email":"{OP_MAIL}","blocked":true}}"#)),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK);
+        let (s, _, _) = call(
+            &app,
+            &op,
+            "POST",
+            "/api/admin/lab/log",
+            Some(r#"{"action":"pause"}"#),
+        )
+        .await;
+        assert_eq!(s, StatusCode::FORBIDDEN);
+        let n = app
+            .st
+            .audit
+            .recent(100)
+            .iter()
+            .filter(|r| r.category == Some(audit::Category::Lab))
+            .count();
+        assert_eq!(n, 2);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn 紀錄端點_分類篩選與各分類筆數() {
+        let app = role_app().await;
+        let owner = site_owner();
+        for (uri, body) in [
+            ("/api/admin/control/mode", Some(r#"{"mode":"fixed"}"#)),
+            ("/api/admin/lab/log", Some(r#"{"action":"pause"}"#)),
+        ] {
+            let (s, _, _) = call(&app, &owner, "POST", uri, body).await;
+            assert_eq!(s, StatusCode::OK, "{uri}");
+        }
+        let (s, _, v) = call(&app, &owner, "GET", "/api/admin/audit?category=lab", None).await;
+        assert_eq!(s, StatusCode::OK);
+        let recs = v["records"].as_array().unwrap();
+        assert!(!recs.is_empty() && recs.iter().all(|r| r["category"] == "lab"));
+        let c = &v["counts"];
+        let sum: u64 = ["login", "live", "admin", "lab"]
+            .iter()
+            .map(|k| c[*k].as_u64().unwrap())
+            .sum();
+        assert_eq!(c["all"].as_u64().unwrap(), sum, "全部 ＝ 四類相加");
+        assert!(c["live"].as_u64().unwrap() >= 1 && c["lab"].as_u64().unwrap() >= 1);
+        let (s, _, _) = call(&app, &owner, "GET", "/api/admin/audit?category=bogus", None).await;
+        assert_eq!(s, StatusCode::BAD_REQUEST);
     }
 }
