@@ -162,6 +162,7 @@ impl SensorNode {
                 direction: a.direction,
                 waited_s: a.elapsed_s,
                 junction: a.junction,
+                approach_s: a.approach_s,
             }),
             discharging,
             last_rtt_us: None,
@@ -228,6 +229,9 @@ impl SensorNode {
             right_merge_headway_after_s: small(c.right_merge_headway_after_s),
             weave_headway_s: small(c.weave_headway_s),
             ped_hold_s: c.ped_hold_s,
+            ramp_storage_per_lane_before: clamp_u16(c.ramp_storage_per_lane_before),
+            ramp_storage_per_lane_after: clamp_u16(c.ramp_storage_per_lane_after),
+            ambulance_approach_s: small(c.ambulance_approach_s),
             pi: None,
             proto_ver: PROTO_VER,
         }
@@ -548,6 +552,13 @@ mod tests {
         let amb = t.report.ambulance.expect("救護車在場");
         assert_eq!(amb.direction, Direction::NorthSouth);
         assert_eq!(amb.junction, Some(Junction::W));
+        // 剛出現：還在路線起點接近停止線（預設 8 秒），過了接近時間才排進停止線
+        assert!(amb.approach_s > 0 && amb.approach_s <= 8, "{amb:?}");
+        for _ in 0..10 {
+            n.tick(0);
+        }
+        let waiting = n.tick(0).report.ambulance.expect("救護車在停止線");
+        assert_eq!(waiting.approach_s, 0);
 
         // controller 還沒看到確認前會重送同一批指令，不能重複套用
         let off_ramp_green =

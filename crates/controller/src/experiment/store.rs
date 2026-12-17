@@ -21,7 +21,7 @@ use super::batch::{BatchResult, dest_name, kind_name, layout_name, mode_name};
 /// 資料庫檔名（在 `[storage] data_dir` 底下）。
 pub const DB_FILE: &str = "signalforge.db";
 
-/// 一次 INSERT 最多幾列。SQLite 的變數上限是 32766，tick 一列 21 個變數、一次 500 列約 1 萬個，留足餘裕。
+/// 一次 INSERT 最多幾列。SQLite 的變數上限是 32766，tick 一列 22 個變數、一次 500 列約 1 萬個，留足餘裕。
 const INSERT_CHUNK: usize = 500;
 /// 列表最多回傳幾筆（新的在前）。
 const LIST_LIMIT: i64 = 200;
@@ -41,6 +41,8 @@ pub struct NewExperiment {
     /// 連接段參數（寫進 `experiments` 表，方便事後用 SQL 篩選）。
     pub link_travel_s: u32,
     pub link_storage_per_lane: u32,
+    /// 下匝道停等區每車道可停台數（這次實驗的車道配置下的值）。
+    pub ramp_storage_per_lane: u32,
     /// 這次實驗用的車流設定與配時設定。
     pub traffic: TrafficSettings,
     pub timing: TimingSetting,
@@ -102,8 +104,8 @@ impl Store {
             "INSERT INTO experiments \
              (created_ms, scenario, seed, duration_s, ambulance_every_s, simulate_ms, speedup, tick_rows, vehicle_rows, \
               model, layout, link_travel_s, link_storage_per_lane, volume_pct, offramp_right_pct, frontage_onramp_pct, \
-              fixed_green_s, smart_max_green_s, fixed_offset_s) \
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
+              fixed_green_s, smart_max_green_s, fixed_offset_s, ramp_storage_per_lane) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
         )
         .bind(meta.created_ms as i64)
         .bind(scenario_name(req.scenario))
@@ -124,6 +126,7 @@ impl Store {
         .bind(i64::from(meta.timing.fixed_green_s))
         .bind(i64::from(meta.timing.smart_max_green_s))
         .bind(i64::from(meta.timing.fixed_offset_s))
+        .bind(i64::from(meta.ramp_storage_per_lane))
         .fetch_one(&mut *tx)
         .await
         .context("寫入 experiments")?
@@ -136,7 +139,8 @@ impl Store {
                     "INSERT INTO experiment_ticks (experiment_id, mode, t, \
                      signal_w, remaining_w, phase_w, signal_e, remaining_e, phase_e, queue_w, queue_e, \
                      link_eb_occupancy, link_wb_occupancy, link_eb_full_s, link_wb_full_s, \
-                     weaving_conflicts, arrivals, passed) ",
+                     weaving_conflicts, arrivals, passed, \
+                     ramp_overflow_w, ramp_overflow_e, ramp_overflow_s_w, ramp_overflow_s_e) ",
                 );
                 qb.push_values(chunk, |mut b, r| {
                     b.push_bind(id)
@@ -156,7 +160,11 @@ impl Store {
                         .push_bind(i64::from(r.link_full_s.westbound))
                         .push_bind(r.weaving_conflicts as i64)
                         .push_bind(i64::from(r.arrivals))
-                        .push_bind(r.passed as i64);
+                        .push_bind(r.passed as i64)
+                        .push_bind(i64::from(r.ramp_overflow.w))
+                        .push_bind(i64::from(r.ramp_overflow.e))
+                        .push_bind(i64::from(r.ramp_overflow_s.w))
+                        .push_bind(i64::from(r.ramp_overflow_s.e));
                 });
                 qb.build()
                     .execute(&mut *tx)
@@ -351,6 +359,7 @@ mod tests {
             timing: Some(TimingSetting::default()),
             link_travel_s: Some(8),
             link_storage_per_lane: Some(9),
+            ramp_storage_per_lane: Some(9),
             lanes_per_approach: None,
             turn_left: None,
             turn_right: None,
@@ -366,6 +375,7 @@ mod tests {
             speedup: 800.0,
             link_travel_s: 8,
             link_storage_per_lane: 9,
+            ramp_storage_per_lane: 9,
             traffic: TrafficSettings {
                 layout: req.layout,
                 ..TrafficSettings::default()
@@ -676,7 +686,7 @@ mod tests {
         let dir = temp_dir("legacy");
         make_legacy_db(&dir).await;
 
-        // 開檔 ＝ 套用 0003（0001、0002 的檢查碼也要驗過）
+        // 開檔 ＝ 套用 0003、0004（0001、0002 的檢查碼也要驗過）
         let store = Store::open(&dir).await.unwrap();
         let versions: Vec<i64> =
             sqlx::query("SELECT version FROM _sqlx_migrations ORDER BY version")
@@ -686,7 +696,7 @@ mod tests {
                 .iter()
                 .map(|r| r.get(0))
                 .collect();
-        assert_eq!(versions, vec![1, 2, 3]);
+        assert_eq!(versions, vec![1, 2, 3, 4]);
 
         // 舊列：model 是預設的 intersection，新欄位 NULL，明細原封不動
         let row = sqlx::query(
@@ -764,5 +774,112 @@ mod tests {
         assert_eq!(store.row_counts(1).await.unwrap(), (2, 2));
         store.delete(1).await.unwrap();
         assert_eq!(store.row_counts(1).await.unwrap(), (0, 0));
+    }
+    /// 套用到 0003 為止的資料庫（匝道回堵指標出現前）塞一筆交流道實驗，再開檔升級到 0004：
+    /// 舊列照常讀得出來，新欄位是 NULL，摘要裡沒有的匝道指標用預設值 0，新紀錄接著寫。
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn 升級_匝道回堵指標之前的交流道紀錄套用_0004_後可讀() {
+        let dir = temp_dir("legacy-ramp");
+        {
+            let options = SqliteConnectOptions::new()
+                .filename(dir.join(DB_FILE))
+                .create_if_missing(true)
+                .journal_mode(SqliteJournalMode::Wal)
+                .foreign_keys(true);
+            let pool = SqlitePoolOptions::new()
+                .max_connections(1)
+                .connect_with(options)
+                .await
+                .unwrap();
+            let mut migrator = sqlx::migrate!("./migrations");
+            migrator.migrations = migrator
+                .migrations
+                .iter()
+                .filter(|m| m.version <= 3)
+                .cloned()
+                .collect::<Vec<_>>()
+                .into();
+            assert_eq!(migrator.migrations.len(), 3);
+            migrator.run(&pool).await.unwrap();
+
+            // 這筆摘要是用「現在的」格式序列化後，把 0004 才有的欄位拿掉，模擬舊版寫出來的 JSON
+            let req = request(11);
+            let batch = batch_of(&req);
+            let m = [compute_metrics(&batch.fixed), compute_metrics(&batch.smart)];
+            let mut json = serde_json::to_value(summary(1, &req, m)).unwrap();
+            json.as_object_mut()
+                .unwrap()
+                .remove("ramp_storage_per_lane");
+            for mode in ["fixed", "smart"] {
+                let o = json[mode].as_object_mut().unwrap();
+                o.remove("ramp_overflow_s");
+                o.remove("max_ramp_overflow");
+            }
+            sqlx::query(
+                "INSERT INTO experiments (id, created_ms, scenario, seed, duration_s, ambulance_every_s, simulate_ms, \
+                 speedup, tick_rows, vehicle_rows, model, layout, link_travel_s, link_storage_per_lane, summary_json) \
+                 VALUES (1, 1765000000000, 'peak_asymmetric', 11, 120, 60, 10.0, 120.0, 1, 0, 'interchange', 'before', \
+                 8, 9, ?)",
+            )
+            .bind(json.to_string())
+            .execute(&pool)
+            .await
+            .unwrap();
+            sqlx::query(
+                "INSERT INTO experiment_ticks (experiment_id, mode, t, signal_w, remaining_w, signal_e, remaining_e, \
+                 queue_w, queue_e, link_eb_occupancy, link_wb_occupancy, link_eb_full_s, link_wb_full_s, \
+                 weaving_conflicts, arrivals, passed) \
+                 VALUES (1, 'fixed', 0, 'green', 5, 'all_red', 1, 3, 1, 0, 0, 0, 0, 0, 0, 0)",
+            )
+            .execute(&pool)
+            .await
+            .unwrap();
+            pool.close().await;
+        }
+
+        let store = Store::open(&dir).await.unwrap();
+        let versions: Vec<i64> =
+            sqlx::query("SELECT version FROM _sqlx_migrations ORDER BY version")
+                .fetch_all(store.pool())
+                .await
+                .unwrap()
+                .iter()
+                .map(|r| r.get(0))
+                .collect();
+        assert_eq!(versions, vec![1, 2, 3, 4]);
+
+        // 舊列：新欄位是 NULL，舊欄位原封不動
+        let t = sqlx::query(
+            "SELECT queue_w, ramp_overflow_w, ramp_overflow_s_e FROM experiment_ticks WHERE experiment_id = 1",
+        )
+        .fetch_one(store.pool())
+        .await
+        .unwrap();
+        assert_eq!(t.get::<i64, _>(0), 3);
+        assert_eq!(t.get::<Option<i64>, _>(1), None);
+        assert_eq!(t.get::<Option<i64>, _>(2), None);
+        let r = sqlx::query("SELECT ramp_storage_per_lane FROM experiments WHERE id = 1")
+            .fetch_one(store.pool())
+            .await
+            .unwrap();
+        assert_eq!(r.get::<Option<i64>, _>(0), None);
+
+        // 摘要照樣讀得出來：沒有的匝道指標是預設值，摘要的停等區容量是 None（舊紀錄沒量過）
+        let list = store.list().await.unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].ramp_storage_per_lane, None);
+        assert_eq!(list[0].fixed.ramp_overflow_s, Default::default());
+        assert_eq!(list[0].smart.max_ramp_overflow, Default::default());
+
+        // 新紀錄接著寫，兩種紀錄並存
+        let req = request(12);
+        let batch = batch_of(&req);
+        let id = store.insert_batch(&meta(req), &batch).await.unwrap();
+        assert_eq!(id, 2);
+        let m = [compute_metrics(&batch.fixed), compute_metrics(&batch.smart)];
+        store.complete(&summary(id, &req, m)).await.unwrap();
+        let list = store.list().await.unwrap();
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[0].ramp_storage_per_lane, Some(9));
     }
 }

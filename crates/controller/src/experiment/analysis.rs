@@ -75,7 +75,9 @@ fn load(conn: &Connection, batch: &BatchResult) -> Result<()> {
             queue_w INTEGER NOT NULL, queue_e INTEGER NOT NULL,
             link_eb_occupancy INTEGER NOT NULL, link_wb_occupancy INTEGER NOT NULL,
             link_eb_full_s INTEGER NOT NULL, link_wb_full_s INTEGER NOT NULL,
-            weaving_conflicts BIGINT NOT NULL, arrivals INTEGER NOT NULL, passed BIGINT NOT NULL
+            weaving_conflicts BIGINT NOT NULL, arrivals INTEGER NOT NULL, passed BIGINT NOT NULL,
+            ramp_overflow_w INTEGER NOT NULL, ramp_overflow_e INTEGER NOT NULL,
+            ramp_overflow_s_w INTEGER NOT NULL, ramp_overflow_s_e INTEGER NOT NULL
         );
         CREATE TABLE vehicles (
             mode VARCHAR NOT NULL, vehicle_id BIGINT NOT NULL, route_class VARCHAR NOT NULL,
@@ -111,6 +113,10 @@ fn load(conn: &Connection, batch: &BatchResult) -> Result<()> {
                     r.weaving_conflicts as i64,
                     r.arrivals as i32,
                     r.passed as i64,
+                    r.ramp_overflow.w as i32,
+                    r.ramp_overflow.e as i32,
+                    r.ramp_overflow_s.w as i32,
+                    r.ramp_overflow_s.e as i32,
                 ])
                 .context("載入 ticks")?;
         }
@@ -241,10 +247,12 @@ fn metrics(conn: &Connection, mode: Mode) -> Result<ModeMetrics> {
         })
         .collect();
 
-    // 最大排隊、連接段累計滿載秒數、交織衝突（累計值取最大＝最後一秒）
-    let (q_w, q_e, full_eb, full_wb, weaving) = conn
+    // 最大排隊、連接段累計滿載秒數、交織衝突、匝道回堵秒數（累計值取最大＝最後一秒）與最大溢出台數
+    let (q_w, q_e, full_eb, full_wb, weaving, ramp_s_w, ramp_s_e, ramp_max_w, ramp_max_e) = conn
         .query_row(
-            "SELECT max(queue_w), max(queue_e), max(link_eb_full_s), max(link_wb_full_s), max(weaving_conflicts)
+            "SELECT max(queue_w), max(queue_e), max(link_eb_full_s), max(link_wb_full_s), max(weaving_conflicts),
+                    max(ramp_overflow_s_w), max(ramp_overflow_s_e),
+                    max(ramp_overflow_w), max(ramp_overflow_e)
              FROM ticks WHERE mode = ?",
             [name],
             |r| {
@@ -254,6 +262,10 @@ fn metrics(conn: &Connection, mode: Mode) -> Result<ModeMetrics> {
                     r.get::<_, Option<i32>>(2)?,
                     r.get::<_, Option<i32>>(3)?,
                     r.get::<_, Option<i64>>(4)?,
+                    r.get::<_, Option<i32>>(5)?,
+                    r.get::<_, Option<i32>>(6)?,
+                    r.get::<_, Option<i32>>(7)?,
+                    r.get::<_, Option<i32>>(8)?,
                 ))
             },
         )
@@ -285,6 +297,14 @@ fn metrics(conn: &Connection, mode: Mode) -> Result<ModeMetrics> {
             westbound: full_wb.unwrap_or(0) as u32,
         },
         weaving_conflicts: weaving.unwrap_or(0) as u64,
+        ramp_overflow_s: PerJunction {
+            w: ramp_s_w.unwrap_or(0) as u32,
+            e: ramp_s_e.unwrap_or(0) as u32,
+        },
+        max_ramp_overflow: PerJunction {
+            w: ramp_max_w.unwrap_or(0) as u32,
+            e: ramp_max_e.unwrap_or(0) as u32,
+        },
         avg_wait_by_route,
     })
 }
@@ -470,7 +490,8 @@ mod tests {
         assert_eq!(
             lines.next().unwrap(),
             "mode,t,signal_w,remaining_w,phase_w,signal_e,remaining_e,phase_e,queue_w,queue_e,\
-             link_eb_occupancy,link_wb_occupancy,link_eb_full_s,link_wb_full_s,weaving_conflicts,arrivals,passed"
+             link_eb_occupancy,link_wb_occupancy,link_eb_full_s,link_wb_full_s,weaving_conflicts,arrivals,passed,\
+             ramp_overflow_w,ramp_overflow_e,ramp_overflow_s_w,ramp_overflow_s_e"
         );
         assert_eq!(lines.count() as u64, b.tick_rows());
 

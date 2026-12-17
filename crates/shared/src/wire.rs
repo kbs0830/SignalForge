@@ -1,4 +1,4 @@
-//! 感知層（Pi）與運算層（controller）之間交換的訊息（協定版本 [`PROTO_VER`] ＝ 3）。
+//! 感知層（Pi）與運算層（controller）之間交換的訊息（協定版本 [`PROTO_VER`] ＝ 4）。
 //!
 //! 連線永遠由 Pi 發起：Pi 上報，controller 在同一筆回應裡帶回兩個路口各自的燈號與指令。
 //! 這些型別以 CBOR（整數鍵的 map、小整數、陣列）編碼，經 CoAP over DTLS 1.3 傳送；HTTP API 仍用 serde JSON。
@@ -8,16 +8,21 @@
 //! 每種上行／下行 payload 都帶 `proto_ver` 欄位（固定用編號 [`PROTO_VER_KEY`]）。
 //! 這次是不相容改版（單一路口 → 交流道），所有欄位重新編號。**解碼一律走 [`decode_report`]、
 //! [`decode_ack`]、[`decode_event`]、[`decode_health`]**：它們先在不解析內容的情況下偵測版本，
-//! 版本不是 3（含沒有這個欄位的舊格式，視為版本 0）就回 [`WireError::UnsupportedVersion`]，
+//! 版本不是 4（含沒有這個欄位的舊格式，視為版本 0）就回 [`WireError::UnsupportedVersion`]，
 //! 不會把舊格式或未來格式解成錯誤的資料。
 //!
 //! 倍速欄位 `ReportAck.speed` 也是同版本內往後加（編號 5）：舊版回應沒有它就解成 1，非法值一律當 1。
 //!
 //! 後台功能加的兩個選用欄位（`QueueReport.traceparent`、`HealthReport.pi`）是**同版本內往後加編號**：
-//! 缺值時 CBOR 不編碼，舊版收得下新封包、新版也解得開舊封包，所以協定版本維持 3。
+//! 缺值時 CBOR 不編碼，舊版收得下新封包、新版也解得開舊封包。
 //!
 //! 版本 3 是動線級時相：下行的 `JunctionSignal.release` 從「放行的來向遮罩」改成「放行的動線集合」
 //! （[`crate::geo::MoveSet`]，來向 × 去向，一個整數）。版本 2 的封包會被拒，沒有舊格式的解碼路徑。
+//!
+//! 版本 4：現況時相表改成四段輪流放（`frontage`｜`off_ramp`｜`main`｜`left`，不再有 `side`），
+//! 救護車多一個「接近中」階段（[`AmbulanceWaiting::approach_s`]），感知層回報多了下匝道停等區容量與救護車接近秒數
+//! （[`HealthReport::ramp_storage_per_lane_before`] 等）。時相表與救護車階段的語意變了，所以不相容：
+//! 新舊執行檔連不上，而不是悄悄算錯。下匝道溢出（回堵到國道）由 controller 用各車道排隊自己算，不另外上報。
 //!
 //! 欄位與 variant 的 `#[n(..)]` 編號就是線上格式：同一版本內新增欄位只能往後加編號，不可重用或改號。
 
@@ -33,7 +38,7 @@ use crate::traffic::TrafficSettings;
 use crate::types::{Direction, JunctionSignal, Scenario, normalize_speed};
 
 /// 協定版本。不相容改版時加一。
-pub const PROTO_VER: u8 = 3;
+pub const PROTO_VER: u8 = 4;
 
 /// `proto_ver` 欄位在 map 裡的編號（所有 payload 共用；舊版沒有使用這個編號）。
 pub const PROTO_VER_KEY: u64 = 23;
@@ -118,7 +123,7 @@ where
     minicbor::decode(bytes).map_err(malformed)
 }
 
-/// 等待中的救護車。`junction` 為 `None` 表示它正在連接段上。
+/// 等待中的救護車。`junction` 為 `None` 表示它正在連接段上；`approach_s > 0` 表示還在接近停止線。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Encode, Decode)]
 #[cbor(map)]
 pub struct AmbulanceWaiting {
@@ -128,6 +133,10 @@ pub struct AmbulanceWaiting {
     pub waited_s: u32,
     #[n(2)]
     pub junction: Option<Junction>,
+    /// 還有幾秒到停止線；0 表示已在停止線排隊（或在連接段上）。大於 0 ＝ 接近中，
+    /// 這時 `junction` 是它正在接近的路口。
+    #[n(3)]
+    pub approach_s: u32,
 }
 
 /// 這一秒駛離停止線的一台車。CBOR 用 3 元素陣列 `[來向, 車道, 去向]`，都是小整數。
@@ -459,6 +468,14 @@ pub struct HealthReport {
     pub weave_headway_s: u8,
     #[n(13)]
     pub ped_hold_s: u8,
+    /// 下匝道停等區每車道可停台數（現況、改善後）。controller 用它算匝道溢出，與自己的設定不同時記警告。
+    #[n(15)]
+    pub ramp_storage_per_lane_before: u16,
+    #[n(16)]
+    pub ramp_storage_per_lane_after: u16,
+    /// 救護車從路線起點開到停止線的秒數。
+    #[n(17)]
+    pub ambulance_approach_s: u8,
     /// Pi 的主機數值（溫度、時脈、負載、Wi-Fi、FR24 雷達）；讀不到的欄位缺值，整組讀不到就是 `None`。
     /// 同協定版本內新增的選用欄位，只給後台看。
     #[n(14)]
@@ -656,6 +673,7 @@ mod tests {
             direction: Direction::EastWest,
             waited_s: 9,
             junction: None,
+            approach_s: 0,
         });
         r2.discharging = false;
         assert_eq!(decode_report(&to_vec(&r2)).unwrap(), r2);
@@ -705,6 +723,9 @@ mod tests {
             right_merge_headway_after_s: 2,
             weave_headway_s: 4,
             ped_hold_s: 12,
+            ramp_storage_per_lane_before: 9,
+            ramp_storage_per_lane_after: 18,
+            ambulance_approach_s: 8,
             pi: None,
             proto_ver: PROTO_VER,
         };
@@ -855,7 +876,7 @@ mod tests {
 
     #[test]
     fn 其他版本被拒_包含內容形狀完全不同的未來格式() {
-        for bad in [0u8, 1, 2, 4, 255] {
+        for bad in [0u8, 1, 2, 3, 5, 255] {
             let mut r = sample_report();
             r.proto_ver = bad;
             assert_eq!(
@@ -872,15 +893,15 @@ mod tests {
                 Err(WireError::UnsupportedVersion { got, .. }) if got == u64::from(bad)
             ));
         }
-        // 版本 4 且其他欄位的型別跟現在完全不同：仍然先回版本錯誤，而不是解碼錯誤
-        // { 0: "future", 23: 4 }
+        // 版本 5（未來）且其他欄位的型別跟現在完全不同：仍然先回版本錯誤，而不是解碼錯誤
+        // { 0: "future", 23: 5 }
         let mut future = vec![0xa2, 0x00, 0x66];
         future.extend_from_slice(b"future");
-        future.extend_from_slice(&[0x17, 0x04]);
+        future.extend_from_slice(&[0x17, 0x05]);
         assert_eq!(
             decode_report(&future),
             Err(WireError::UnsupportedVersion {
-                got: 4,
+                got: 5,
                 want: PROTO_VER
             })
         );
@@ -1032,6 +1053,7 @@ mod tests {
             direction: Direction::EastWest,
             waited_s: u32::MAX,
             junction: Some(Junction::E),
+            approach_s: u32::MAX,
         });
         r.last_rtt_us = Some(u32::MAX);
         // 最壞情況：帶著 26 位元組的 traceparent（全 0xff，每個位元組都用滿 2 位元組編碼）
@@ -1118,7 +1140,7 @@ mod tests {
             0x01, 0x01, //   1: junction = E(1),
             0x02, 0x07, //   2: waited_s = 7,
             0x03, 0xf5, //   3: is_final = true }
-            0x17, 0x03, // 23: proto_ver = 3
+            0x17, 0x04, // 23: proto_ver = 4
         ];
         assert_eq!(to_vec(&ev), expected);
         assert_eq!(decode_event(expected).unwrap(), ev);
@@ -1128,7 +1150,7 @@ mod tests {
     fn 未知欄位會被忽略以便同版本內加欄位() {
         // 多塞一個編號 9 的欄位，仍應能解
         let bytes: &[u8] = &[
-            0xa5, 0x00, 0x01, 0x01, 0x01, 0x02, 0x82, 0x00, 0xa0, 0x09, 0x00, 0x17, 0x03,
+            0xa5, 0x00, 0x01, 0x01, 0x01, 0x02, 0x82, 0x00, 0xa0, 0x09, 0x00, 0x17, 0x04,
         ];
         let ev = decode_event(bytes).unwrap();
         assert_eq!(ev.event, SensorEvent::PedestrianButton);
@@ -1182,6 +1204,9 @@ mod tests {
             right_merge_headway_after_s: u8::MAX,
             weave_headway_s: u8::MAX,
             ped_hold_s: u8::MAX,
+            ramp_storage_per_lane_before: u16::MAX,
+            ramp_storage_per_lane_after: u16::MAX,
+            ambulance_approach_s: u8::MAX,
             pi: None,
             proto_ver: PROTO_VER,
         }

@@ -1702,10 +1702,18 @@ fn paint_hud(ctx: &CanvasRenderingContext2d, scene: &Scene, fit: Fit, cam: Cam) 
         PAL.text,
         "left",
     );
-    // 右上：交織衝突
-    let text = format!("交織衝突 {} 次", st.weaving_conflicts);
+    // 右上：匝道回堵（與首頁 KPI 同一個來源 epoch::ramp_secs）；正在溢出時多寫現在幾輛並反白
+    let overflow = crate::epoch::ramp_overflow_now(st);
+    let text = if overflow > 0 {
+        format!(
+            "匝道回堵 {} 秒，現在溢出 {overflow} 輛",
+            crate::epoch::ramp_secs(st)
+        )
+    } else {
+        format!("匝道回堵 {} 秒", crate::epoch::ramp_secs(st))
+    };
     let tw = ctx.text_width(&text, MIN_PX, "700") + 22.0;
-    let hot = scene.flashes.iter().any(|f| f.age < 0.6);
+    let hot = overflow > 0 || scene.flashes.iter().any(|f| f.age < 0.6);
     ctx.fill_rrect(
         if hot { PAL.alert } else { CARD_BG },
         fit.css_w - pad - tw,

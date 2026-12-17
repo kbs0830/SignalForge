@@ -153,7 +153,11 @@ pub fn Banners() -> impl IntoView {
                         Direction::NorthSouth => "下匝道路線（直行武營路）",
                         Direction::EastWest => "中正一路路線（經兩個路口）",
                     };
+                    // 救護車從路線起點開過來：接近中（approach_s > 0）、在停止線前、已進連接段三種階段
                     let at = match a.junction {
+                        Some(j) if a.approach_s > 0 => {
+                            format!("接近{}，約 {} 秒後到停止線", j.label(), a.approach_s)
+                        }
                         Some(j) => format!("目前在{}停止線", j.label()),
                         None => "目前在連接段上".to_string(),
                     };
@@ -323,11 +327,6 @@ fn combined_avg_wait(s: &LiveState, epoch: Option<&crate::epoch::Epoch>) -> Opti
     (passed > 0).then(|| wait / passed as f64)
 }
 
-/// 數據帶的交織衝突文字；沒有狀態時是破折號。數字來自 controller（目前設定累計）。
-fn conflicts_text(live: Option<&LiveState>) -> String {
-    live.map_or("—".to_string(), |s| s.weaving_conflicts.to_string())
-}
-
 #[component]
 pub fn KpiBand() -> impl IntoView {
     let sig = expect_context::<Sig>();
@@ -359,14 +358,25 @@ pub fn KpiBand() -> impl IntoView {
             })
         })
     });
-    // 與地圖右上角的膠囊是同一個數字：controller 算好的「目前設定累計」，兩處都直接讀 `weaving_conflicts`
-    let conflicts = Signal::derive(move || live.with(|l| conflicts_text(l.as_ref())));
-    let layout = live_map(sig, |s| s.layout);
-    let conflict_tip = Signal::derive(move || match layout.get() {
-        Some(signalforge_shared::geo::Layout::After) => {
-            "改善後兩股車流分開放行，結構上不會有交織衝突"
-        }
-        _ => "同一秒兩個來向各有一台交織動線的車駛離計一次",
+    // 匝道回堵：與地圖右上角的膠囊讀同一個函式（epoch::ramp_secs），數字一定一樣；
+    // controller 在道路配置或車流情境變更、重置時歸零。
+    let ramp = Signal::derive(move || {
+        live.with(|l| {
+            l.as_ref().map_or("—".to_string(), |s| {
+                crate::epoch::ramp_secs(s).to_string()
+            })
+        })
+    });
+    let ramp_now = Signal::derive(move || {
+        live.with(|l| l.as_ref().map_or(0, crate::epoch::ramp_overflow_now))
+    });
+    let ramp_tip = Signal::derive(move || {
+        live.with(|l| {
+            let per_lane = l.as_ref().map_or(0, |s| s.intersections[0].ramp_capacity_per_lane);
+            format!(
+                "下匝道排隊超過停等區（目前每車道可停 {per_lane} 台）的秒數，也就是排隊回堵到國道的時間；從切換情境起累計"
+            )
+        })
     });
     view! {
         <section class="blk mt-8" aria-label="即時數據">
@@ -384,11 +394,16 @@ pub fn KpiBand() -> impl IntoView {
                     value=link
                     tip="連接段占用／容量：行駛中的車加下游路口被供車來向的排隊，滿載時上游要在停止線等"
                 />
-                <div class="kpi" title=move || conflict_tip.get()>
-                    <dt class="kpi-label">"交織衝突"</dt>
+                <div class="kpi" title=move || ramp_tip.get()>
+                    <dt class="kpi-label">"匝道回堵"</dt>
                     <dd>
-                        <span class="kpi-val">{move || conflicts.get()}</span>
-                        <span class="kpi-unit">"次"</span>
+                        <span class="kpi-val">{move || ramp.get()}</span>
+                        <span class="kpi-unit">"秒"</span>
+                        {move || {
+                            let n = ramp_now.get();
+                            (n > 0)
+                                .then(|| view! { <span class="kpi-unit text-stop-red">{format!("　現在溢出 {n} 輛")}</span> })
+                        }}
                     </dd>
                     <dd class="kpi-label">"目前設定累計，換配置或情境歸零"</dd>
                 </div>
@@ -854,22 +869,5 @@ pub fn Toasts() -> impl IntoView {
                 </div>
             </For>
         </div>
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::scene::tests_support::live;
-
-    #[test]
-    fn 數據帶的交織衝突就是狀態裡的數字_與地圖膠囊同源() {
-        assert_eq!(conflicts_text(None), "—");
-        let mut st = live(1, 2, vec![]);
-        st.weaving_conflicts = 15;
-        assert_eq!(conflicts_text(Some(&st)), "15");
-        // controller 在配置或情境切換時把數字歸零：數據帶跟著歸零，不留瀏覽器自己的基準
-        st.weaving_conflicts = 0;
-        assert_eq!(conflicts_text(Some(&st)), "0");
     }
 }
