@@ -1890,6 +1890,9 @@ pub mod tests {
             max_queue: 0,
             release: ArmSet::EMPTY,
             ped_hold_s: 0,
+            ramp_capacity_per_lane: 18,
+            ramp_overflow: 0,
+            ramp_overflow_s: 0,
         };
         let dir = |l| LinkDirState {
             link: l,
@@ -2041,6 +2044,7 @@ pub mod tests {
             prioritized: true,
             waited_s: 2,
             junction: Some(Junction::W),
+            approach_s: 0,
         });
         s.on_state(&st, 0.0, true);
         let ix = s.lane_ix(Junction::W, Arm::OffRamp, 0).unwrap();

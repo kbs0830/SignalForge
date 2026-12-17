@@ -421,14 +421,14 @@ pub fn ControlPanel() -> impl IntoView {
                             "改善前",
                             Signal::derive(move || desired.get().layout == Layout::Before),
                             off_cd(cd_trf),
-                            "現況：下匝道與平面側車道同一時相，右轉匯入段短、有交織",
+                            "現況：平面側車道、下匝道、中正路直行、左轉專用四個時相輪流放行；下匝道停等區短，排隊容易回堵到國道",
                             Box::new(move || send_layout(Layout::Before)),
                         )}
                         {seg(
                             "改善後",
                             Signal::derive(move || desired.get().layout == Layout::After),
                             off_cd(cd_trf),
-                            "實體分隔島、分流時相、加長匯入段、行人觸動號誌；與進階設定共用冷卻",
+                            "右轉專用車道加右轉箭頭燈、加長下匝道停等區、行人觸動號誌；與進階設定共用冷卻",
                             Box::new(move || send_layout(Layout::After)),
                         )}
                     </div>

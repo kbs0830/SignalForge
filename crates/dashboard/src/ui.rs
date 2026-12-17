@@ -153,7 +153,11 @@ pub fn Banners() -> impl IntoView {
                         Direction::NorthSouth => "下匝道路線（直行武營路）",
                         Direction::EastWest => "中正一路路線（經兩個路口）",
                     };
+                    // 救護車從路線起點開過來：接近中（approach_s > 0）、在停止線前、已進連接段三種階段
                     let at = match a.junction {
+                        Some(j) if a.approach_s > 0 => {
+                            format!("接近{}，約 {} 秒後到停止線", j.label(), a.approach_s)
+                        }
                         Some(j) => format!("目前在{}停止線", j.label()),
                         None => "目前在連接段上".to_string(),
                     };
@@ -354,23 +358,26 @@ pub fn KpiBand() -> impl IntoView {
             })
         })
     });
-    let conflicts = Signal::derive(move || {
+    // 匝道回堵：與地圖右上角的膠囊讀同一個函式（epoch::ramp_secs），數字一定一樣。
+    // 讀 epoch 只是為了切換情境時重新計算。
+    let ramp = Signal::derive(move || {
+        let _ = epoch.get();
         live.with(|l| {
             l.as_ref().map_or("—".to_string(), |s| {
-                match epoch.get() {
-                    Some(e) => e.conflicts(s),
-                    None => s.weaving_conflicts,
-                }
-                .to_string()
+                crate::epoch::ramp_secs(s).to_string()
             })
         })
     });
-    let layout = live_map(sig, |s| s.layout);
-    let conflict_tip = Signal::derive(move || match layout.get() {
-        Some(signalforge_shared::geo::Layout::After) => {
-            "改善後兩股車流分開放行，結構上不會有交織衝突"
-        }
-        _ => "同一秒兩個來向各有一台交織動線的車駛離計一次",
+    let ramp_now = Signal::derive(move || {
+        live.with(|l| l.as_ref().map_or(0, crate::epoch::ramp_overflow_now))
+    });
+    let ramp_tip = Signal::derive(move || {
+        live.with(|l| {
+            let per_lane = l.as_ref().map_or(0, |s| s.intersections[0].ramp_capacity_per_lane);
+            format!(
+                "下匝道排隊超過停等區（目前每車道可停 {per_lane} 台）的秒數，也就是排隊回堵到國道的時間；從切換情境起累計"
+            )
+        })
     });
     view! {
         <section class="blk mt-8" aria-label="即時數據">
@@ -388,11 +395,16 @@ pub fn KpiBand() -> impl IntoView {
                     value=link
                     tip="連接段占用／容量：行駛中的車加下游路口被供車來向的排隊，滿載時上游要在停止線等"
                 />
-                <div class="kpi" title=move || conflict_tip.get()>
-                    <dt class="kpi-label">"交織衝突"</dt>
+                <div class="kpi" title=move || ramp_tip.get()>
+                    <dt class="kpi-label">"匝道回堵"</dt>
                     <dd>
-                        <span class="kpi-val">{move || conflicts.get()}</span>
-                        <span class="kpi-unit">"次"</span>
+                        <span class="kpi-val">{move || ramp.get()}</span>
+                        <span class="kpi-unit">"秒"</span>
+                        {move || {
+                            let n = ramp_now.get();
+                            (n > 0)
+                                .then(|| view! { <span class="kpi-unit text-stop-red">{format!("　現在溢出 {n} 輛")}</span> })
+                        }}
                     </dd>
                 </div>
                 <div class="kpi col-span-2 lg:col-span-1">
