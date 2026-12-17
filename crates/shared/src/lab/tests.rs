@@ -1546,3 +1546,38 @@ fn six_sweep() {
         }
     }
 }
+
+/// 一般雙車道圓環 對 渦輪式圓環（`roundabout_2` 與 `nl_turbo_roundabout`，同樣的幾何與車流）：
+/// `cargo test -p signalforge-shared lab::tests::ring_table -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn ring_table() {
+    for pct in [0.5, 1.0, 1.3] {
+        for id in ["roundabout_2", "nl_turbo_roundabout"] {
+            let p = LabMap::template(id).unwrap();
+            let (mut d, mut q, mut f, mut u, mut c, mut r, mut forced) =
+                (0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0);
+            let (mut dl, mut dt, mut dr) = (0.0, 0.0, 0.0);
+            let mut ds = vec![];
+            for seed in 1..=5 {
+                let mut s = LabSim::new(&p.map, &p.demand.scaled(pct), seed).unwrap();
+                s.run(600.0);
+                let m = s.metrics();
+                d += m.mean_delay_s / 5.0;
+                ds.push(m.mean_delay_s);
+                q += m.max_queue_veh / 5.0;
+                f += m.finished / 5.0;
+                u += m.unfinished / 5.0;
+                c += m.conflicts / 5.0;
+                r += m.risky_gaps / 5.0;
+                dl += m.delay_left_s / 5.0;
+                dt += m.delay_through_s / 5.0;
+                dr += m.delay_right_s / 5.0;
+                forced += s.forced_released();
+            }
+            println!(
+                "RING x{pct} {id} 等待 {d:.1} 排隊 {q:.1} 通過 {f:.0} 未通過 {u:.0} 衝突 {c:.1} 危險空檔 {r:.1} 左{dl:.1} 直{dt:.1} 右{dr:.1} 放行 {forced} {ds:.1?}"
+            );
+        }
+    }
+}

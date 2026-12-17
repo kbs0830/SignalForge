@@ -7,10 +7,10 @@ use signalforge_shared::lab::ScenarioResult;
 use signalforge_shared::lab::compare::Scenario;
 use signalforge_shared::lab::six::{SIX_BASE_VPH, SixControl, six_leg};
 
-use super::conclusion::{Dir, delay, dir, f1, find, within_noise};
-use super::headline::{BarRow, Claim};
-use super::pairs::{Side, pct_factor, scale_demand};
-use super::topics::Topic;
+use super::conclusion::f1;
+use super::headline::Claim;
+use super::pairs::Side;
+use super::topics::{PairCfg, Topic, no_extra, pair_claim, pair_scenarios};
 
 pub const PRESET_ID: &str = "six_leg";
 
@@ -24,6 +24,14 @@ pub const TOPIC: Topic = Topic {
 
 pub const LABEL_SIGNAL: &str = "紅綠燈（六岔，三時相）";
 pub const LABEL_RING: &str = "圓環（六岔）";
+
+const CFG: PairCfg = PairCfg {
+    prefix: "six",
+    a: "紅綠燈",
+    b: "圓環",
+    notes,
+    level_extra: no_extra,
+};
 
 fn side(label: &str, control: SixControl) -> Side {
     let (mut map, demand) = six_leg(control);
@@ -43,189 +51,48 @@ pub fn sides() -> Result<(Side, Side), String> {
     ))
 }
 
-/// 結論用的流量檔：離峰、平常、尖峰（與車流按鈕同一組倍率）。
-/// (百分比, 名稱, 平均等待那一列的標題, 最長排隊那一列的標題)
-pub const LEVELS: [(u32, &str, &str, &str); 3] = [
-    (
-        50,
-        "離峰",
-        "平均等待（秒）：離峰 ×0.5",
-        "最長排隊（輛）：離峰 ×0.5",
-    ),
-    (
-        100,
-        "平常",
-        "平均等待（秒）：平常 ×1.0",
-        "最長排隊（輛）：平常 ×1.0",
-    ),
-    (
-        130,
-        "尖峰",
-        "平均等待（秒）：尖峰 ×1.3",
-        "最長排隊（輛）：尖峰 ×1.3",
-    ),
-];
-
-pub fn name_of(signal: bool, pct: u32) -> String {
-    format!("six_{}_{pct}", if signal { "signal" } else { "ring" })
-}
-
 /// 結論要算的情境：每個流量檔兩個（紅綠燈、圓環）。
 pub fn scenarios() -> Vec<Scenario> {
-    let mut v = Vec::new();
-    for (pct, ..) in LEVELS {
-        for signal in [true, false] {
-            let (label, control) = if signal {
-                (LABEL_SIGNAL, SixControl::Signal)
-            } else {
-                (LABEL_RING, SixControl::Roundabout)
-            };
-            let s = side(label, control);
-            v.push(Scenario {
-                name: name_of(signal, pct),
-                group: "S".into(),
-                subgroup: "six".into(),
-                label: label.into(),
-                map: s.map,
-                demand: scale_demand(&s.demand, pct_factor(pct)),
-            });
-        }
-    }
-    v
+    let (a, b) = (
+        side(LABEL_SIGNAL, SixControl::Signal),
+        side(LABEL_RING, SixControl::Roundabout),
+    );
+    pair_scenarios(&CFG, &a, &b)
 }
 
-fn unstable(r: &ScenarioResult) -> bool {
-    r.mean_delay_sd_s > 0.3 * delay(r)
-}
-
-/// 平均等待：紅綠燈（A）對圓環（B）。如實說誰比較短、或看不出差別。
-fn delay_verdict(a: &ScenarioResult, b: &ScenarioResult) -> String {
-    let (da, db) = (delay(a), delay(b));
-    if within_noise(a, b) {
-        return format!(
-            "平均等待看不出差別（紅綠燈 {} 秒、圓環 {} 秒，差距在 5 個種子的變動範圍內）",
-            f1(da),
-            f1(db)
-        );
-    }
-    match dir(da, db, 0.5) {
-        Dir::Down => format!(
-            "圓環比紅綠燈每輛車平均少等 {} 秒（{} 秒對 {} 秒）",
-            f1(da - db),
-            f1(db),
-            f1(da)
-        ),
-        Dir::Up => format!(
-            "紅綠燈反而比圓環每輛車平均少等 {} 秒（{} 秒對 {} 秒）",
-            f1(db - da),
-            f1(da),
-            f1(db)
-        ),
-        Dir::Same => format!("平均等待差不多（紅綠燈 {} 秒、圓環 {} 秒）", f1(da), f1(db)),
-    }
-}
-
-fn queue_verdict(a: &ScenarioResult, b: &ScenarioResult) -> String {
-    format!(
-        "最長排隊 紅綠燈 {} 輛、圓環 {} 輛；600 秒內通過 紅綠燈 {} 輛、圓環 {} 輛",
-        f1(a.mean.max_queue_veh),
-        f1(b.mean.max_queue_veh),
-        f1(a.mean.finished),
-        f1(b.mean.finished)
-    )
-}
-
-/// 「圓環 對 紅綠燈」的結論：全部由 5 個固定種子、每個 600 秒的平均產生，沒有寫死。
-/// 三個流量檔各說一次；哪邊比較好就說哪邊（圓環比較差就寫圓環比較差），沒有差別就說沒有差別。
-pub fn claim(rs: &[ScenarioResult]) -> Option<Claim> {
-    let mut c = Claim::default();
-    let mut lines: Vec<(usize, String)> = Vec::new();
-    for (i, (pct, name, m_delay, m_queue)) in LEVELS.iter().enumerate() {
-        let (Some(a), Some(b)) = (
-            find(rs, &name_of(true, *pct)),
-            find(rs, &name_of(false, *pct)),
-        ) else {
-            continue;
-        };
-        lines.push((
-            i,
-            format!(
-                "{name}（流量 {pct}%）：{}；{}。",
-                delay_verdict(a, b),
-                queue_verdict(a, b)
-            ),
-        ));
-        c.rows.push(BarRow {
-            metric: m_delay,
-            a_name: "紅綠燈",
-            a: delay(a),
-            b_name: "圓環",
-            b: delay(b),
-        });
-        c.rows.push(BarRow {
-            metric: m_queue,
-            a_name: "紅綠燈",
-            a: a.mean.max_queue_veh,
-            b_name: "圓環",
-            b: b.mean.max_queue_veh,
-        });
-        if unstable(a) || unstable(b) {
-            c.notes.push(format!(
-                "{name}：有一邊的結果每個種子差很多（標準差 {} 秒與 {} 秒），只能參考。",
-                f1(a.mean_delay_sd_s),
-                f1(b.mean_delay_sd_s)
-            ));
-        }
-        let (ua, ub) = (a.mean.unfinished, b.mean.unfinished);
-        if ua.max(ub) >= 20.0 {
-            c.notes.push(format!(
-                "{name}：600 秒結束時還沒通過路口的車，紅綠燈平均 {} 輛、圓環 {} 輛；這些車的等待算到結束那一刻為止，所以實際等待比數字更長。",
-                f1(ua),
-                f1(ub)
-            ));
-        }
-    }
-    // 圓環沒有號誌保護，進環時接受的小空檔會比較多：安全替代指標照實列出
-    if let (Some(a), Some(b)) = (
-        find(rs, &name_of(true, 100)),
-        find(rs, &name_of(false, 100)),
-    ) {
-        c.notes.push(format!(
+fn notes(a: &ScenarioResult, b: &ScenarioResult) -> Vec<String> {
+    vec![
+        // 圓環沒有號誌保護，進環時接受的小空檔會比較多：安全替代指標照實列出
+        format!(
             "平常流量下的安全替代指標（次／10 分鐘）：衝突 紅綠燈 {}、圓環 {}；接受小於 3 秒的空檔 紅綠燈 {}、圓環 {}。圓環沒有號誌保護，進環時接受較短空檔的次數比較多，這不是事故數。",
             f1(a.mean.conflicts),
             f1(b.mean.conflicts),
             f1(a.mean.risky_gaps),
             f1(b.mean.risky_gaps),
-        ));
-        c.notes.push(format!(
+        ),
+        format!(
             "平常流量下紅綠燈各動線的平均等待：左轉 {}、直行 {}、右轉 {} 秒。每條路只有一條車道、左轉與直行共用，許可式左轉車要等對向的空檔，會擋住後面的直行車。",
             f1(a.mean.delay_left_s),
             f1(a.mean.delay_through_s),
             f1(a.mean.delay_right_s),
-        ));
-    }
-    // 大字：平常流量那一句；沒有平常的資料就用第一句
-    let lead = lines.iter().position(|(i, _)| *i == 1).unwrap_or(0);
-    c.text = lines.get(lead)?.1.clone();
-    for (k, (_, l)) in lines.iter().enumerate() {
-        if k != lead {
-            c.details.push(l.clone());
-        }
-    }
-    c.notes.push(format!(
-        "車流量與去向是本專題的假設，不是實測：六條路進入流量相同，平常（100%）每條路 {SIX_BASE_VPH:.0} veh/h，是把號誌路口的流量加大、量出它最多每條路通過約 165 veh/h 之後，取約八成；去向：正對面 40%、與正對面相鄰的兩條各 20%、最近的兩條各 10%、不迴轉。",
-    ));
-    c.notes.push(
+        ),
+        format!(
+            "車流量與去向是本專題的假設，不是實測：六條路進入流量相同，平常（100%）每條路 {SIX_BASE_VPH:.0} veh/h，是把號誌路口的流量加大、量出它最多每條路通過約 165 veh/h 之後，取約八成；去向：正對面 40%、與正對面相鄰的兩條各 20%、最近的兩條各 10%、不迴轉。",
+        ),
         "紅綠燈是三時相（每個時相放行正對面的一對路）、許可式左轉、Webster 自動配時；沒有行人時相、沒有左轉專用道。圓環是單環道，外緣半徑 27 公尺，進環讓環內車。這個模型沒有算行人。".to_string(),
-    );
-    Some(c)
+    ]
+}
+
+pub fn claim(rs: &[ScenarioResult]) -> Option<Claim> {
+    pair_claim(&CFG, rs)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::lab::job::Job;
-    use crate::lab::pairs::{LIVE_SEED, build_preset, total_vph};
+    use crate::lab::pairs::{LIVE_SEED, build_preset, pct_factor, total_vph};
+    use crate::lab::topics::{LEVELS, name_of};
     use signalforge_shared::lab::LabSim;
     use signalforge_shared::lab::RunMetrics;
 
@@ -252,8 +119,8 @@ mod tests {
     fn all_levels(sig: [(f64, f64); 3], ring: [(f64, f64); 3], sd: f64) -> Vec<ScenarioResult> {
         let mut v = Vec::new();
         for (i, (pct, ..)) in LEVELS.iter().enumerate() {
-            v.push(fake(&name_of(true, *pct), sig[i].0, sig[i].1, sd));
-            v.push(fake(&name_of(false, *pct), ring[i].0, ring[i].1, sd));
+            v.push(fake(&name_of("six", true, *pct), sig[i].0, sig[i].1, sd));
+            v.push(fake(&name_of("six", false, *pct), ring[i].0, ring[i].1, sd));
         }
         v
     }
@@ -276,8 +143,14 @@ mod tests {
         let sc = scenarios();
         assert_eq!(sc.len(), 6);
         for (pct, ..) in LEVELS {
-            let a = sc.iter().find(|s| s.name == name_of(true, pct)).unwrap();
-            let b = sc.iter().find(|s| s.name == name_of(false, pct)).unwrap();
+            let a = sc
+                .iter()
+                .find(|s| s.name == name_of("six", true, pct))
+                .unwrap();
+            let b = sc
+                .iter()
+                .find(|s| s.name == name_of("six", false, pct))
+                .unwrap();
             assert_eq!(a.demand, b.demand);
             assert!(
                 (total_vph(&a.demand) - 6.0 * SIX_BASE_VPH * pct_factor(pct)).abs() < 1e-6,

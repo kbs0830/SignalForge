@@ -20,6 +20,7 @@ mod page;
 mod pairs;
 mod raf;
 mod render;
+mod ring;
 mod runner;
 mod runtime;
 mod six;
