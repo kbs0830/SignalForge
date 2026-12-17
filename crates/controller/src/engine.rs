@@ -73,6 +73,9 @@ pub enum Control {
     Ambulance(Direction),
     Pedestrian,
     Reset,
+    /// 只清車輛與累計統計（排隊、模擬時間、平均等待、交織衝突、救護車事件），模式、情境、車道配置、
+    /// 車流與配時設定、倍速都保留。公開控制，有自己獨立的冷卻。
+    ResetVehicles,
     /// 一整組車流設定（下行到感知層；其中的車道配置也會讓 controller 重建兩台號誌狀態機）。
     SetTraffic(TrafficSettings),
     /// 配時設定（只在 controller 的號誌狀態機生效，從下一個時相開始）。
@@ -81,6 +84,8 @@ pub enum Control {
     SensorOutage,
     /// 鎖定或解鎖公開的控制端點（只有後台身分能送；鎖定時公開端點回 423）。
     SetLocked(bool),
+    /// 開放或關閉路口實驗室頁面（只有後台身分能送；預設開放）。
+    SetLabOpen(bool),
     /// 倍速（1、2、4、8）：引擎的 tick 與感知層的節拍都改成每 1000/k 毫秒一步，每一步仍是模擬的 1 秒。
     SetSpeed(u8),
 }
@@ -334,6 +339,8 @@ impl Drop for SseGuard {
 pub struct EngineStats {
     /// 公開控制是否被後台鎖定。
     pub controls_locked: bool,
+    /// 路口實驗室是否開放（後台可關）。
+    pub lab_open: bool,
     pub speed: u8,
     pub mode: Mode,
     pub layout: Layout,
@@ -433,6 +440,14 @@ pub struct Engine {
     inbound_gate: Option<Arc<AtomicBool>>,
     /// 後台鎖定公開控制（展示中）。重啟後預設解鎖。
     controls_locked: bool,
+    /// 路口實驗室是否開放。重啟後預設開放。
+    lab_open: bool,
+    /// 交織衝突的基準：對外的數字是「感知層累計值 − 基準」，道路配置或車流情境一變（或重置）就重新起算。
+    /// 基準放在 controller，所有觀眾看到的數字一樣。
+    conflict_base: u64,
+    /// 已發出、還在等感知層套用的「重新起算」指令編號：套用後（上報的 `applied_command_id` 追上）
+    /// 才把基準定在新模擬的累計值，否則切換瞬間還在跑舊設定的幾筆上報會被算進新設定。
+    conflict_rebase_cmd: Option<u32>,
     /// 倍速（1、2、4、8）。每一步（引擎 tick、感知層一筆上報）仍是模擬的 1 秒；
     /// 引擎 tick 的間隔是 1000/speed 毫秒，每筆回應都帶它，感知層重連後自然對齊。
     /// 冷卻、離線判定（5 秒）、救護車逾時、模擬斷線這些都以現實時間計，不受它影響。
@@ -464,6 +479,7 @@ pub struct Engine {
     last_ambulance_at: Option<Instant>,
     last_scenario_at: Option<Instant>,
     last_reset_at: Option<Instant>,
+    last_reset_vehicles_at: Option<Instant>,
     last_traffic_at: Option<Instant>,
     last_timing_at: Option<Instant>,
     last_outage_at: Option<Instant>,
@@ -550,6 +566,9 @@ impl Engine {
             outage_until: None,
             inbound_gate: None,
             controls_locked: false,
+            lab_open: true,
+            conflict_base: 0,
+            conflict_rebase_cmd: None,
             speed: 1,
             admin_call: false,
             pi: None,
@@ -570,6 +589,7 @@ impl Engine {
             last_ambulance_at: None,
             last_scenario_at: None,
             last_reset_at: None,
+            last_reset_vehicles_at: None,
             last_traffic_at: None,
             last_timing_at: None,
             last_outage_at: None,
@@ -687,6 +707,11 @@ impl Engine {
     /// 收到一筆新的上報：每個路口溢出台數 > 0 就多算一秒「回堵到國道」。
     /// 模擬時間沒有前進（重送）不重複算；倒退代表模擬重置過，歸零重算。
     fn count_ramp_overflow(&mut self, report: &QueueReport) {
+        if self.conflict_rebase_cmd.is_some() {
+            // 重新起算的指令還沒被感知層套用：這幾筆還是舊設定下的模擬，不計入新設定的累計
+            self.ramp_last_sim_s = None;
+            return;
+        }
         if self
             .ramp_last_sim_s
             .is_some_and(|last| report.sim_time_s < last)
@@ -947,6 +972,19 @@ impl Engine {
                 self.emit(EventKind::System, text);
                 Ok(text.to_owned())
             }
+            Control::SetLabOpen(open) => {
+                if !self.admin_call {
+                    return Err(ControlError::Invalid("只有後台能開關路口實驗室".to_owned()));
+                }
+                self.lab_open = open;
+                let text = if open {
+                    "路口實驗室已開放"
+                } else {
+                    "路口實驗室已關閉"
+                };
+                self.emit(EventKind::System, text);
+                Ok(text.to_owned())
+            }
             Control::SetMode(mode) => {
                 let was = self.mode;
                 self.mode = mode;
@@ -964,8 +1002,12 @@ impl Engine {
             Control::SetScenario(scenario) => {
                 self.check_cooldown(self.last_scenario_at)?;
                 self.last_scenario_at = Some(Instant::now());
+                let changed = scenario != self.scenario_desired;
                 self.scenario_desired = scenario;
                 self.push_command(CommandKind::SetScenario(scenario));
+                if changed {
+                    self.rebase_conflicts();
+                }
                 let text = format!("情境切換為{}（等感知層套用）", scenario.label());
                 self.emit(EventKind::Scenario, &text);
                 Ok(text)
@@ -986,33 +1028,15 @@ impl Engine {
                 // 否則公開展示時可以先 reset 再繞過冷卻，或連續 reset 一直清空模擬
                 self.check_cooldown(self.last_reset_at)?;
                 self.last_reset_at = Some(Instant::now());
-                // 車流（含車道配置）與配時設定也恢復成設定檔的預設值
-                // （先改設定再重建狀態機，初始綠燈才用預設秒數與預設的時相表）
-                self.timing = self.timing_default;
-                self.machine_cfg = self.machine_cfg_default.clone();
-                self.layout = self.traffic_default.layout;
-                self.rebuild_machines();
-                self.pending.clear();
-                self.push_command(CommandKind::Reset);
-                self.traffic_desired = self.traffic_default;
-                self.traffic_touched = false;
-                self.expected_sim = self.expected_default;
-                if self.sensor_supports_traffic() {
-                    self.push_command(CommandKind::SetTraffic(self.traffic_default));
-                }
-                self.ambulance = None;
-                self.last_ambulance_transit_s = None;
-                self.ramp_overflow_s = [0; 2];
-                self.ramp_last_sim_s = None;
-                self.history.clear();
-                // 倍速也回到 1×（引擎的節拍在 run 迴圈裡跟著換，感知層從下一筆回應對齊）
-                if self.speed != 1 {
-                    self.speed = 1;
-                    self.publish_health();
-                }
-                let text = "已重置：號誌回到初始狀態，模擬從種子重新開始，車流、車道配置與配時設定恢復預設";
-                self.emit(EventKind::System, text);
-                Ok(text.to_owned())
+                let text = self.reset_sim(false);
+                Ok(text)
+            }
+            Control::ResetVehicles => {
+                // 公開控制：自己一組 20 秒（現實秒）冷卻，與其他控制的冷卻互不影響
+                self.check_cooldown(self.last_reset_vehicles_at)?;
+                self.last_reset_vehicles_at = Some(Instant::now());
+                let text = self.reset_sim(true);
+                Ok(text)
             }
             Control::SetSpeed(speed) => {
                 if !SPEEDS.contains(&speed) {
@@ -1038,12 +1062,16 @@ impl Engine {
                 }
                 self.check_cooldown_for(self.last_traffic_at, self.traffic_cooldown)?;
                 self.last_traffic_at = Some(Instant::now());
+                let layout_changed = t.layout != self.traffic_desired.layout;
                 self.traffic_desired = t;
                 self.traffic_touched = true;
                 // 使用者要的設定就是新的期望值，不要因此誤報「與 controller 設定不同」
                 self.expected_sim.layout = t.layout;
                 self.set_layout(t.layout);
                 self.push_command(CommandKind::SetTraffic(t));
+                if layout_changed {
+                    self.rebase_conflicts();
+                }
                 let text = format!("車流設定：{}", t.describe());
                 self.emit(EventKind::Scenario, &text);
                 Ok(text)
@@ -1087,6 +1115,75 @@ impl Engine {
                 Ok(text)
             }
         }
+    }
+
+    /// 重置模擬。後台的完整重置（`keep_settings = false`）與首頁的「重置車輛」（`true`）共用：
+    /// 兩者都清掉車輛與排隊、號誌回初始狀態、模擬從種子重新開始、累計統計與救護車事件歸零；
+    /// 差別是完整重置還把車流（含車道配置）、配時設定與倍速恢復預設，「重置車輛」全部保留
+    /// （模式、情境、車道配置、車流與配時設定、倍速都不動）。
+    fn reset_sim(&mut self, keep_settings: bool) -> String {
+        if !keep_settings {
+            // 車流（含車道配置）與配時設定也恢復成設定檔的預設值
+            // （先改設定再重建狀態機，初始綠燈才用預設秒數與預設的時相表）
+            self.timing = self.timing_default;
+            self.machine_cfg = self.machine_cfg_default.clone();
+            self.layout = self.traffic_default.layout;
+        }
+        self.rebuild_machines();
+        if !keep_settings {
+            // 「重置車輛」不清下行佇列：還沒被感知層套用的情境、車流指令要留著，Reset 排在它們後面依序套用
+            self.pending.clear();
+        }
+        self.push_command(CommandKind::Reset);
+        if !keep_settings {
+            self.traffic_desired = self.traffic_default;
+            self.traffic_touched = false;
+            self.expected_sim = self.expected_default;
+            if self.sensor_supports_traffic() {
+                self.push_command(CommandKind::SetTraffic(self.traffic_default));
+            }
+        }
+        self.rebase_conflicts();
+        self.ambulance = None;
+        self.last_ambulance_transit_s = None;
+        self.history.clear();
+        if keep_settings {
+            let text = "路口已重置：車輛清空，設定不變";
+            self.emit(EventKind::System, text);
+            return text.to_owned();
+        }
+        // 倍速也回到 1×（引擎的節拍在 run 迴圈裡跟著換，感知層從下一筆回應對齊）
+        if self.speed != 1 {
+            self.speed = 1;
+            self.publish_health();
+        }
+        let text = "已重置：號誌回到初始狀態，模擬從種子重新開始，車流、車道配置與配時設定恢復預設";
+        self.emit(EventKind::System, text);
+        text.to_owned()
+    }
+
+    /// 交織衝突重新起算：基準先定在目前的累計值（顯示立刻歸零），等剛發出的指令被感知層套用後
+    /// 再定在新模擬的累計值。呼叫前要先把會改變設定的指令 push 進去（取最後一筆的編號）。
+    fn rebase_conflicts(&mut self) {
+        self.conflict_base = self
+            .last_report
+            .as_ref()
+            .map_or(0, |(_, r)| r.weaving_conflicts);
+        self.conflict_rebase_cmd = self.next_command_id.checked_sub(1).filter(|&id| id > 0);
+        // 匝道回堵秒數用同一套基準：現在歸零，指令套用前（還在跑舊設定）的上報不計入，見 `count_ramp_overflow`
+        self.ramp_overflow_s = [0; 2];
+        self.ramp_last_sim_s = None;
+    }
+
+    /// 對外的交織衝突次數：感知層累計值減去基準（道路配置、車流情境變更或重置之後的累計）。
+    fn weaving_conflicts_shown(&self) -> u64 {
+        if self.conflict_rebase_cmd.is_some() {
+            // 重新起算的指令還沒被感知層套用：舊設定下的新增次數不算進來，先顯示 0
+            return 0;
+        }
+        self.last_report.as_ref().map_or(0, |(_, r)| {
+            r.weaving_conflicts.saturating_sub(self.conflict_base)
+        })
     }
 
     /// 行人按鈕（儀表板或感知層隨機事件）：只有 W 路口處理。
@@ -1284,6 +1381,9 @@ impl Engine {
             self.ramp_overflow_s = [0; 2];
             self.ramp_last_sim_s = None;
             self.pending.clear();
+            // 感知層重啟：它的累計從 0 重算
+            self.conflict_base = 0;
+            self.conflict_rebase_cmd = None;
             if report.scenario_applied != self.scenario_desired {
                 self.push_command(CommandKind::SetScenario(self.scenario_desired));
             }
@@ -1309,6 +1409,11 @@ impl Engine {
             if report.controller_boot_id == self.boot_id {
                 let applied = report.applied_command_id;
                 self.pending.retain(|c| c.id > applied);
+                if self.conflict_rebase_cmd.is_some_and(|id| applied >= id) {
+                    // 重新起算的指令已套用：基準定在新模擬目前的累計值
+                    self.conflict_base = report.weaving_conflicts;
+                    self.conflict_rebase_cmd = None;
+                }
             }
             if let (Some(active), Some(waiting)) = (&mut self.ambulance, &report.ambulance) {
                 active.waited_s = waiting.waited_s;
@@ -1537,6 +1642,7 @@ impl Engine {
         let sample = self.transport.as_ref().map(|t| t.sample);
         EngineStats {
             controls_locked: self.controls_locked,
+            lab_open: self.lab_open,
             speed: self.speed,
             mode: self.mode,
             layout: self.layout,
@@ -1585,6 +1691,7 @@ impl Engine {
             timing_s: Self::cooldown_left_for(self.last_timing_at, self.timing_cooldown),
             outage_s: Self::cooldown_left_for(self.last_outage_at, self.outage_cooldown),
             reset_s: self.cooldown_left(self.last_reset_at),
+            reset_vehicles_s: self.cooldown_left(self.last_reset_vehicles_at),
         }
     }
 
@@ -1607,7 +1714,7 @@ impl Engine {
             },
             intersections: Junction::ALL.map(|j| self.intersection_state(j)),
             link: self.link_state(),
-            weaving_conflicts: report.map_or(0, |r| r.weaving_conflicts),
+            weaving_conflicts: self.weaving_conflicts_shown(),
             pedestrian_pending: self.machines[Junction::W.index()].pedestrian_pending(),
             ambulance: self.ambulance.as_ref().map(|a| AmbulanceView {
                 direction: a.direction,
@@ -1628,6 +1735,7 @@ impl Engine {
             timing: self.timing,
             outage_left_s: self.outage_left_s().unwrap_or(0),
             controls_locked: self.controls_locked,
+            lab_open: self.lab_open,
             speed: self.speed,
         }
     }
@@ -1775,6 +1883,7 @@ fn placeholder_state(layout: Layout) -> LiveState {
         timing: TimingSetting::default(),
         outage_left_s: 0,
         controls_locked: false,
+        lab_open: true,
         speed: 1,
     }
 }
@@ -2552,6 +2661,217 @@ mod tests {
             state(&h).await.traffic_applied,
             Some(TrafficSettings::default())
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn 重置車輛_清車與統計_設定全部保留_自己一組冷卻() {
+        let h = start_with(&fixed_cfg());
+        let mut n = node();
+        drive(&h, &mut n, 40).await;
+        let t = TrafficSettings {
+            layout: Layout::Before,
+            ..traffic_150()
+        };
+        h.control(Control::SetTraffic(t)).await.unwrap().unwrap();
+        h.control(Control::SetScenario(Scenario::OffPeakBalanced))
+            .await
+            .unwrap()
+            .unwrap();
+        let timing = TimingSetting {
+            fixed_green_s: 45,
+            smart_max_green_s: 80,
+            fixed_offset_s: 20,
+        };
+        h.control(Control::SetTiming(timing))
+            .await
+            .unwrap()
+            .unwrap();
+        h.control(Control::SetSpeed(2)).await.unwrap().unwrap();
+        h.control(Control::Ambulance(Direction::NorthSouth))
+            .await
+            .unwrap()
+            .unwrap();
+        drive(&h, &mut n, 60).await;
+        let before = state(&h).await;
+        assert!(
+            before
+                .intersections
+                .iter()
+                .map(|i| i.queue_len())
+                .sum::<u32>()
+                > 0,
+            "要先有排隊才看得出清空"
+        );
+        let mut events = h.subscribe_events();
+
+        h.control(Control::ResetVehicles).await.unwrap().unwrap();
+        let s = state(&h).await;
+        // 設定全保留
+        assert_eq!(s.mode, Mode::Fixed);
+        assert_eq!(s.layout, Layout::Before);
+        assert_eq!(s.scenario_desired, Scenario::OffPeakBalanced);
+        assert_eq!(s.traffic_desired, t);
+        assert_eq!(s.timing, timing);
+        assert_eq!(s.speed, 2);
+        // 救護車事件歸零、排隊走勢清掉、自己有冷卻、別的冷卻不受影響
+        assert!(s.ambulance.is_none());
+        assert!(h.snapshot().await.unwrap().history.is_empty());
+        assert_eq!(s.cooldown.reset_vehicles_s, 20);
+        assert_eq!(s.cooldown.reset_s, 0, "後台完整重置的冷卻不被占用");
+        assert_eq!(
+            s.cooldown.scenario_s, 0,
+            "情境冷卻是現實 20 秒，早已過了；不受重置影響"
+        );
+        let texts: Vec<_> = drain(&mut events).iter().map(|e| e.text.clone()).collect();
+        assert!(
+            texts.iter().any(|t| t == "路口已重置：車輛清空，設定不變"),
+            "{texts:?}"
+        );
+        let err = h
+            .control(Control::ResetVehicles)
+            .await
+            .unwrap()
+            .unwrap_err();
+        assert!(matches!(err, ControlError::Cooldown { .. }), "{err:?}");
+
+        // 感知層套用後：新模擬的累計從頭算（模擬時間、通過數都歸零），車流設定與情境沿用
+        drive(&h, &mut n, 3).await;
+        let arrived: u64 = Junction::ALL
+            .iter()
+            .map(|&j| n.sim().stats(j).arrived)
+            .sum();
+        assert!(arrived < 40, "感知層的模擬從頭開始：{arrived}");
+        assert_eq!(n.sim().traffic_settings(), t);
+        assert_eq!(n.sim().scenario(), Scenario::OffPeakBalanced);
+        let s = state(&h).await;
+        assert!(s.intersections.iter().all(|i| i.passed < 10), "累計歸零");
+        assert_eq!(s.weaving_conflicts, 0);
+
+        // 冷卻是現實秒（2× 下也一樣）；過了就能再按
+        secs(21).await;
+        h.control(Control::ResetVehicles).await.unwrap().unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn 後台鎖定時重置車輛被擋_後台自己不受冷卻() {
+        let h = start();
+        let mut n = node();
+        drive(&h, &mut n, 3).await;
+        h.control_admin(Control::SetLocked(true))
+            .await
+            .unwrap()
+            .unwrap();
+        let err = h
+            .control(Control::ResetVehicles)
+            .await
+            .unwrap()
+            .unwrap_err();
+        assert_eq!(err, ControlError::Locked);
+        assert_eq!(state(&h).await.cooldown.reset_vehicles_s, 0, "被擋不占冷卻");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn 路口實驗室預設開放_只有後台能開關() {
+        let h = start();
+        assert!(state(&h).await.lab_open, "預設開放");
+        let err = h
+            .control(Control::SetLabOpen(false))
+            .await
+            .unwrap()
+            .unwrap_err();
+        assert!(matches!(err, ControlError::Invalid(_)), "{err:?}");
+        assert!(state(&h).await.lab_open);
+
+        let mut events = h.subscribe_events();
+        h.control_admin(Control::SetLabOpen(false))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!state(&h).await.lab_open);
+        // 與鎖定不同的旗標，互不影響
+        assert!(!h.admin_stats().await.unwrap().controls_locked);
+        assert!(!h.admin_stats().await.unwrap().lab_open);
+        h.control_admin(Control::SetLabOpen(true))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(state(&h).await.lab_open);
+        let texts: Vec<_> = drain(&mut events).iter().map(|e| e.text.clone()).collect();
+        assert_eq!(texts, vec!["路口實驗室已關閉", "路口實驗室已開放"]);
+
+        // 鎖定公開控制時，後台仍能開關
+        h.control_admin(Control::SetLocked(true))
+            .await
+            .unwrap()
+            .unwrap();
+        h.control_admin(Control::SetLabOpen(false))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!state(&h).await.lab_open);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn 匝道回堵秒數_配置或情境一變就從零累計_數字取自感知層實數() {
+        // 與交織衝突同一套基準（rebase_conflicts）：道路配置或情境一變就歸零，套用前的舊設定上報不計入
+        let ramp_shown =
+            |s: &LiveState| -> u32 { s.intersections.iter().map(|i| i.ramp_overflow_s).sum() };
+        let sim_ramp = |n: &SensorNode| -> u32 {
+            Junction::ALL
+                .iter()
+                .map(|&j| n.sim().ramp_overflow_seconds(j))
+                .sum()
+        };
+        let mut cfg = Config::default();
+        cfg.sim.mode = Mode::Fixed;
+        let h = start_with(&cfg);
+        let mut n = node();
+        h.control(Control::SetTraffic(TrafficSettings {
+            layout: Layout::Before,
+            ..traffic_150()
+        }))
+        .await
+        .unwrap()
+        .unwrap();
+        drive(&h, &mut n, 600).await;
+        let raw = sim_ramp(&n);
+        assert!(
+            raw > 0,
+            "現況 150% 車流、固定配時下匝道要回堵，否則這個測試沒有意義"
+        );
+        // 一開始就是現況：顯示的就是感知層實際數出的秒數（控制端逐秒累計，容許差幾秒的上報時序）
+        let shown0 = ramp_shown(&state(&h).await);
+        assert!(shown0 <= raw && raw - shown0 <= 3, "{shown0} / {raw}");
+
+        // 切換情境：立刻歸零（新設定的指令還沒被套用時也不顯示舊設定的新增秒數）
+        h.control(Control::SetScenario(Scenario::OffPeakBalanced))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(ramp_shown(&state(&h).await), 0);
+        drive(&h, &mut n, 200).await;
+        let raw2 = sim_ramp(&n);
+        let shown = ramp_shown(&state(&h).await);
+        assert!(
+            shown <= raw2 - raw,
+            "只含新情境期間的實數：{shown} / {raw2} / {raw}"
+        );
+
+        // 切到改善後：歸零，之後是實際數出來的
+        secs(20).await;
+        h.control(Control::SetTraffic(TrafficSettings {
+            layout: Layout::After,
+            ..TrafficSettings::default()
+        }))
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(ramp_shown(&state(&h).await), 0);
+        drive(&h, &mut n, 3).await;
+        let raw3 = sim_ramp(&n);
+        drive(&h, &mut n, 200).await;
+        let shown3 = ramp_shown(&state(&h).await);
+        assert!(shown3 <= sim_ramp(&n) - raw3 + 3, "{shown3}");
     }
 
     // ───────────── 車流、配時、斷線 ─────────────

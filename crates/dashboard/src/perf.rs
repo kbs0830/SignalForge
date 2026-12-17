@@ -90,18 +90,21 @@ impl LatencyStats {
     }
 }
 
-/// 幀率的結算結果：最近 `FPS_WINDOW_MS` 內幀間隔的中位數與 p95。
+/// 幀率的結算結果：最近 `FPS_WINDOW_MS`（約 1 秒）內實測幀間隔的平均與 p95。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct FpsSummary {
-    /// 以幀間隔中位數換算的幀率（比「幀數 ÷ 時間」穩，不會被一兩次卡頓拉歪）。
+    /// 最近約 1 秒的平均幀率（幀數 ÷ 經過的時間，等於平均幀間隔的倒數）。
+    /// 用平均而不是單一幀或中位數：顯示不會在 120 與 30 之間來回跳，卡頓也照實拉低數字。
+    pub avg_fps: f64,
+    /// 同一視窗內以幀間隔中位數換算的幀率（路口實驗室頁還在讀這個欄位；主畫面改讀 `avg_fps`）。
     pub median_fps: f64,
     /// 幀間隔的 p95（毫秒）：每 20 幀有 1 幀比這個更慢。
     pub p95_ms: f64,
     pub n: usize,
 }
 
-/// 由 rAF 時間戳統計幀率：滑動視窗（最近 2 秒）的幀間隔，每 0.5 秒結算一次。
-/// 受螢幕更新率影響（60 Hz 螢幕上限約 60 fps），這是瀏覽器實測值。
+/// 由 rAF 時間戳統計幀率：滑動視窗（最近約 1 秒）的幀間隔取平均，每 0.5 秒結算一次
+/// （畫面上的數字每秒最多更新 2 次）。受螢幕更新率影響（60 Hz 螢幕上限約 60 fps），這是瀏覽器實測值。
 #[derive(Debug, Default)]
 pub struct FpsMeter {
     /// (時間戳, 與前一幀的間隔)
@@ -110,7 +113,7 @@ pub struct FpsMeter {
     last_emit: Option<f64>,
 }
 
-pub const FPS_WINDOW_MS: f64 = 2000.0;
+pub const FPS_WINDOW_MS: f64 = 1000.0;
 const FPS_EMIT_MS: f64 = 500.0;
 
 impl FpsMeter {
@@ -136,7 +139,9 @@ impl FpsMeter {
         v.sort_by(|a, b| a.total_cmp(b));
         let at = |q: f64| v[(((v.len() - 1) as f64) * q).round() as usize];
         let med = at(0.5).max(0.001);
+        let mean = (v.iter().sum::<f64>() / v.len() as f64).max(0.001);
         Some(FpsSummary {
+            avg_fps: 1000.0 / mean,
             median_fps: 1000.0 / med,
             p95_ms: at(0.95),
             n: v.len(),
@@ -255,39 +260,56 @@ mod tests {
     }
 
     #[test]
-    fn 幀率是滑動視窗中位數_偶發卡頓不會拉歪() {
+    fn 幀率是近一秒幀間隔的平均_卡頓照實拉低() {
         let mut f = FpsMeter::default();
         assert_eq!(f.frame(0.0), None);
         let mut out = None;
         let mut t = 0.0;
-        for i in 1..=200 {
-            // 每 50 幀一次 120 ms 的卡頓，其餘 16 ms
-            t += if i % 50 == 0 { 120.0 } else { 16.0 };
+        for _ in 1..=200 {
+            t += 16.0;
             if let Some(v) = f.frame(t) {
                 out = Some(v);
             }
         }
         let s = out.unwrap();
-        assert!((s.median_fps - 62.5).abs() < 0.5, "{s:?}");
-        assert!(s.p95_ms <= 16.0 + 1e-9, "{s:?}");
-        assert!(s.n <= 130, "視窗只留最近 2 秒：{}", s.n);
+        assert!((s.avg_fps - 62.5).abs() < 0.5, "{s:?}");
+        assert!(s.n <= 63, "視窗只留最近約 1 秒：{}", s.n);
+
+        // 視窗內有一次 200 ms 的卡頓：平均要反映，不能像中位數那樣完全看不出來
+        let mut out = None;
+        for i in 1..=60 {
+            t += if i == 30 { 200.0 } else { 16.0 };
+            if let Some(v) = f.frame(t) {
+                out = Some(v);
+            }
+        }
+        let s = out.unwrap();
+        assert!(s.avg_fps < 60.0 && s.avg_fps > 40.0, "{s:?}");
     }
 
     #[test]
-    fn 幀率視窗只留最近兩秒() {
+    fn 幀率視窗只留最近一秒_每半秒才更新一次() {
         let mut f = FpsMeter::default();
         let mut t = 0.0;
-        // 前 3 秒 30 fps，後 3 秒 120 fps：結算值要反映最近的
+        // 前 3 秒 30 fps，後 3 秒 120 fps：結算值要反映最近一秒的
         let mut last = None;
+        let mut emits = 0;
         for _ in 0..90 {
             t += 33.3;
-            last = f.frame(t).or(last);
+            if let Some(v) = f.frame(t) {
+                last = Some(v);
+            }
         }
         for _ in 0..360 {
             t += 8.33;
-            last = f.frame(t).or(last);
+            if let Some(v) = f.frame(t) {
+                last = Some(v);
+                emits += 1;
+            }
         }
-        assert!((last.unwrap().median_fps - 120.0).abs() < 2.0);
+        assert!((last.unwrap().avg_fps - 120.0).abs() < 2.0);
+        // 3 秒內最多結算 6 次（每 0.5 秒一次），畫面文字每秒最多更新 2 次
+        assert!(emits <= 7, "{emits}");
         f.restart();
         assert_eq!(f.frame(t), None);
     }

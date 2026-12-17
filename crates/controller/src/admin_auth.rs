@@ -31,6 +31,8 @@ use rsa::{BoxedUint, PublicKey};
 use serde_json::Value;
 use tokio::sync::Mutex;
 
+use crate::audit::{self, Audit};
+
 /// 允許登入的學校網域（完整比對）。
 const NKUST_DOMAIN: &str = "nkust.edu.tw";
 /// JWKS 快取時間（秒）。
@@ -176,6 +178,17 @@ pub struct AdminAuth {
     source: Arc<dyn JwksSource>,
     clock: Clock,
     jwks: Mutex<JwksState>,
+    /// 登入與被拒的紀錄（可選；測試與沒有資料目錄時為 `None`）。
+    audit: Option<Arc<Audit>>,
+}
+
+/// 驗證 JWT 時順便記下、給紀錄用的資訊（不含 JWT 本身）。
+#[derive(Default)]
+struct JwtMeta {
+    /// JWT 的簽發時間（沒有 `iat` 就用 `exp`），拿來辨識「同一張 JWT」。
+    stamp: Option<String>,
+    /// 簽章與其他檢查都過、但帳號不在允許名單時，那個帳號。
+    not_allowed: Option<String>,
 }
 
 impl AdminAuth {
@@ -199,7 +212,14 @@ impl AdminAuth {
             source,
             clock,
             jwks: Mutex::new(JwksState::default()),
+            audit: None,
         }
+    }
+
+    /// 接上後台紀錄：登入（JWT 第一次被看到）、本機存取、被拒都會寫進去。
+    pub fn with_audit(mut self, audit: Arc<Audit>) -> Self {
+        self.audit = Some(audit);
+        self
     }
 
     /// 驗證一個請求。通過回身分，否則 `None`。
@@ -210,14 +230,38 @@ impl AdminAuth {
         peer: Option<SocketAddr>,
     ) -> Option<AdminIdentity> {
         if is_local_request(headers, peer) {
+            if let Some(a) = &self.audit {
+                a.local_access();
+            }
             return Some(AdminIdentity::Local);
         }
-        let config = self.config.as_ref()?;
+        // 沒帶 JWT 的外部請求（掃描器）不記錄，避免被灌爆
         let token = headers.get(JWT_HEADER)?.to_str().ok()?;
-        self.verify_jwt(config, token).await
+        let mut meta = JwtMeta::default();
+        let id = match self.config.as_ref() {
+            Some(config) => self.verify_jwt(config, token, &mut meta).await,
+            None => None,
+        };
+        if let Some(a) = &self.audit {
+            let source = audit::source_of(headers);
+            match &id {
+                Some(i) => a.login(i.label(), meta.stamp.as_deref().unwrap_or("?"), &source),
+                None if self.config.is_none() => a.denied("後台驗證未設定", None, &source),
+                None => match &meta.not_allowed {
+                    Some(email) => a.denied("帳號不在允許名單", Some(email), &source),
+                    None => a.denied("JWT 驗證失敗", None, &source),
+                },
+            }
+        }
+        id
     }
 
-    async fn verify_jwt(&self, config: &AdminAuthConfig, token: &str) -> Option<AdminIdentity> {
+    async fn verify_jwt(
+        &self,
+        config: &AdminAuthConfig,
+        token: &str,
+        meta: &mut JwtMeta,
+    ) -> Option<AdminIdentity> {
         let mut parts = token.split('.');
         let (h, p, s) = (parts.next()?, parts.next()?, parts.next()?);
         if parts.next().is_some() {
@@ -257,6 +301,11 @@ impl AdminAuth {
         {
             return None;
         }
+        meta.stamp = claims
+            .get("iat")
+            .or_else(|| claims.get("exp"))
+            .and_then(Value::as_f64)
+            .map(|t| format!("{t:.0}"));
         let email = claims.get("email")?.as_str()?;
         if email.eq_ignore_ascii_case(&config.admin_email) {
             Some(AdminIdentity::Owner {
@@ -267,6 +316,7 @@ impl AdminAuth {
                 email: email.to_string(),
             })
         } else {
+            meta.not_allowed = Some(email.to_string());
             None
         }
     }
@@ -717,6 +767,51 @@ mod tests {
         now.store(NOW + 3600, Ordering::SeqCst);
         assert!(check(&auth, &t).await.is_some());
         assert_eq!(src.calls(), 2, "滿一小時重抓");
+    }
+
+    #[tokio::test]
+    async fn 登入紀錄_同一張_jwt_只記一次_被拒與沒帶_jwt_的處理() {
+        use crate::experiment::test_support::temp_dir;
+        let k = key(0);
+        let src = FakeSource::new(&[("k1", k)]);
+        let (auth, _) = setup(&src);
+        let dir = temp_dir("auth-audit");
+        let audit = Arc::new(Audit::open(&dir));
+        let auth = auth.with_audit(audit.clone());
+
+        let mut c = good_claims("someone@nkust.edu.tw");
+        c["iat"] = json!(NOW - 5);
+        let t1 = sign(k, &rs256("k1"), &c);
+        assert!(check(&auth, &t1).await.is_some());
+        assert!(check(&auth, &t1).await.is_some());
+        // 另一張（簽發時間不同）算再登入一次
+        c["iat"] = json!(NOW - 4);
+        assert!(check(&auth, &sign(k, &rs256("k1"), &c)).await.is_some());
+        let recs = audit.recent(50);
+        assert_eq!(recs.len(), 2);
+        assert!(recs.iter().all(|r| r.kind == audit::Kind::Login));
+        assert_eq!(recs[0].source, "203.0.x.x");
+
+        // 帳號不在名單、驗不過：記被拒，內容不含 JWT
+        let bad = sign(k, &rs256("k1"), &good_claims("stranger@example.org"));
+        assert!(check(&auth, &bad).await.is_none());
+        assert!(check(&auth, "a.b.c").await.is_none());
+        let recs = audit.recent(50);
+        assert_eq!(recs.len(), 4);
+        assert_eq!(recs[1].detail, "帳號不在允許名單");
+        assert_eq!(recs[0].detail, "JWT 驗證失敗");
+        let raw = std::fs::read_to_string(dir.join(audit::FILE_NAME)).unwrap();
+        assert!(!raw.contains(&bad) && !raw.contains("203.0.113.9"));
+
+        // 外部沒帶 JWT：不記
+        let mut h = ext_headers("x");
+        h.remove(JWT_HEADER);
+        assert!(
+            auth.authenticate(&h, Some("203.0.113.7:1".parse().unwrap()))
+                .await
+                .is_none()
+        );
+        assert_eq!(audit.recent(50).len(), 4);
     }
 
     #[tokio::test]

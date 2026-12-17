@@ -185,7 +185,6 @@ svg.chart .c0t{fill:var(--red)} svg.chart .c1t{fill:var(--green)}
       <li><a href="#experiment"><span class="n">09</span>對照實驗與資料分析</a></li>
       <li><a href="#admin"><span class="n">10</span>後台與可觀測性</a></li>
       <li><a href="#security"><span class="n">11</span>安全與隱私</a></li>
-      <li><a href="#timeline"><span class="n">12</span>版本與開發時程</a></li>
     </ol>
   </details>
 </nav>
@@ -918,34 +917,7 @@ dmesg | grep -i undervolt      # 核心有沒有記到供電不足</code></pre>
 <div class="note"><p><strong>已知限制</strong>：擁有很多真實 IP 的攻擊者仍可能讓 DTLS 握手失敗（不能解密或注入）；任何高科大帳號登入後都能操作後台（使用者決定）；後台的 JWT 驗證只有單元測試。</p></div>
 </section>
 
-<!-- ============ 10 ============ -->
-<section id="timeline">
-<h2><span class="num">12</span>版本與開發時程</h2>
-<p>報告日 <strong>2026-12-22</strong>；demo 影片與投影片 12-21 前寄老師。下表狀態以專案進度紀錄為準（2026-12-16）。</p>
-<div class="tw"><table>
-<thead><tr><th>階段</th><th>內容</th><th>狀態</th></tr></thead>
-<tbody>
-<tr><td>1</td><td>狀態機、HTTP API、SSE、Leptos WASM 儀表板</td><td><span class="tag ok">完成並驗證</span></td></tr>
-<tr><td>2</td><td>CoAP over DTLS 1.3 ＋ CBOR；Pi 模擬器；Pi 實機部署、封包擷取、斷線重連、握手 DoS 防護</td><td><span class="tag ok">完成並驗證</span></td></tr>
-<tr><td>3</td><td>批次實驗引擎、SQLite ＋ DuckDB、Parquet／CSV 匯出、管理 token</td><td><span class="tag ok">完成並驗證</span></td></tr>
-<tr><td>6（提前）</td><td>Cloudflare Tunnel 上線、開機常駐排程、HTTP/3、外部限流驗證</td><td><span class="tag ok">上線並驗證</span>（手機行動網路實測未做）</td></tr>
-<tr><td>交流道</td><td>中正路交流道模型（兩路口＋連接段）、改善前後配置、動線級多時相（左轉專用時相、右轉箭頭）與協調、多種子實驗</td><td><span class="tag ok">後端完成並驗證</span>（地圖的箭頭燈未做；正式站尚未換版）</td></tr>
-<tr><td>儀表板</td><td>交流道場景與前台控制重寫</td><td><span class="tag todo">已提交，驗證紀錄待補</span></td></tr>
-<tr><td>4</td><td>OpenTelemetry 追蹤與 metrics、Jaeger 常駐排程</td><td><span class="tag ok">已接線並有測試</span>（實機 trace 截圖未記錄）</td></tr>
-<tr><td>後台</td><td>Cloudflare Access 登入、主機與 Pi 數值、前台鎖定、CSRF 防護</td><td><span class="tag ok">完成並測試</span>（Access 實際登入、Pi 實機數值未驗）</td></tr>
-<tr><td>5</td><td>GitHub Actions 交叉編譯</td><td><span class="tag todo">尚未建立</span></td></tr>
-<tr><td>7</td><td>demo 影片、講稿、投影片</td><td><span class="tag todo">進行中</span>（12/21 前寄出）</td></tr>
-</tbody></table></div>
-
-<h3>里程碑</h3>
-<ul>
-<li><strong>2026-12-15</strong>：Pi 實機部署並連上桌機；Tunnel 上線（<a href="/">traffic.kbs0830.com</a>）；階段 1–3 完成；後端改為中正路交流道模型並做多種子實驗；後台與 OpenTelemetry 接線。</li>
-<li><strong>2026-12-16</strong>：號誌改成動線級時相（左轉專用時相、右轉箭頭，<code>PROTO_VER</code> 3），到達率依原定法重新推導，20 組多種子重跑、一小時長時間對照與過載恢復重做；即時地圖的箭頭燈與正式站換版尚未完成。</li>
-<li>工具鏈：Rust 1.100.1、Trunk 0.22.2；Windows 桌機用 Visual Studio Build Tools（C++ 桌面開發）編 DuckDB 與 SQLite。controller release 冷編譯約 5 分 50 秒，執行檔 51.4 MB（加入 DuckDB 前約 6.6 MB）。</li>
-<li>完整技術版本表與 DTLS 1.3 查證紀錄見專案內的 <code>docs/TECH-VERSIONS.md</code>；施工定案見 <code>docs/PLAN.md</code>。</li>
-</ul>
 <footer>SignalForge 技術文件｜內容來自專案文件與實測紀錄，沒有實測的項目已標示「尚未」。 <a href="/">← 回儀表板</a></footer>
-</section>
 </main>
 </div>
 

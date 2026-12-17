@@ -5,7 +5,8 @@
 //! - 每個端點有各自的冷卻倒數（來自 `LiveState.cooldown`，429 時再讀後端回的剩餘秒數）。
 //! - 失敗時 toast 顯示後端回的訊息；423 Locked 另外標成「控制已鎖定」並停用按鈕。
 //!
-//! 配時參數、模擬感知層斷線、重置不放在前台（之後在後台頁）。
+//! 「重置車輛」要按兩次（第一次變成「再按一次確認」，4 秒內再按才送出）；只清車與統計，設定不變。
+//! 配時參數、模擬感知層斷線、完整重置不放在前台（在後台頁）。
 
 use std::future::Future;
 use std::time::Duration;
@@ -31,6 +32,7 @@ const API_AMBULANCE: &str = "/api/control/ambulance";
 const API_PEDESTRIAN: &str = "/api/control/pedestrian";
 const API_TRAFFIC: &str = "/api/control/traffic";
 const API_SPEED: &str = "/api/control/speed";
+const API_RESET_VEHICLES: &str = "/api/control/reset-vehicles";
 
 /// 本機冷卻格的索引（與 `Sig::local_cd` 對應）。
 const CD_AMBULANCE: usize = 0;
@@ -39,6 +41,10 @@ const CD_TRAFFIC: usize = 2;
 const CD_PEDESTRIAN: usize = 3;
 const CD_MODE: usize = 4;
 const CD_SPEED: usize = 5;
+const CD_RESET: usize = 6;
+
+/// 「重置車輛」第一次按下後，多久內再按一次才算確認。
+const RESET_CONFIRM_S: u64 = 4;
 
 /// 423 之後停用控制多久，之後允許再試一次（後端解鎖後不必重新整理頁面）。
 const LOCK_RECHECK_S: u64 = 30;
@@ -227,6 +233,29 @@ pub fn ControlPanel() -> impl IntoView {
     let cd_ped = Signal::derive(move || cooldown_left(sig, CD_PEDESTRIAN, 0));
     let cd_mode = Signal::derive(move || cooldown_left(sig, CD_MODE, 0));
     let cd_speed = Signal::derive(move || cooldown_left(sig, CD_SPEED, 0));
+    let cd_reset = cd(CD_RESET, |c| c.reset_vehicles_s);
+    // 兩段確認：armed 為 true 時再按一次才送出；用世代編號讓舊的計時器不會取消新的確認狀態
+    let armed = RwSignal::new(false);
+    let armed_gen = RwSignal::new(0_u32);
+    let click_reset = move || {
+        if !armed.get_untracked() {
+            armed.set(true);
+            let g = armed_gen.get_untracked().wrapping_add(1);
+            armed_gen.set(g);
+            set_timeout(
+                move || {
+                    if armed_gen.get_untracked() == g {
+                        armed.set(false);
+                    }
+                },
+                Duration::from_secs(RESET_CONFIRM_S),
+            );
+            return;
+        }
+        armed.set(false);
+        armed_gen.update(|g| *g = g.wrapping_add(1));
+        act(sig, CD_RESET, post_empty(API_RESET_VEHICLES), || {});
+    };
 
     let mode = Memo::new(move |_| sig.live.with(|l| l.as_ref().map(|s| s.mode)));
     let speed = Memo::new(move |_| sig.live.with(|l| l.as_ref().map(|s| s.speed)));
@@ -468,6 +497,37 @@ pub fn ControlPanel() -> impl IntoView {
                                         format!("救護車冷卻 {} 秒", cd_amb.get())
                                     }
                                 }}
+                            </p>
+                        }
+                    })
+            }}
+
+            <div class="mt-2 grid">
+                <button
+                    type="button"
+                    class=move || {
+                        if armed.get() {
+                            "act act-act font-bold border-b-[3px] border-line-yellow"
+                        } else {
+                            "act act-act font-bold"
+                        }
+                    }
+                    title="清掉兩個路口與連接段的車、排隊和累計統計；模式、情境、道路、車流與配時設定都不變"
+                    prop:disabled=move || off_cd(cd_reset).get()
+                    on:click=move |_| click_reset()
+                >
+                    {move || if armed.get() { "再按一次確認" } else { "重置車輛" }}
+                </button>
+            </div>
+            {move || {
+                let c = cd_reset.get();
+                (c > 0)
+                    .then(|| {
+                        view! {
+                            <p class="mt-1.5">
+                                <span class="cd" role="timer" aria-label=format!("重置車輛冷卻剩 {c} 秒")>
+                                    "重置車輛冷卻 " {c} " 秒"
+                                </span>
                             </p>
                         }
                     })

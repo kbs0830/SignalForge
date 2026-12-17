@@ -358,10 +358,9 @@ pub fn KpiBand() -> impl IntoView {
             })
         })
     });
-    // 匝道回堵：與地圖右上角的膠囊讀同一個函式（epoch::ramp_secs），數字一定一樣。
-    // 讀 epoch 只是為了切換情境時重新計算。
+    // 匝道回堵：與地圖右上角的膠囊讀同一個函式（epoch::ramp_secs），數字一定一樣；
+    // controller 在道路配置或車流情境變更、重置時歸零。
     let ramp = Signal::derive(move || {
-        let _ = epoch.get();
         live.with(|l| {
             l.as_ref().map_or("—".to_string(), |s| {
                 crate::epoch::ramp_secs(s).to_string()
@@ -406,6 +405,7 @@ pub fn KpiBand() -> impl IntoView {
                                 .then(|| view! { <span class="kpi-unit text-stop-red">{format!("　現在溢出 {n} 輛")}</span> })
                         }}
                     </dd>
+                    <dd class="kpi-label">"目前設定累計，換配置或情境歸零"</dd>
                 </div>
                 <div class="kpi col-span-2 lg:col-span-1">
                     <dt class="kpi-label flex flex-wrap items-center justify-between gap-x-3">
@@ -500,12 +500,10 @@ pub fn FlowStrip() -> impl IntoView {
         v if v == "—" => v,
         v => format!("{v} ms"),
     });
-    let fps = Signal::derive(
-        move || match fmt_num(sig.fps.get().map(|f| f.median_fps), 0) {
-            v if v == "—" => v,
-            v => format!("{v} fps"),
-        },
-    );
+    let fps = Signal::derive(move || match fmt_num(sig.fps.get().map(|f| f.avg_fps), 0) {
+        v if v == "—" => v,
+        v => format!("{v} fps"),
+    });
     view! {
         <section class="blk mt-14" aria-label="資料怎麼來的">
             <h2 class="blk-title">"資料怎麼來的"</h2>
@@ -516,7 +514,7 @@ pub fn FlowStrip() -> impl IntoView {
                 <FlowLink label="SSE" value=lat caption="推播延遲" />
                 <FlowNode name="你的瀏覽器" role="畫面">
                     <p class="num text-figure font-bold">{move || fps.get()}</p>
-                    <p class="note">"畫面幀率"</p>
+                    <p class="note">"畫面幀率（近 1 秒平均）"</p>
                 </FlowNode>
             </ol>
             <p class="note mt-2">
@@ -659,8 +657,8 @@ pub fn SystemDetails() -> impl IntoView {
     });
     let fps = Signal::derive(move || match sig.fps.get() {
         Some(f) => format!(
-            "{:.0} fps (近 2 秒 {} 幀，p95 間隔 {:.1} ms)",
-            f.median_fps, f.n, f.p95_ms
+            "{:.0} fps（近 1 秒平均，{} 幀，p95 間隔 {:.1} ms）",
+            f.avg_fps, f.n, f.p95_ms
         ),
         None => "量測中".to_string(),
     });
