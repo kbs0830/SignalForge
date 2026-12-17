@@ -134,10 +134,12 @@ async function waitPhase(p, wantKey, minRemain, timeoutMs) {
       await save('lab_overview', p, { note: '選「中正路交流道：現況 對 分流時相」跑了幾秒' });
     }
     if (want('lab_compare')) {
-      const h = p.getByRole('heading', { name: '結論' }).first();
-      await h.scrollIntoViewIfNeeded();
+      // 通用「結論」區塊已刪（12-17），改截目前這一題的即時比較表與「到目前為止」那一句
+      await sleep(20000);
+      const h = p.getByText(/到目前為止/).first();
+      if (await h.count()) { await h.scrollIntoViewIfNeeded(); }
       await sleep(1200);
-      await save('lab_compare', p, { note: '路口實驗室的「結論」區塊（標誌標線、燈號控制）' });
+      await save('lab_compare', p, { note: '路口實驗室目前這一題的即時比較表與「到目前為止」結論句' });
     }
     meta.nonGet = (meta.nonGet || []).concat(p._bad);
     await p.context().close();

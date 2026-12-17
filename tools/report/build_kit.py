@@ -111,7 +111,7 @@ def build(out):
     lp_cells = [(x, sc_, l_) for x in LP for sc_ in LP[x] for l_ in LP[x][sc_]]
     lp_longer = sum(1 for x, sc_, l_ in lp_cells if LP[x][sc_][l_]["smart"]["left_wait"] > LP[x][sc_][l_]["fixed"]["left_wait"])
     lane, sign, tm, lf, cy = d("lab.lane"), d("lab.sign"), d("lab.timing"), d("lab.left"), d("lab.cycle")
-    exp_src = "tools/report/data.json 的 experiments（5 個種子平均）；docs/experiments/interchange-multiseed-2026-12-17-ramp.json（新模型，正式站編號 65 至 104）"
+    exp_src = "tools/report/data.json 的 experiments（5 個種子平均）；docs/experiments/interchange-multiseed-2026-12-17-night.json（新模型，正式站編號 105 至 144）"
 
     # ================= 0 =================
     H1("0　這份檔案怎麼用")
@@ -284,7 +284,7 @@ def build(out):
     t4.append(["【對我們不利】路口實驗室：許可式 → 保護式左轉（平均延滯）", f"{lf[0][2]} 秒（衝突 {lf[0][5]}）", f"{lf[1][2]} 秒（衝突 {lf[1][5]}）", f"延滯是 {lf[1][2]/lf[0][2]:.1f} 倍，換來衝突歸零", "lab.left"])
     t4.append(["【對我們不利】路口實驗室：固定配時 → 感應式（平均延滯）", f"{tm[1][2]} 秒", f"{tm[2][2]} 秒", "感應式沒有優勢（這組是對稱、中等流量；它的好處要不對稱需求才出現，這組沒有跑）", "lab.timing"])
     tn = TABLE("改前改後對照（【對我們不利】的列也要講）", ["項目", "改之前", "改之後", "差多少", "出處"], t4, [4.6, 2.7, 2.7, 4.0, 2.4], ["l", "c", "c", "l", "l"], 8.5)
-    P("出處欄的 experiments 是 tools/report/data.json 的 experiments 區塊（正式站實驗編號 65 至 104，2 情境 × 2 配置 × 5 顆種子 × 600 秒與 3600 秒，每格 5 種子平均）；PLAN 是 docs/PLAN.md。", size=10, space_after=4)
+    P("出處欄的 experiments 是 tools/report/data.json 的 experiments 區塊（正式站實驗編號 105 至 144，2 情境 × 2 配置 × 5 顆種子 × 600 秒與 3600 秒，每格 5 種子平均）；PLAN 是 docs/PLAN.md。", size=10, space_after=4)
     P(f"**模型改版前後（不可和上面混用）：** 12-16 的版本，現況是三個時相、平面側車道與下匝道同時放行，尖峰現況固定／智慧的平均等待是 {exp_prev('peak_asymmetric','before','fixed'):.1f}／{exp_prev('peak_asymmetric','before','smart'):.1f} 秒，現在的模型是 {pk('before','fixed'):.1f}／{pk('before','smart'):.1f} 秒。現況改成四個時相分開放行後，舊版「改善後整體等待比現況長」的結論方向相反。兩版只能拿來看變化，不要放在同一張圖。", size=10, space_after=4)
 
     block("4.1　固定配時對智慧配時、現況對改善後：平均等待", "fig_wait.png", "平均等待（上排 600 秒、下排 3600 秒；長條上的線是 5 個種子的最小到最大）",

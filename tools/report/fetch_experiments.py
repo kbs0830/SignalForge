@@ -2,7 +2,7 @@
 
 來源（都是 repo 內有紀錄、已審過的）：
   1. 對照實驗：正式站 GET /api/experiments（只讀）。2026-12-17 新模型（現況四時相分開放行、下匝道停等區 9／18 台、匝道保護）
-     在正式站重跑：600 秒編號 65–84、3600 秒編號 85–104，各 20 組＝2 情境 × 2 配置 × 種子 20261222–20261226。
+     在正式站重跑：600 秒編號 105–124、3600 秒編號 125–144（12-17 晚上重跑；中午那批是 65–104），各 20 組＝2 情境 × 2 配置 × 種子 20261222–20261226。
      離線或網路不通時改用 --file 讀 docs/experiments/interchange-multiseed-2026-12-17-ramp.json（同一批資料的原始備份，內有 runs_600、runs_3600）。
   2. 彙整在本檔的 summ()（欄位含匝道回堵秒數 ramp_overflow_s）；舊→新對照的舊版是 12-16 左轉專用時相版，
      用 tools/experiments/summarize.py 的 summarize() 彙整。
@@ -24,7 +24,7 @@ sys.path.insert(0, str(ROOT / "tools" / "experiments"))
 import summarize as S  # noqa: E402
 
 EXP_DIR = ROOT / "docs" / "experiments"
-NEW_FILE = EXP_DIR / "interchange-multiseed-2026-12-17-ramp.json"
+NEW_FILE = EXP_DIR / "interchange-multiseed-2026-12-17-night.json"
 OLD_FILE = EXP_DIR / "interchange-multiseed-2026-12-16-left-phase.json"  # 舊→新對照的舊版：12-16 左轉專用時相版
 TABLES = EXP_DIR / "left-phase-tables-2026-12-17-ramp.txt"
 LONGRUN = EXP_DIR / "overload-longrun-2026-12-17-ramp.txt"
@@ -42,7 +42,7 @@ def fetch_all(base):
     req = urllib.request.Request(base.rstrip("/") + "/api/experiments", headers={"User-Agent": "curl/8"})
     body = json.load(urllib.request.urlopen(req, timeout=30))
     out = {}
-    for key, dur, lo, hi in (("runs_600", 600, 65, 84), ("runs_3600", 3600, 85, 104)):
+    for key, dur, lo, hi in (("runs_600", 600, 105, 124), ("runs_3600", 3600, 125, 144)):
         rows = [e for e in body["experiments"] if lo <= e["id"] <= hi and e.get("model") == "interchange" and e["duration_s"] == dur]
         if sorted(e["id"] for e in rows) != list(range(lo, hi + 1)):
             raise SystemExit(f"正式站沒有完整的編號 {lo}–{hi}（取到 {sorted(e['id'] for e in rows)}）")
@@ -202,10 +202,10 @@ def main(argv=None):
     backup = json.load(open(NEW_FILE, encoding="utf-8"))
     if a.file:
         got = json.load(open(a.file, encoding="utf-8"))
-        source = f"檔案 {a.file}（同一批實驗編號 65–104 的原始備份）"
+        source = f"檔案 {a.file}（同一批實驗編號 105–144 的原始備份）"
     else:
         got = fetch_all(a.base)
-        source = "GET /api/experiments（只讀），實驗編號 65–84（600 秒）與 85–104（3600 秒）"
+        source = "GET /api/experiments（只讀），實驗編號 105–124（600 秒）與 125–144（3600 秒；12-17 晚上救護車優先綠燈改為維持到開出路口後重跑）"
     r6, r36 = got["runs_600"], got["runs_3600"]
     c6, c36 = summ(r6), summ(r36)
     b6, b36 = summ(backup["runs_600"]), summ(backup["runs_3600"])
