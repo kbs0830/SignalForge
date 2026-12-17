@@ -14,7 +14,8 @@ from issues_table import ISSUES
 from shots import SHOTS
 
 
-def build(out, pages=None):
+def build(out, pages=None, public=False):
+    """public=True：封面組員表與分工表拿掉學號欄（姓名與負責項目保留），其餘相同。"""
     pages = pages or {}
     doc = Document()
     L.setup(doc)
@@ -67,7 +68,10 @@ def build(out, pages=None):
         p = doc.add_paragraph(); p.paragraph_format.space_after = Pt(3)
         L.add_text(p, f"{k}　{v}", 12.5)
     doc.add_paragraph()
-    L.table(doc, ["號碼", "姓名", "學號", "負責項目"], [[m[0], m[2], m[3], m[1]] for m in members], [1.5, 2.4, 3.2, 8.2], 11, ["c", "l", "l", "l"])
+    if public:
+        L.table(doc, ["號碼", "姓名", "負責項目"], [[m[0], m[2], m[1]] for m in members], [1.5, 2.8, 11.1], 11, ["c", "l", "l"])
+    else:
+        L.table(doc, ["號碼", "姓名", "學號", "負責項目"], [[m[0], m[2], m[3], m[1]] for m in members], [1.5, 2.4, 3.2, 8.2], 11, ["c", "l", "l", "l"])
     # 新節：正文
     sec = doc.add_section(WD_SECTION.NEW_PAGE)
     sec.header.is_linked_to_previous = False
@@ -520,7 +524,10 @@ def build(out, pages=None):
     # ---------- 11 分工與參考 ----------
     H1("11　分工與參考資料")
     H2("11.1　分工")
-    TABLE("分工", ["號碼", "姓名", "學號", "負責項目"], [[m[0], m[2], m[3], m[1]] for m in members], [1.5, 2.4, 3.2, 8.6], ["c", "l", "l", "l"])
+    if public:
+        TABLE("分工", ["號碼", "姓名", "負責項目"], [[m[0], m[2], m[1]] for m in members], [1.5, 2.8, 11.4], ["c", "l", "l"])
+    else:
+        TABLE("分工", ["號碼", "姓名", "學號", "負責項目"], [[m[0], m[2], m[3], m[1]] for m in members], [1.5, 2.4, 3.2, 8.6], ["c", "l", "l", "l"])
     H2("11.2　參考資料")
     P("路口實驗室的文獻編號沿用專案文件 docs/LAB-MODEL.md 的編號。標間接的是只讀到二手或摘要，標未讀全文的是只確認書目，沒有把它們當成原文引用。", indent=False)
     refs = [

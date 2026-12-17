@@ -1,4 +1,5 @@
-"""一行重產三個檔案：python3 build_all.py [--fetch] [--report-only]
+"""一行重產三個檔案：python3 build_all.py [--fetch] [--report-only] [--public]
+--public：只產公開版（期末報告無學號、使用說明無後台與錄影章節、guide.html），並複製 PDF 到 crates/dashboard/downloads/。
 --fetch：先從 controller 重讀對照實驗（只讀 GET）。順序：圖 -> docx 與 pdf（用 Word，目錄頁碼迭代到一致；Word 開著就退回 LibreOffice）-> pptx -> figures-todo.md"""
 import subprocess
 import sys
@@ -8,7 +9,7 @@ from pathlib import Path
 
 import pymupdf
 
-from common import PRIV, HERE
+from common import PRIV, PUBLIC, HERE
 import build_figures
 import build_report
 from shots import SHOTS
@@ -54,25 +55,30 @@ def word_pass(docx, pdf, js):
     return j["pages"], j["total"]
 
 
-def report_only():
-    """只產報告（docx 與 pdf），不產簡報。優先用真的 Word 排版與匯出 PDF；Word 已被使用者開著就退回 LibreOffice。"""
+def report_only(public=False):
+    """只產報告（docx 與 pdf），不產簡報。優先用真的 Word 排版與匯出 PDF；Word 已被使用者開著就退回 LibreOffice。
+    public=True：公開版（表格不含學號），輸出到 private/public/，不動原本含學號的版本。"""
     build_figures_all()
-    docx = PRIV / "SignalForge_期末報告.docx"
-    pdf = PRIV / "SignalForge_期末報告.pdf"
-    js = PRIV / "report_pages.json"
-    heads, ph = build_report.build(str(docx))
+    outdir = PUBLIC if public else PRIV
+    outdir.mkdir(parents=True, exist_ok=True)
+    suffix = "_公開版" if public else ""
+    docx = outdir / f"SignalForge_期末報告{suffix}.docx"
+    pdf = outdir / f"SignalForge_期末報告{suffix}.pdf"
+    js = outdir / "report_pages.json"
+    kw = {"public": True} if public else {}
+    heads, ph = build_report.build(str(docx), **kw)
     res = word_pass(docx, pdf, js)
     if res is None:
         print("Word 已在執行，改用 LibreOffice（排版與 Word 不同）")
-        to_pdf(docx, PRIV)
+        to_pdf(docx, outdir)
         pages, n = find_pages(pdf, heads)
-        heads, ph = build_report.build(str(docx), pages)
-        to_pdf(docx, PRIV)
+        heads, ph = build_report.build(str(docx), pages, **kw)
+        to_pdf(docx, outdir)
         print("LibreOffice 頁數", n, "版位", ph)
         return
     pages, total = res
     for _ in range(3):
-        heads, ph = build_report.build(str(docx), pages)
+        heads, ph = build_report.build(str(docx), pages, **kw)
         pages2, total = word_pass(docx, pdf, js)
         if pages2 == pages:
             break
@@ -80,7 +86,20 @@ def report_only():
     print("Word 頁數", total, "目錄頁碼與實際一致：", pages2 == pages, "版位", ph)
 
 
+def public_all():
+    """公開版全套：期末報告（無學號）、使用說明（無後台與錄影章節）docx＋pdf、guide.html，再複製進 downloads/。"""
+    report_only(public=True)
+    import build_guide
+    build_guide.main(["--public"])
+    build_guide.main(["--html"])
+    import publish_downloads
+    publish_downloads.main()
+
+
 def main():
+    if "--public" in sys.argv:
+        public_all()
+        return
     if "--report-only" in sys.argv:
         report_only()
         return

@@ -105,6 +105,17 @@ footer{margin-top:60px;padding-top:16px;border-top:2px solid var(--asphalt);colo
   .toc summary{pointer-events:none}
   body{font-size:16px}
 }
+/* 下載區塊：與頁面其他區塊同一套（粗上線、無圓角無陰影） */
+.dl{margin-top:24px;padding-top:0}
+.dl-h{margin:0 0 6px;font-size:18px;padding-top:10px;border-top:2px solid var(--asphalt)}
+.dl-list{list-style:none;margin:0;padding:0;border-bottom:1px solid var(--kerb)}
+.dl-list li{display:grid;grid-template-columns:minmax(0,1fr);gap:0 16px;padding:10px 0;border-top:1px solid var(--kerb);margin:0}
+.dl-list li:first-child{border-top:0}
+.dl-list a{font-weight:700;font-size:16px;display:inline-block;min-height:24px}
+.dl-d{color:var(--asphalt2);font-size:14px;line-height:1.6}
+.dl-m{color:var(--asphalt2);font-family:var(--num);font-size:13px;font-variant-numeric:tabular-nums}
+.dl-m:empty{display:none}
+@media (min-width:640px){.dl-list li{grid-template-columns:13em minmax(0,1fr) auto;align-items:baseline}}
 @media (prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
 @media print{.site,.toc{display:none}body{background:#fff;color:#000}}
 /* ===== 亮點與技術選型：數字、技術段落、手寫 SVG 圖表 ===== */
@@ -165,6 +176,7 @@ svg.chart .c0t{fill:var(--red)} svg.chart .c1t{fill:var(--green)}
     <a href="/">即時路況</a>
     <a href="/#/lab">路口實驗室</a>
     <a href="/docs.html" aria-current="page">技術文件</a>
+    <a href="/guide.html">使用說明</a>
     <a href="/slides/">簡報</a>
   </nav>
 </header>
@@ -202,6 +214,14 @@ svg.chart .c0t{fill:var(--red)} svg.chart .c1t{fill:var(--green)}
     <span class="badge">文件更新：2026-12-16</span>
   </div>
 </header>
+
+<section class="dl" id="downloads" aria-label="下載">
+  <h2 class="dl-h">下載</h2>
+  <ul class="dl-list">
+    <li><a id="dl-guide" href="/downloads/SignalForge-user-guide.pdf" download>使用說明（PDF）</a><span class="dl-d">怎麼操作網站：首頁、控制按鈕、路口實驗室、常見狀況。</span><span class="dl-m" data-key="user-guide"></span></li>
+    <li><a id="dl-report" href="/downloads/SignalForge-report.pdf" download>期末報告（PDF）</a><span class="dl-d">完整的系統設計、實驗方法與結果、限制與開發問題。</span><span class="dl-m" data-key="report"></span></li>
+  </ul>
+</section>
 
 <section id="highlights">
 <h2><span class="num">01</span>亮點與技術選型</h2>
@@ -921,6 +941,21 @@ dmesg | grep -i undervolt      # 核心有沒有記到供電不足</code></pre>
 </main>
 </div>
 
+<script>
+/* 下載區塊：讀 downloads/manifest.json 顯示頁數與檔案大小；讀不到就只留連結 */
+(function () {
+  fetch('/downloads/manifest.json', { cache: 'no-cache' }).then(function (r) {
+    if (!r.ok) throw 0;
+    return r.json();
+  }).then(function (m) {
+    Array.prototype.forEach.call(document.querySelectorAll('.dl-m'), function (el) {
+      var f = m[el.getAttribute('data-key')];
+      if (!f) return;
+      el.textContent = f.pages + ' 頁，' + (f.bytes / 1048576 >= 1 ? (f.bytes / 1048576).toFixed(1) + ' MB' : Math.round(f.bytes / 1024) + ' KB');
+    });
+  }).catch(function () {});
+})();
+</script>
 <script>
 (function () {
   var toc = document.getElementById('toc');

@@ -14,6 +14,10 @@
     <link data-trunk rel="tailwind-css" href="input.css" />
     <!-- 技術文件頁：原樣複製到輸出根目錄，網址 /docs.html -->
     <link data-trunk rel="copy-file" href="docs.html" />
+    <!-- 使用說明頁：由 tools/report/build_guide.py --html 產生，原樣複製到輸出根目錄，網址 /guide.html -->
+    <link data-trunk rel="copy-file" href="guide.html" />
+    <!-- 下載區的公開版 PDF 與 manifest.json（PDF 不進版控，沒有時只剩 README，建置不會失敗），網址 /downloads/ -->
+    <link data-trunk rel="copy-dir" href="downloads" />
     <!-- 期末報告簡報：整個資料夾原樣複製到輸出根目錄，網址 /slides/ -->
     <link data-trunk rel="copy-dir" href="slides" />
     <link data-trunk rel="rust" href="Cargo.toml" data-wasm-opt="z" data-wasm-opt-params="--all-features" />
