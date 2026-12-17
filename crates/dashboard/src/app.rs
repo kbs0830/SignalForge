@@ -63,10 +63,25 @@ pub fn App() -> impl IntoView {
         }
     });
 
+    // 實驗室開不開由後台決定（`LiveState.lab_open`，隨 SSE 推來）。用 Memo：只有開關真的變了才重畫，
+    // 平常每秒一筆的狀態更新不會把實驗室頁面重掛。關閉時不掛 `LabPage`，它的模擬與動畫迴圈就不會啟動；
+    // 已經在裡面的人，收到關閉狀態時 `LabPage` 被卸載（on_cleanup 停掉迴圈），換成說明。
+    let lab_open = Memo::new(move |_| sig.live.with(|l| l.as_ref().map(|s| s.lab_open)));
+    // 實驗室是在瀏覽器裡算的，不靠控制器：等了 4 秒還沒有第一筆狀態（串流連不上）就照常開放，
+    // 不讓它卡在「確認中」。收到狀態後仍以後台的開關為準。
+    let lab_wait_over = RwSignal::new(false);
+    set_timeout(move || lab_wait_over.set(true), Duration::from_secs(4));
+
     view! {
         {move || {
             (route.get() == Route::Lab)
-                .then(|| view! { <LabPage /> })
+                .then(|| match lab_open.get() {
+                    Some(true) => view! { <LabPage /> }.into_any(),
+                    Some(false) => view! { <LabClosed checking=false /> }.into_any(),
+                    // 還沒收到第一筆狀態：先不載入實驗室；等太久就照常開放
+                    None if lab_wait_over.get() => view! { <LabPage /> }.into_any(),
+                    None => view! { <LabClosed checking=true /> }.into_any(),
+                })
         }}
         <div class=move || if route.get() == Route::Lab { "hidden" } else { "min-h-dvh" }>
             <Header />
@@ -85,6 +100,55 @@ pub fn App() -> impl IntoView {
                 <ExperimentPanel />
             </main>
             <Toasts />
+        </div>
+    }
+}
+
+/// 路口實驗室被後台關閉時顯示的說明（頁首與導覽和實驗室頁一致，連結保留）。
+#[component]
+fn LabClosed(checking: bool) -> impl IntoView {
+    let (title, body) = if checking {
+        ("確認路口實驗室是否開放", "正在向控制器查詢，稍等一下。")
+    } else {
+        (
+            "路口實驗室目前關閉",
+            "由後台暫時關閉。開放後重新整理這一頁就能使用。",
+        )
+    };
+    view! {
+        <div class="min-h-dvh">
+            <header class="mx-auto max-w-[1600px] px-4 pt-3 sm:px-6 sm:pt-4">
+                <div class="flex flex-wrap items-center gap-x-2 gap-y-0 sm:gap-x-8">
+                    <div class="roadsign">
+                        <div class="roadsign-in">
+                            <h1 class="text-lead font-bold tracking-wide sm:text-head">"中正交流道 智慧號誌"</h1>
+                            <p class="num text-note leading-snug sm:tracking-wide">"SignalForge Zhongzheng Interchange"</p>
+                        </div>
+                    </div>
+                    <nav class="flex w-full flex-wrap items-center gap-x-6 lg:w-auto" aria-label="頁面">
+                        <a class="nav-link" href="#/">
+                            "即時路況"
+                        </a>
+                        <a class="nav-link" href="#/lab" aria-current="page">
+                            "路口實驗室"
+                        </a>
+                        <a class="nav-link" href="/docs.html" target="_blank" rel="noopener">
+                            "技術文件"
+                            <span class="sr-only">"（另開新分頁）"</span>
+                        </a>
+                        <a class="nav-link" href="/slides/" target="_blank" rel="noopener">
+                            "簡報"
+                            <span class="sr-only">"（另開新分頁）"</span>
+                        </a>
+                    </nav>
+                </div>
+            </header>
+            <main class="mx-auto max-w-[1600px] px-4 pb-16 pt-6 sm:px-6">
+                <section class="blk" aria-labelledby="lab-closed">
+                    <h2 id="lab-closed" class="blk-title">{title}</h2>
+                    <p class="mt-2 text-body" role="status">{body}</p>
+                </section>
+            </main>
         </div>
     }
 }

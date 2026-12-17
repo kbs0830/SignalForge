@@ -83,6 +83,7 @@ pub fn router(
         .route("/pedestrian", post(pedestrian))
         .route("/traffic", post(set_traffic))
         .route("/speed", post(set_speed))
+        .route("/reset-vehicles", post(reset_vehicles))
         .route_layer(middleware::from_fn_with_state(limiter.clone(), rate_limit));
 
     // 執行實驗：先過每 IP 限流（外層），再驗管理 token（內層），最後才解析 body
@@ -258,6 +259,12 @@ async fn ambulance(State(app): State<AppState>, Json(req): Json<AmbulanceRequest
 
 async fn pedestrian(State(app): State<AppState>) -> Response {
     control(&app, Control::Pedestrian).await
+}
+
+/// 重置車輛（沒有 body）：清掉兩個路口與連接段的車、排隊與累計統計，設定全部保留。
+/// 與其他公開控制同一組保護（每 IP 限流、後台鎖定時回 423），另有自己獨立的 20 秒冷卻。
+async fn reset_vehicles(State(app): State<AppState>) -> Response {
+    control(&app, Control::ResetVehicles).await
 }
 
 /// 倍速：`{"speed": 1|2|4|8}`，其餘值回 400。與切換智慧／固定配時同一組保護：公開控制路由的每 IP 限流、
@@ -1610,11 +1617,12 @@ mod tests {
         assert_eq!(status, StatusCode::OK);
     }
 
-    const ADMIN_PATHS: [(&str, &str); 7] = [
+    const ADMIN_PATHS: [(&str, &str); 8] = [
         ("GET", "/admin"),
         ("GET", "/admin/"),
         ("GET", "/api/admin/overview"),
         ("POST", "/api/admin/lock"),
+        ("POST", "/api/admin/lab"),
         ("POST", "/api/admin/timing"),
         ("POST", "/api/admin/sensor-outage"),
         ("POST", "/api/admin/reset"),
@@ -1795,7 +1803,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn 鎖定時公開控制回_423_解鎖後恢復() {
         let (app, _h) = live_app_with_sensor().await;
-        let public: [(&str, Option<&str>); 6] = [
+        let public: [(&str, Option<&str>); 7] = [
             ("/api/control/mode", Some(r#"{"mode":"fixed"}"#)),
             (
                 "/api/control/scenario",
@@ -1808,6 +1816,7 @@ mod tests {
             ("/api/control/pedestrian", None),
             ("/api/control/traffic", Some(TRAFFIC_OK)),
             ("/api/control/speed", Some(r#"{"speed":4}"#)),
+            ("/api/control/reset-vehicles", None),
         ];
 
         let (status, _, bytes) =
@@ -1834,9 +1843,10 @@ mod tests {
             (
                 st.cooldown.ambulance_s,
                 st.cooldown.scenario_s,
-                st.cooldown.traffic_s
+                st.cooldown.traffic_s,
+                st.cooldown.reset_vehicles_s
             ),
-            (0, 0, 0)
+            (0, 0, 0, 0)
         );
 
         // 後台自己不受鎖定影響（防連點 2 秒過後才能再按，所以這裡改打別種操作）
@@ -1856,6 +1866,81 @@ mod tests {
         // 壞的請求內容
         tokio::time::sleep(Duration::from_millis(2100)).await;
         let (status, _, bytes) = admin_post(&app, "/api/admin/lock", Some(r#"{"x":1}"#)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(api_error_of(&bytes).error, "invalid_request");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn 重置車輛端點_冷卻獨立_設定保留() {
+        let (app, _h) = live_app_with_sensor().await;
+        let (status, _, _) =
+            post_json(&app, "/api/control/mode", Some(r#"{"mode":"fixed"}"#)).await;
+        assert_eq!(status, StatusCode::OK);
+        let (status, _, _) = post_json(&app, "/api/control/traffic", Some(TRAFFIC_OK)).await;
+        assert_eq!(status, StatusCode::OK);
+        let before = live_state(&app).await;
+
+        let (status, _, bytes) = post_json(&app, "/api/control/reset-vehicles", None).await;
+        assert_eq!(status, StatusCode::OK);
+        let ok: ControlOk = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(ok.message, "路口已重置：車輛清空，設定不變");
+        let st = live_state(&app).await;
+        assert_eq!(st.mode, before.mode);
+        assert_eq!(st.layout, before.layout);
+        assert_eq!(st.traffic_desired, before.traffic_desired);
+        assert_eq!(st.timing, before.timing);
+        assert_eq!(st.cooldown.reset_vehicles_s, 20);
+        assert_eq!(st.cooldown.reset_s, 0);
+        // 自己的冷卻：再按回 429；別的控制不受影響
+        let (status, headers, bytes) = post_json(&app, "/api/control/reset-vehicles", None).await;
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(api_error_of(&bytes).error, "cooldown");
+        assert!(headers.contains_key(header::RETRY_AFTER));
+        let (status, _, _) = post_json(
+            &app,
+            "/api/control/scenario",
+            Some(r#"{"scenario":"surge"}"#),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn 實驗室開關端點_預設開放_後台切換_防連點() {
+        let (app, _h) = live_app_with_sensor().await;
+        assert!(live_state(&app).await.lab_open, "預設開放");
+        let overview = || async {
+            let (_, _, body) = send(&app, local_req("GET", "/api/admin/overview", None)).await;
+            serde_json::from_slice::<serde_json::Value>(&body).unwrap()
+        };
+        assert_eq!(overview().await["engine"]["lab_open"], true);
+
+        let (status, _, bytes) =
+            admin_post(&app, "/api/admin/lab", Some(r#"{"open":false}"#)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            serde_json::from_slice::<ControlOk>(&bytes).unwrap().message,
+            "路口實驗室已關閉"
+        );
+        assert!(!live_state(&app).await.lab_open);
+        assert_eq!(overview().await["engine"]["lab_open"], false);
+        // 公開控制不受影響（它與鎖定是兩個旗標）
+        let (status, _, _) =
+            post_json(&app, "/api/control/mode", Some(r#"{"mode":"fixed"}"#)).await;
+        assert_eq!(status, StatusCode::OK);
+
+        // 2 秒防連點
+        let (status, _, bytes) = admin_post(&app, "/api/admin/lab", Some(r#"{"open":true}"#)).await;
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(api_error_of(&bytes).error, "too_fast");
+        tokio::time::sleep(Duration::from_millis(2100)).await;
+        let (status, _, _) = admin_post(&app, "/api/admin/lab", Some(r#"{"open":true}"#)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(live_state(&app).await.lab_open);
+
+        // 壞的請求內容
+        tokio::time::sleep(Duration::from_millis(2100)).await;
+        let (status, _, bytes) = admin_post(&app, "/api/admin/lab", Some(r#"{"x":1}"#)).await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
         assert_eq!(api_error_of(&bytes).error, "invalid_request");
     }

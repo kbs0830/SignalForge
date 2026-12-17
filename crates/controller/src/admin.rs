@@ -5,6 +5,7 @@
 //!
 //! - `GET /api/admin/overview`：桌機主機數值、Pi 數值（經 CoAP 回報）、controller 內部統計、登入身分。
 //! - `POST /api/admin/lock`：鎖定或解鎖公開的控制端點（鎖定時公開端點回 423）。
+//! - `POST /api/admin/lab`：開放或關閉路口實驗室頁面（`{"open": true|false}`，預設開放）。
 //! - `POST /api/admin/timing`、`/sensor-outage`、`/reset`：從公開端點搬過來的管理操作。
 //! - `POST /api/admin/experiments/run`：跑對照實驗（後台身分驗過就能跑，不需管理 token）。
 //! - `GET /api/admin/audit?limit=N`：最新 N 筆（預設 50、上限 200）登入與操作紀錄，新的在前。
@@ -137,6 +138,7 @@ where
         .route("/admin/", get(page))
         .route("/api/admin/overview", get(overview))
         .route("/api/admin/lock", post(set_lock))
+        .route("/api/admin/lab", post(set_lab))
         .route("/api/admin/timing", post(set_timing))
         .route("/api/admin/sensor-outage", post(sensor_outage))
         .route("/api/admin/reset", post(reset))
@@ -372,6 +374,32 @@ async fn set_lock(
         st.audit.action(&identity, &headers, what);
     }
     resp
+}
+
+#[derive(Debug, Deserialize)]
+struct LabRequest {
+    open: bool,
+}
+
+/// 開放或關閉路口實驗室頁面（前端依 `LiveState.lab_open` 切換；預設開放，重啟後也是開放）。
+async fn set_lab(
+    State(st): State<Arc<AdminState>>,
+    Extension(identity): Extension<AdminIdentity>,
+    body: Result<Json<LabRequest>, JsonRejection>,
+) -> Response {
+    let Json(req) = match body {
+        Ok(b) => b,
+        Err(e) => return bad_body("需要 {\"open\": true|false}", &e),
+    };
+    if let Err(r) = st.debounce("lab") {
+        return r;
+    }
+    tracing::info!(
+        who = identity_view(&identity).kind,
+        open = req.open,
+        "後台：路口實驗室"
+    );
+    control_result(st.engine.control_admin(Control::SetLabOpen(req.open)).await)
 }
 
 async fn set_timing(
