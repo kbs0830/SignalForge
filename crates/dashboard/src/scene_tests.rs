@@ -3390,3 +3390,76 @@ fn 長跑_畫面車數不脫離後端_三十二倍速() {
         );
     }
 }
+
+// ---------------------------------------------------------------- 隊首車前面不可以空一大段
+
+/// W 路口某來向某車道上，站著不動、而且前面空了一大段（離前一台或停止線超過 `gap` px）的車的離線距離。
+/// 車道上的車 ＝ 排隊車，加上已放行但還停在線前的駛離車（紅燈被擋住的）。
+fn standing_after_hole(s: &Scene, arm: Arm, lane: usize, gap: f64) -> Vec<f64> {
+    let mut ss: Vec<(f64, f64)> = Vec::new();
+    if let Some(ix) = s.lane_ix(Junction::W, arm, lane) {
+        ss.extend(s.lanes[ix].cars.iter().map(|c| (c.s, c.v)));
+    }
+    for m in &s.movers {
+        if let Mode::Depart {
+            path, dist, rot, ..
+        } = &m.mode
+            && !*rot
+            && path.key / 10_000 == arm.index() as u32
+            && (path.key / 1000) % 10 == lane as u32
+            && *dist < SLOT0 - 12.0 + 14.0
+        {
+            ss.push((SLOT0 - *dist, m.v));
+        }
+    }
+    ss.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut out = Vec::new();
+    let mut prev = SLOT0;
+    for (pos, v) in ss {
+        if pos - prev > gap && v < 0.5 {
+            out.push(pos);
+        }
+        prev = pos;
+    }
+    out
+}
+
+/// 下匝道三條車道、平面側車道：隊首車（或停在線前的車）站著不動，前面卻空了 60 px 以上
+/// （2.6 個車位）——使用者看到的「停等區一片空白、車不往前補到停止線」。
+/// 原因：彎道上鄰車道那排停著的駛離車，垂直距離縮到小於車寬，被誤認成自己車道的前車。
+#[test]
+fn 站著不動的車前面不會空一大段_下匝道與平面側車道() {
+    for seed in [20_261_222u64, 7] {
+        let mut be = Backend::new(seed, Scenario::PeakAsymmetric);
+        let mut s = Scene::new();
+        let (mut holes, mut first) = (0usize, String::new());
+        for sec in 0..900u32 {
+            let st = be.step();
+            s.on_state(&st, f64::from(sec) * 1000.0, sec == 0);
+            for _ in 0..15 {
+                s.advance(1.0 / 60.0, 4.0);
+            }
+            if sec < 120 {
+                continue;
+            }
+            for (arm, n) in [(Arm::OffRamp, 3), (Arm::Frontage, 4)] {
+                for lane in 0..n {
+                    let h = standing_after_hole(&s, arm, lane, 60.0);
+                    if !h.is_empty() {
+                        holes += 1;
+                        if first.is_empty() {
+                            first = format!("種子 {seed} t={sec} {arm:?} 車道 {lane} 離線 {h:?}");
+                        }
+                    }
+                }
+            }
+        }
+        eprintln!("HOLES 種子 {seed}: {holes} 筆 {first}");
+        // 修好之前 800 筆以上（約 13％ 的車道取樣）；修好之後剩下綠燈剛起步、右轉併入讓行造成的瞬間空隙
+        // （每筆只有一兩秒），不到 1％
+        assert!(
+            holes <= 20,
+            "站著不動的車前面空了一大段：{first}（共 {holes} 筆）"
+        );
+    }
+}
