@@ -9,8 +9,10 @@ use signalforge_shared::lab::compare::Scenario;
 use signalforge_shared::lab::curb::{CURB_DWELL_S, CURB_PER_HOUR, curb_junction};
 
 use super::conclusion::f1;
+use super::gap::{Gap, MIN_PASSED, MIN_T_S};
 use super::headline::Claim;
 use super::pairs::Side;
+use super::runtime::SideLive;
 use super::topics::{PairCfg, Topic, pair_claim, pair_scenarios};
 
 pub const PRESET_ID: &str = "curb_bay";
@@ -33,6 +35,61 @@ const CFG: PairCfg = PairCfg {
     notes,
     level_extra,
 };
+
+/// 畫面上的「目前差距」句：以到目前為止被臨停車擋住的車數為主，平均等待照實說（差不多就說差不多）。
+/// 數字都是這次模擬到現在的實際計數，沒有寫死。
+pub fn live_sentence(name_a: &str, name_b: &str, a: &SideLive, b: &SideLive, t_s: f64) -> Gap {
+    if t_s < MIN_T_S || a.passed < MIN_PASSED || b.passed < MIN_PASSED {
+        return Gap {
+            text: "資料還不夠，再跑一會兒才有意義。".to_string(),
+            flat: false,
+        };
+    }
+    let dd = a.delay_s - b.delay_s; // 正：A 等比較久
+    let delay_diff = dd.abs() > (a.delay_s.max(b.delay_s) * 0.08).max(1.0);
+    let wait = if delay_diff {
+        let win = if dd < 0.0 { name_a } else { name_b };
+        format!("平均等待：{win}少等 {:.1} 秒", dd.abs())
+    } else {
+        "平均等待兩邊差不多".to_string()
+    };
+    // 被擋住的車數差 2 輛以上才算有差（次數小，差 1 輛是雜訊）
+    let blocked_diff = a.curb_blocked.abs_diff(b.curb_blocked) >= 2;
+    let text = if blocked_diff {
+        let (more, less, nm, nl, bypass) = if a.curb_blocked > b.curb_blocked {
+            (
+                name_a,
+                name_b,
+                a.curb_blocked,
+                b.curb_blocked,
+                a.curb_bypass,
+            )
+        } else {
+            (
+                name_b,
+                name_a,
+                b.curb_blocked,
+                a.curb_blocked,
+                b.curb_bypass,
+            )
+        };
+        let by = if bypass > 0 {
+            format!("（其中 {bypass} 輛換車道繞過）")
+        } else {
+            String::new()
+        };
+        format!("到目前為止，{more}擋住了 {nm} 輛車{by}；{less}擋住 {nl} 輛。{wait}。")
+    } else {
+        format!(
+            "到目前為止，被臨停車擋住的車兩邊差不多（{name_a} {} 輛、{name_b} {} 輛）。{wait}。",
+            a.curb_blocked, b.curb_blocked
+        )
+    };
+    Gap {
+        text,
+        flat: !blocked_diff && !delay_diff,
+    }
+}
 
 fn side(label: &str, bay: bool) -> Side {
     let (mut map, demand) = curb_junction(bay);
@@ -97,6 +154,59 @@ mod tests {
     use crate::lab::pairs::{build_preset, total_vph};
     use crate::lab::topics::{LEVELS, name_of};
     use signalforge_shared::lab::LabSim;
+
+    fn live(passed: u32, delay: f64, blocked: u32, bypass: u32) -> SideLive {
+        SideLive {
+            passed,
+            delay_s: delay,
+            curb_blocked: blocked,
+            curb_bypass: bypass,
+            ..SideLive::default()
+        }
+    }
+
+    #[test]
+    fn 畫面結論句數字照實填() {
+        let (a, b) = (LABEL_DIRECT, LABEL_BAY);
+        // 資料不夠
+        assert!(
+            live_sentence(a, b, &live(10, 5.0, 3, 1), &live(30, 5.0, 0, 0), 100.0)
+                .text
+                .contains("資料還不夠")
+        );
+        assert!(
+            live_sentence(a, b, &live(30, 5.0, 3, 1), &live(30, 5.0, 0, 0), 30.0)
+                .text
+                .contains("資料還不夠")
+        );
+        // 直接停擋得比較多、平均等待差不多
+        let g = live_sentence(a, b, &live(80, 20.0, 9, 4), &live(80, 20.4, 2, 0), 300.0);
+        assert_eq!(
+            g.text,
+            "到目前為止，直接停在車道上擋住了 9 輛車（其中 4 輛換車道繞過）；停進避車灣擋住 2 輛。平均等待兩邊差不多。"
+        );
+        assert!(!g.flat);
+        // 被擋車數差不多
+        let g = live_sentence(a, b, &live(80, 20.0, 3, 1), &live(80, 20.5, 2, 0), 300.0);
+        assert!(
+            g.text
+                .contains("兩邊差不多（直接停在車道上 3 輛、停進避車灣 2 輛）"),
+            "{}",
+            g.text
+        );
+        assert!(g.text.ends_with("平均等待兩邊差不多。"));
+        assert!(g.flat);
+        // 平均等待明顯不同：照實說哪邊少等
+        let g = live_sentence(a, b, &live(80, 30.0, 6, 2), &live(80, 20.0, 1, 0), 300.0);
+        assert!(
+            g.text.contains("平均等待：停進避車灣少等 10.0 秒"),
+            "{}",
+            g.text
+        );
+        // 避車灣擋得比較多（例如前一輛還占著灣）：照實說避車灣擋得多
+        let g = live_sentence(a, b, &live(80, 20.0, 1, 0), &live(80, 20.0, 5, 3), 300.0);
+        assert!(g.text.starts_with("到目前為止，停進避車灣擋住了 5 輛車（其中 3 輛換車道繞過）；直接停在車道上擋住 1 輛。"), "{}", g.text);
+    }
 
     #[test]
     fn 兩邊同路口同車流只差停在哪裡() {

@@ -461,6 +461,12 @@ fn SideView(ctl: SimCtl, idx: usize) -> impl IntoView {
             (Focus::Moto, 1) => ("機車平均延滯", "秒"),
             (Focus::Moto, 2) => ("機車排隊", "輛"),
             (Focus::Moto, _) => ("涉機車衝突", "次"),
+            (Focus::Curb, 0) => ("已通過", "輛"),
+            (Focus::Curb, 1) => ("平均延滯", "秒"),
+            (Focus::Curb, 2) => ("目前排隊", "輛"),
+            (Focus::Curb, 3) => ("完成臨停", "次"),
+            (Focus::Curb, 4) => ("被擋住的車", "輛"),
+            (Focus::Curb, _) => ("換道繞過", "次"),
         };
         let val = move |s: &SideLive| match (focus, n) {
             (Focus::All, 0) => s.passed.to_string(),
@@ -471,6 +477,12 @@ fn SideView(ctl: SimCtl, idx: usize) -> impl IntoView {
             (Focus::Moto, 1) => format!("{:.1}", s.moto_delay_s),
             (Focus::Moto, 2) => s.moto_queue.to_string(),
             (Focus::Moto, _) => s.moto_conflicts.to_string(),
+            (Focus::Curb, 0) => s.passed.to_string(),
+            (Focus::Curb, 1) => format!("{:.1}", s.delay_s),
+            (Focus::Curb, 2) => s.queue.to_string(),
+            (Focus::Curb, 3) => s.curb_stops.to_string(),
+            (Focus::Curb, 4) => s.curb_blocked.to_string(),
+            (Focus::Curb, _) => s.curb_bypass.to_string(),
         };
         view! {
             <div class="kpi">
@@ -501,7 +513,10 @@ fn SideView(ctl: SimCtl, idx: usize) -> impl IntoView {
                 ></canvas>
             </div>
             <div class="mt-2 grid grid-cols-2 gap-x-4 gap-y-2 sm:grid-cols-4">
-                {move || (0..4).map(kpi).collect_view()}
+                {move || {
+                    let n = if ctl.titles.with(|t| t.focus) == Focus::Curb { 6 } else { 4 };
+                    (0..n).map(kpi).collect_view()
+                }}
             </div>
             {move || {
                 let n = ctl.live.with(|l| l.as_ref().map_or(0, |l| side_of(l, idx).forced));
@@ -525,6 +540,14 @@ fn SideView(ctl: SimCtl, idx: usize) -> impl IntoView {
 fn GapStrip(ctl: SimCtl) -> impl IntoView {
     let gap = move || {
         let t = ctl.titles.get();
+        if t.focus == Focus::Curb {
+            let (live_t, a, b) = ctl.live.with(|l| {
+                l.map_or((0.0, SideLive::default(), SideLive::default()), |l| {
+                    (l.t, l.a, l.b)
+                })
+            });
+            return super::curb::live_sentence(&t.names[0], &t.names[1], &a, &b, live_t);
+        }
         let (live_t, a, b) = ctl.live.with(|l| {
             l.map_or((0.0, Tally::default(), Tally::default()), |l| {
                 (l.t, l.a.tally(t.focus), l.b.tally(t.focus))

@@ -161,13 +161,17 @@ pub struct SideLive {
     pub moto_conflicts: u32,
     /// 這次模擬裡，因為互相等待太久、由模型放行的車數（本專題的假設）。
     pub forced: u32,
+    /// 路邊臨停題目：到目前為止完成的臨停次數、被臨停車擋住的車數、換車道繞過的次數（其他題目是 0）。
+    pub curb_stops: u32,
+    pub curb_blocked: u32,
+    pub curb_bypass: u32,
 }
 
 impl SideLive {
     /// 差距句用的累計數字：機車那一組只算機車。
     pub fn tally(&self, focus: Focus) -> Tally {
         match focus {
-            Focus::All => Tally {
+            Focus::All | Focus::Curb => Tally {
                 passed: self.passed,
                 delay_s: self.delay_s,
                 conflicts: self.conflicts,
@@ -439,6 +443,9 @@ impl SimCtl {
                             .count(),
                         moto_conflicts: fr.conflicts_by_kind[1],
                         forced: o.sim.forced_released(),
+                        curb_stops: m.curb_stops as u32,
+                        curb_blocked: m.blocked_by_stop as u32,
+                        curb_bypass: m.bypass_changes as u32,
                     }
                 };
                 let live = Live {
