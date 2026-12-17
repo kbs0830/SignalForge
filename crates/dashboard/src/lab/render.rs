@@ -377,6 +377,12 @@ impl RScene {
                     ctx.set_line_width(0.15);
                     ctx.stroke();
                 }
+                ZoneKind::RingWeave => {
+                    // 一般雙車道圓環：模型讓內側車道的車切到外側車道的位置（示意）
+                    poly_path(ctx, &z.poly);
+                    ctx.set_fill_style_str("rgba(244,180,0,0.22)");
+                    ctx.fill();
+                }
                 ZoneKind::Island | ZoneKind::CornerIsland | ZoneKind::CentralIsland => {
                     poly_path(ctx, &z.poly);
                     ctx.set_fill_style_str(GRASS);
@@ -430,6 +436,17 @@ impl RScene {
                     trace(ctx, &l.pts);
                     ctx.stroke();
                     dash(ctx, &[]);
+                }
+                LineKind::RaisedDivider => {
+                    // 渦輪式圓環的實體車道分隔：白邊、灰心的矮緣石（示意）
+                    ctx.set_stroke_style_str(PAINT);
+                    ctx.set_line_width(0.9);
+                    trace(ctx, &l.pts);
+                    ctx.stroke();
+                    ctx.set_stroke_style_str(KERB);
+                    ctx.set_line_width(0.6);
+                    trace(ctx, &l.pts);
+                    ctx.stroke();
                 }
                 LineKind::LaneSolid | LineKind::Edge | LineKind::FlushEdge => {
                     ctx.set_stroke_style_str(PAINT);

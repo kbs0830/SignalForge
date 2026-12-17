@@ -144,6 +144,12 @@ pub const CURB_R: f64 = 6.0;
 pub const NO_LANE_CHANGE_M: f64 = 30.0;
 /// 車道指向箭頭離停止線的距離（m）。模型假設。
 pub const ARROW_DIST_M: f64 = 12.0;
+/// 圓環畫面：進環與環內換道時，從上一段車道平順換到這一段車道所用的長度（m）。純顯示，不影響模擬。
+pub const RING_BLEND_M: f64 = 8.0;
+/// 渦輪式圓環的實體車道分隔（示意）：進口、出口各畫多長（m），與進口預告箭頭離停止線的距離（m）。模型假設。
+pub const TURBO_DIVIDER_IN_M: f64 = 30.0;
+pub const TURBO_DIVIDER_OUT_M: f64 = 20.0;
+pub const TURBO_ARROW_FAR_M: f64 = 40.0;
 /// 畫面預設視角：路口中心往四周各取的距離（m）。
 pub const FOCUS_R_M: f64 = 60.0;
 
@@ -178,6 +184,10 @@ pub const BAY_EXIT_TAPER_M: f64 = 10.0;
 /// 從避車灣匯回車道：車道上最近的後車，車頭離臨停車車尾至少 `BAY_MERGE_MIN_M` 加上 `BAY_MERGE_T_S` 秒的車程；
 /// 前方在車長範圍內也不能有車。
 pub const BAY_MERGE_MIN_M: f64 = 8.0;
+/// 避車灣一格的長度（公尺）：車長 4.5 加前後各約 1.25 的間隙。本專題假設。
+pub const BAY_SLOT_M: f64 = 7.0;
+/// 灣內的車停留結束後，等不到空檔超過這個秒數，車道上後面的車會減速讓它進來（禮讓）。本專題假設。
+pub const BAY_YIELD_AFTER_S: f64 = 3.0;
 pub const BAY_MERGE_T_S: f64 = 1.5;
 /// 被臨停車擋住的車換到旁邊車道繞過：前方車與自己車頭的距離至少 `LANE_CHANGE_AHEAD_M`（再加相對速度 1 秒），
 /// 後車車頭離自己車尾至少 `LANE_CHANGE_BEHIND_M` 加後車 1 秒的車程。

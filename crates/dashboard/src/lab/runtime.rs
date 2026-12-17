@@ -165,13 +165,26 @@ pub struct SideLive {
     pub curb_stops: u32,
     pub curb_blocked: u32,
     pub curb_bypass: u32,
+    /// 被臨停車擋住的車在連鎖裡停滯的車輛秒數（總和）。
+    pub curb_blocked_wait_s: f64,
+    /// 圓環題目：到目前為止環道內換車道的次數（其他題目是 0）。
+    pub ring_changes: u32,
 }
 
 impl SideLive {
+    /// 被臨停車擋住的車，平均在臨停車後面停滯幾秒（沒有被擋住的車就是 0）。
+    pub fn curb_blocked_mean_wait(&self) -> f64 {
+        if self.curb_blocked == 0 {
+            0.0
+        } else {
+            self.curb_blocked_wait_s / f64::from(self.curb_blocked)
+        }
+    }
+
     /// 差距句用的累計數字：機車那一組只算機車。
     pub fn tally(&self, focus: Focus) -> Tally {
         match focus {
-            Focus::All | Focus::Curb => Tally {
+            Focus::All | Focus::Curb | Focus::Ring => Tally {
                 passed: self.passed,
                 delay_s: self.delay_s,
                 conflicts: self.conflicts,
@@ -446,6 +459,8 @@ impl SimCtl {
                         curb_stops: m.curb_stops as u32,
                         curb_blocked: m.blocked_by_stop as u32,
                         curb_bypass: m.bypass_changes as u32,
+                        curb_blocked_wait_s: m.blocked_wait_s,
+                        ring_changes: m.ring_changes as u32,
                     }
                 };
                 let live = Live {

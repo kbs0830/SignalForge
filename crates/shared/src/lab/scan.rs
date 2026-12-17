@@ -235,7 +235,12 @@ pub fn scan_map(map: &LabMap, demand: &super::map::Demand, seed: u64, dur: f64) 
             last_fin_count = snap.finished;
             last_finish = t;
         }
-        if !s.veh.is_empty() && t - last_finish > 60.0 && reported.insert((5, 0)) {
+        // 開頭那段場內是空的、第一批車還在路上或在等第一個綠燈（週期長的號誌可超過 60 秒），不算死結
+        if !s.veh.is_empty()
+            && t > no_pass_limit
+            && t - last_finish > 60.0
+            && reported.insert((5, 0))
+        {
             rep.deadlock.push(format!(
                 "t={t:.1} 場內 {} 台但 60 秒沒有車離開",
                 s.veh.len()

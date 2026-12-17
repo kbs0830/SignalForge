@@ -4,7 +4,7 @@
 
 use signalforge_shared::lab::Demand;
 use signalforge_shared::lab::map::{
-    ControlKind, LabMap, LeftPhasing, MapSpec, SignalCfg, Timing, templates,
+    ControlKind, Facility, LabMap, LeftPhasing, MapSpec, SignalCfg, Timing, templates,
 };
 
 /// 兩邊用同一個種子：只是示範用的一組車流，結論另外用 5 個固定種子算。
@@ -12,7 +12,7 @@ pub const LIVE_SEED: u64 = 1;
 
 /// 車流量可以調的範圍與一格（百分比，100＝模板的流量）。範圍與一格都是介面的設計，不是實測。
 pub const FLOW_MIN_PCT: u32 = 30;
-pub const FLOW_MAX_PCT: u32 = 300;
+pub const FLOW_MAX_PCT: u32 = 200;
 pub const FLOW_STEP_PCT: u32 = 10;
 /// 單一進口流量的上限（veh/h），與 `Demand::validate` 一致；倍率乘上去超過就封頂，兩邊同樣處理。
 pub const MAX_ENTRY_VPH: f64 = 4000.0;
@@ -120,6 +120,8 @@ pub enum Focus {
     Moto,
     /// 路邊臨停：數字列加上「被擋住的車」「換道繞過」，差距句以被臨停車擋住的車數為主。
     Curb,
+    /// 圓環（一般 對 渦輪式）：數字列的最後一格是「環內換道」次數（模型量得到的，取代衝突，因為圓環內的併入與交織不算衝突點）。
+    Ring,
 }
 
 /// 一個預設的比較組。
@@ -140,14 +142,14 @@ pub const PRESETS: &[Preset] = &[
     Preset {
         id: "timing",
         label: "智慧號誌：固定配時 對 智慧配時",
-        blurb: "固定配時：綠燈秒數照表走。智慧配時（感應式）：依車流偵測延長或縮短綠燈。這裡的車流是對稱的，智慧配時不一定比較好。",
+        blurb: "固定配時：綠燈秒數依車流算好、照表走。智慧配時（感應式）：依車流偵測延長或縮短綠燈，綠燈最長 45 秒。兩邊都是保護式左轉（左轉車有自己的綠燈）、同一組車流。車流是四個進口對稱的，智慧配時不一定比較好；平常流量以上固定配時反而等得比較少，只有左轉那一群是感應式比較好（docs/LAB-MODEL.md §16）。",
         focus: Focus::All,
         why_flat: "",
     },
     Preset {
         id: super::curb::PRESET_ID,
         label: "路邊臨停：直接停在車道上 對 停進避車灣",
-        blurb: "幹道每個方向兩條直行車道加一條左轉專用道、通過一個紅綠燈路口；其中一個進口的路邊有個臨停點，計程車、公車、送貨車會停下來上下客。左邊：直接停在外側車道上，後面的車等它走、或換到旁邊車道繞過去；右邊：停進避車灣，不占車道，但離開時要等車道上有夠大的空檔才匯得回去。臨停的頻率（每小時 60 次）與停留秒數（20 秒）是本專題的假設、沒有出處；被擋住的車換車道的條件也是本專題的簡化，畫面只是示意。",
+        blurb: "幹道每個方向只有一條直行車道，加一條偏心式左轉專用道、保護式左轉時相（左轉車有自己的綠燈），通過一個紅綠燈路口；其中一個進口的路邊有個臨停點，計程車、公車、送貨車會停下來上下客。左邊：直接停在車道上，後面的直行車繞不過去，只能等它走；右邊：停進有 3 格的避車灣，不占車道，離開時要等車道上有夠大的空檔才匯得回去。臨停的頻率（每小時 60 次）、停留秒數（20 秒）與避車灣格數都是本專題的假設、沒有出處；畫面上進出避車灣只是示意。",
         focus: Focus::Curb,
         why_flat: "",
     },
@@ -161,8 +163,8 @@ pub const PRESETS: &[Preset] = &[
     Preset {
         id: super::ring::PRESET_ID,
         label: "圓環：一般 對 渦輪式",
-        blurb: "同樣的雙車道圓環（四個來向、每個來向 500 veh/h）：左邊是一般圓環，右邊是渦輪式——進口車道就決定要上哪一條環道車道，環道內不換車道。看等待與排隊差多少；模型不把環道內的併入算成衝突，所以衝突次數看不出差別。",
-        focus: Focus::All,
+        blurb: "同樣的雙車道圓環（四個來向、每個來向 500 veh/h）：左邊是一般圓環，右邊是渦輪式。渦輪式好在：進環前就選好車道（進口車道決定環道車道）、環內不換道（兩條環道之間是實體分隔）、出口不必穿過外側車道（不交織）；一般圓環的內側車道要出環時得切到外側車道。模型量得到的是等待、排隊與「環內換道」次數（一般圓環有、渦輪式沒有）；畫面上的實體分隔線、進口預告箭頭、琥珀色的換道位置只是示意，沒有畫螺旋（模型的環道車道是同心圓）。模型不把環道內的併入與交織算成衝突，所以不比衝突。",
+        focus: Focus::Ring,
         why_flat: "",
     },
     Preset {
@@ -268,6 +270,11 @@ fn signal_base() -> MapSpec {
         left_lanes: 1,
         major_vph: 500.0,
         minor_vph: 500.0,
+        // 路口要對齊：對向兩端同一條直線、直行車道正對（畫面用，不改車流規則）
+        facility: Facility {
+            aligned_median: true,
+            ..Facility::default()
+        },
         ..MapSpec::default()
     }
 }
@@ -452,7 +459,7 @@ mod tests {
 
     #[test]
     fn 車流量百分比的範圍與一格() {
-        assert_eq!((FLOW_MIN_PCT, FLOW_MAX_PCT, FLOW_STEP_PCT), (30, 300, 10));
+        assert_eq!((FLOW_MIN_PCT, FLOW_MAX_PCT, FLOW_STEP_PCT), (30, 200, 10));
         // 三顆預設鈕就是 50／100／130，倍率與原本的 ×0.5／×1.0／×1.3 逐位相同
         assert_eq!(Peak::ALL.map(Peak::pct), [50, 100, 130]);
         assert_eq!(pct_factor(50), 0.5);
@@ -469,10 +476,10 @@ mod tests {
             p = step_pct(p, true);
             n += 1;
         }
-        assert_eq!(n, 27, "30% 到 300% 共 27 格");
+        assert_eq!(n, 17, "30% 到 200% 共 17 格");
         // 超出範圍或沒對齊的值會被拉回
         assert_eq!(clamp_pct(0), 30);
-        assert_eq!(clamp_pct(999), 300);
+        assert_eq!(clamp_pct(999), 200);
         assert_eq!(clamp_pct(133), 130);
     }
 
@@ -514,10 +521,10 @@ mod tests {
         assert_eq!(s.flows[1].veh_per_hour, d.flows[1].veh_per_hour * 3.0);
     }
 
-    /// 車流量調到 300% 時，每個比較組的兩邊都能一直跑、同車道的車不重疊、沒有人跑出路外：
+    /// 車流量調到上限 200% 時，每個比較組的兩邊都能一直跑、同車道的車不重疊、沒有人跑出路外：
     /// 超出容量的車排在入口外（模擬內部的等候佇列，不畫、不佔路），場內的車照跟車規則排隊。
     #[test]
-    fn 三倍流量下車不疊在一起也不跑出路外() {
+    fn 流量上限下車不疊在一起也不跑出路外() {
         for id in PRESETS.iter().map(|p| p.id).filter(|i| *i != "custom") {
             let (a, b) = build_preset(id).unwrap();
             for s in [a, b] {
@@ -582,6 +589,36 @@ mod tests {
                         }
                     }
                 }
+            }
+        }
+    }
+
+    /// 階段二前後對照用：每個預設組兩邊，100% 流量、種子 1–5、600 秒的平均。
+    #[test]
+    #[ignore]
+    fn zz_p2_numbers() {
+        for id in PRESETS.iter().map(|p| p.id).filter(|id| *id != "custom") {
+            let (a, b) = build_preset(id).unwrap();
+            for s in [&a, &b] {
+                let (mut d, mut f, mut q, mut c, mut md, mut mn, mut mq, mut mc) =
+                    (0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+                for seed in 1..=5 {
+                    let mut sim = LabSim::new(&s.map, &s.demand, seed).unwrap();
+                    sim.run(600.0);
+                    let m = sim.metrics();
+                    d += m.mean_delay_s / 5.0;
+                    f += m.finished / 5.0;
+                    q += m.max_queue_veh / 5.0;
+                    c += m.conflicts / 5.0;
+                    md += m.delay_moto_s / 5.0;
+                    mn += m.n_moto / 5.0;
+                    mq += 0.0 * m.max_queue_veh;
+                    mc += m.conflicts_moto / 5.0;
+                }
+                println!(
+                    "P2 {id} [{}] 等待 {d:.1} 通過 {f:.0} 最長排隊 {q:.1} 衝突 {c:.1} | 機車 {mn:.0} 輛 延滯 {md:.1} 排隊 {mq:.1} 衝突 {mc:.1}",
+                    s.label
+                );
             }
         }
     }
