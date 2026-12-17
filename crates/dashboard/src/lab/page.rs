@@ -6,7 +6,6 @@
 use std::cell::Cell;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
 
 use leptos::prelude::*;
 use signalforge_shared::lab::ScenarioResult;
@@ -15,11 +14,11 @@ use super::compare_ui::{ComparePanel, LimitsList, SourcesList};
 use super::fields::CiteBox;
 use super::form_ui::CustomForm;
 use super::gap::{Tally, gap_sentence};
-use super::headline::{Claim, headline, headline_scenarios};
+use super::headline::Claim;
 use super::oplog;
 use super::pairs::{
-    FLOW_MAX_PCT, FLOW_MIN_PCT, FLOW_STEP_PCT, Focus, PRESETS, Peak, TPL_GROUPS, pct_factor,
-    preset, step_pct, template_label,
+    FLOW_MAX_PCT, FLOW_MIN_PCT, FLOW_STEP_PCT, Focus, PRESETS, Peak, TPL_GROUPS, preset, step_pct,
+    template_label,
 };
 use super::runner::{AliveSv, Cmp, run_scenarios};
 use super::runtime::{Live, SideLive, SimCtl, drop_sim};
@@ -66,8 +65,6 @@ pub fn LabPage() -> impl IntoView {
     let ctl = SimCtl::new();
     oplog::init();
     let results: RwSignal<Vec<ScenarioResult>> = RwSignal::new(Vec::new());
-    let head_status = RwSignal::new(Cmp::Idle);
-    let head_alive: AliveSv = StoredValue::new_local(Arc::new(AtomicBool::new(true)));
     // 各題目自己的結論：選到那一題才算（5 個種子 × 3 個流量檔 × 2 邊），算過的留著
     let topic_states: Vec<TopicState> = TOPICS
         .iter()
@@ -85,7 +82,6 @@ pub fn LabPage() -> impl IntoView {
         let a = alive.clone();
         on_cleanup(move || {
             a.store(false, Ordering::Relaxed);
-            let _ = head_alive.try_with_value(|h| h.store(false, Ordering::Relaxed));
             for st in &topic_states_cleanup {
                 let _ = st
                     .alive
@@ -96,12 +92,6 @@ pub fn LabPage() -> impl IntoView {
     }
     ctl.select();
     ctl.start_loop(alive);
-
-    // 結論：頁面畫出來之後自動在背景算（分批，不卡動畫）
-    set_timeout(
-        move || run_scenarios(headline_scenarios(), results, head_status, head_alive),
-        Duration::from_millis(400),
-    );
 
     // 選到有自己結論的題目時才在背景算（每題只算一次；算過的情境會略過）
     for st in topic_states.clone() {
@@ -149,7 +139,6 @@ pub fn LabPage() -> impl IntoView {
                         <LegendLine ctl=ctl />
                     </div>
                 </section>
-                <Conclusion results=results status=head_status flow_pct=ctl.flow_pct />
                 {move || {
                     let id = ctl.preset.get();
                     topic_states
@@ -642,75 +631,6 @@ fn LegendLine(ctl: SimCtl) -> impl IntoView {
 }
 
 // ---------------------------------------------------------------- 結論
-
-#[component]
-fn Conclusion(
-    results: RwSignal<Vec<ScenarioResult>>,
-    status: RwSignal<Cmp>,
-    flow_pct: RwSignal<u32>,
-) -> impl IntoView {
-    view! {
-        <section class="blk" aria-labelledby="lab-conclusion">
-            <h2 id="lab-conclusion" class="blk-title">
-                "結論"
-            </h2>
-            {move || match status.get() {
-                Cmp::Running { p, done, total } => {
-                    view! {
-                        <div class="mt-3" role="status">
-                            <div
-                                class="h-2 bg-kerb"
-                                role="progressbar"
-                                aria-valuemin="0"
-                                aria-valuemax="100"
-                                aria-valuenow=format!("{:.0}", p * 100.0)
-                            >
-                                <div class="h-full bg-sign-green" style=format!("width:{:.1}%", p * 100.0)></div>
-                            </div>
-                            <p class="note mt-1">
-                                {format!("正在算第 {} ／{} 組（5 個種子各 600 秒）", done + 1, total)}
-                            </p>
-                        </div>
-                    }
-                        .into_any()
-                }
-                _ => ().into_any(),
-            }}
-            // 上面的車流切到離峰或尖峰時，這裡的數字不會跟著變
-            <p class="note mt-3">
-                {move || match flow_pct.get() {
-                    100 => "結論用平常流量（×1.0）算。".to_string(),
-                    p => {
-                        let name = Peak::ALL
-                            .into_iter()
-                            .find(|k| k.pct() == p)
-                            .map_or_else(|| "車流量".to_string(), |k| k.label().to_string());
-                        format!(
-                            "上面的{name}現在是 {p}%（×{}），畫面和數字列用這個流量；這裡的結論仍然用平常流量（×1.0）算，不會跟著變。",
-                            pct_factor(p),
-                        )
-                    }
-                }}
-            </p>
-            {move || {
-                let h = results.with(|r| headline(r));
-                view! {
-                    <div class="mt-4 grid gap-10 lg:grid-cols-2">
-                        <ClaimView title="標誌標線的重要" claim=h.marking />
-                        <ClaimView title="燈號控制的影響" claim=h.signal />
-                    </div>
-                }
-            }}
-            <p class="note mt-6">
-                "模型結果：5 個固定種子（1–5）各跑 600 秒的平均，數字是這台裝置剛剛算出來的，不是實地量測。"
-                {move || match status.get() {
-                    Cmp::Done { secs, runs } if runs > 0 => format!("這一批花了 {secs:.1} 秒。"),
-                    _ => String::new(),
-                }}
-            </p>
-        </section>
-    }
-}
 
 /// 一個有自己結論的題目：算結論要用的狀態（結果、進度、背景工作是否還活著）。
 #[derive(Clone, Copy)]

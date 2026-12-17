@@ -4,7 +4,7 @@
 
 use signalforge_shared::lab::Demand;
 use signalforge_shared::lab::map::{
-    ControlKind, LabMap, LeftPhasing, MapSpec, SignalCfg, Timing, templates,
+    ControlKind, Facility, LabMap, LeftPhasing, MapSpec, SignalCfg, Timing, templates,
 };
 
 /// 兩邊用同一個種子：只是示範用的一組車流，結論另外用 5 個固定種子算。
@@ -12,7 +12,7 @@ pub const LIVE_SEED: u64 = 1;
 
 /// 車流量可以調的範圍與一格（百分比，100＝模板的流量）。範圍與一格都是介面的設計，不是實測。
 pub const FLOW_MIN_PCT: u32 = 30;
-pub const FLOW_MAX_PCT: u32 = 300;
+pub const FLOW_MAX_PCT: u32 = 200;
 pub const FLOW_STEP_PCT: u32 = 10;
 /// 單一進口流量的上限（veh/h），與 `Demand::validate` 一致；倍率乘上去超過就封頂，兩邊同樣處理。
 pub const MAX_ENTRY_VPH: f64 = 4000.0;
@@ -142,7 +142,7 @@ pub const PRESETS: &[Preset] = &[
     Preset {
         id: "timing",
         label: "智慧號誌：固定配時 對 智慧配時",
-        blurb: "固定配時：綠燈秒數照表走。智慧配時（感應式）：依車流偵測延長或縮短綠燈。這裡的車流是對稱的，智慧配時不一定比較好。",
+        blurb: "固定配時：綠燈秒數依車流算好、照表走。智慧配時（感應式）：依車流偵測延長或縮短綠燈，綠燈最長 45 秒。兩邊都是保護式左轉（左轉車有自己的綠燈）、同一組車流。車流是四個進口對稱的，智慧配時不一定比較好；平常流量以上固定配時反而等得比較少，只有左轉那一群是感應式比較好（docs/LAB-MODEL.md §16）。",
         focus: Focus::All,
         why_flat: "",
     },
@@ -270,6 +270,11 @@ fn signal_base() -> MapSpec {
         left_lanes: 1,
         major_vph: 500.0,
         minor_vph: 500.0,
+        // 路口要對齊：對向兩端同一條直線、直行車道正對（畫面用，不改車流規則）
+        facility: Facility {
+            aligned_median: true,
+            ..Facility::default()
+        },
         ..MapSpec::default()
     }
 }
@@ -454,7 +459,7 @@ mod tests {
 
     #[test]
     fn 車流量百分比的範圍與一格() {
-        assert_eq!((FLOW_MIN_PCT, FLOW_MAX_PCT, FLOW_STEP_PCT), (30, 300, 10));
+        assert_eq!((FLOW_MIN_PCT, FLOW_MAX_PCT, FLOW_STEP_PCT), (30, 200, 10));
         // 三顆預設鈕就是 50／100／130，倍率與原本的 ×0.5／×1.0／×1.3 逐位相同
         assert_eq!(Peak::ALL.map(Peak::pct), [50, 100, 130]);
         assert_eq!(pct_factor(50), 0.5);
@@ -471,10 +476,10 @@ mod tests {
             p = step_pct(p, true);
             n += 1;
         }
-        assert_eq!(n, 27, "30% 到 300% 共 27 格");
+        assert_eq!(n, 17, "30% 到 200% 共 17 格");
         // 超出範圍或沒對齊的值會被拉回
         assert_eq!(clamp_pct(0), 30);
-        assert_eq!(clamp_pct(999), 300);
+        assert_eq!(clamp_pct(999), 200);
         assert_eq!(clamp_pct(133), 130);
     }
 
@@ -516,10 +521,10 @@ mod tests {
         assert_eq!(s.flows[1].veh_per_hour, d.flows[1].veh_per_hour * 3.0);
     }
 
-    /// 車流量調到 300% 時，每個比較組的兩邊都能一直跑、同車道的車不重疊、沒有人跑出路外：
+    /// 車流量調到上限 200% 時，每個比較組的兩邊都能一直跑、同車道的車不重疊、沒有人跑出路外：
     /// 超出容量的車排在入口外（模擬內部的等候佇列，不畫、不佔路），場內的車照跟車規則排隊。
     #[test]
-    fn 三倍流量下車不疊在一起也不跑出路外() {
+    fn 流量上限下車不疊在一起也不跑出路外() {
         for id in PRESETS.iter().map(|p| p.id).filter(|i| *i != "custom") {
             let (a, b) = build_preset(id).unwrap();
             for s in [a, b] {

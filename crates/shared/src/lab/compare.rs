@@ -232,15 +232,29 @@ pub fn preset_group_a() -> Vec<Scenario> {
     v
 }
 
+/// 比較頁是階段二以前的固定對照（數字鎖在 docs/LAB-MODEL.md），機車模板在階段二改成保護式左轉，
+/// 這裡把它們改回當時的許可式，比較頁的數字才不變。路口實驗室的題目用的是新的保護式。
+fn legacy_left(tpl: &str, mut map: LabMap) -> LabMap {
+    if tpl.starts_with("tw_moto_") {
+        for n in &mut map.nodes {
+            if let super::map::Control::Signal(c) = &mut n.control {
+                c.left = LeftPhasing::Permissive;
+            }
+        }
+    }
+    map
+}
+
 fn from_template(name: &str, group: &str, sub: &str, tpl: &str) -> Option<Scenario> {
     let p = LabMap::template(tpl).ok()?;
-    let label = p.map.name.clone();
+    let map = legacy_left(tpl, p.map);
+    let label = map.name.clone();
     Some(Scenario {
         name: name.into(),
         group: group.into(),
         subgroup: sub.into(),
         label,
-        map: p.map,
+        map,
         demand: p.demand,
     })
 }
@@ -366,13 +380,14 @@ pub fn preset_group_c() -> Vec<Scenario> {
         .iter()
         .filter_map(|(name, tpl, sub)| {
             let p = LabMap::template(tpl).ok()?;
-            let label = p.map.name.clone();
+            let map = legacy_left(tpl, p.map);
+            let label = map.name.clone();
             Some(Scenario {
                 name: (*name).into(),
                 group: "C".into(),
                 subgroup: (*sub).into(),
                 label,
-                map: p.map,
+                map,
                 demand: p.demand,
             })
         })
