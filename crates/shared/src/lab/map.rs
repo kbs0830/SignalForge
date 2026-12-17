@@ -139,9 +139,10 @@ pub struct SignalCfg {
     pub phases: Option<Vec<Vec<usize>>>,
     /// 行人專用時相（スクランブル）秒數：每個週期尾端加一個所有車輛紅燈的時相。只有時間成本，不模擬行人。
     pub pedestrian_s: Option<f64>,
-    /// 感應式：每個時相各自的最大綠燈（秒，依時相順序，不含行人時相）；`None` 或長度不符＝所有時相共用 `max_green_s`。
+    /// 感應式：每個時相各自的最大綠燈＝「當下流量用 Webster 法算出的該時相綠燈」× 這個倍數，下限是最小綠加空檔；
+    /// `None`＝所有時相共用 `max_green_s`。流量改變（重建模擬）時跟著重算，和固定配時用同一個基準。
     #[serde(default)]
-    pub phase_max_green_s: Option<Vec<f64>>,
+    pub max_green_factor: Option<f64>,
 }
 
 impl Default for SignalCfg {
@@ -160,7 +161,7 @@ impl Default for SignalCfg {
             gap_s: 3.0,
             phases: None,
             pedestrian_s: None,
-            phase_max_green_s: None,
+            max_green_factor: None,
         }
     }
 }

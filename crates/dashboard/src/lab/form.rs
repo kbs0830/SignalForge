@@ -127,7 +127,9 @@ impl SpecForm {
             gap_s: parse("斷流空檔", &self.gap)?,
             phases: None,
             pedestrian_s: parse_opt("行人專用時相", &self.pedestrian)?,
-            phase_max_green_s: None,
+            // 表單永遠從預設值開始（不會載入預設題目），感應式一律共用「最長綠」；
+            // 「每個時相各自的最大綠燈」（`max_green_factor`）只用在智慧號誌題目。
+            max_green_factor: None,
         };
         Ok(MapSpec {
             kind: self.kind,
