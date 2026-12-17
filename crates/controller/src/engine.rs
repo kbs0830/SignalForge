@@ -372,6 +372,9 @@ pub struct EngineStats {
     pub cooldown: Cooldowns,
     pub outage_left_s: u32,
     pub ambulance_active: bool,
+    /// 匝道回堵：目前設定累計秒數（兩個路口加總）與現在溢出台數；與首頁同一個來源（`LiveState`）。
+    pub ramp_overflow_s: u32,
+    pub ramp_overflow_now: u32,
 }
 
 struct ActiveAmbulance {
@@ -1680,6 +1683,11 @@ impl Engine {
             cooldown: self.cooldowns(),
             outage_left_s: self.outage_left_s().unwrap_or(0),
             ambulance_active: self.ambulance.is_some(),
+            ramp_overflow_s: self.ramp_overflow_s.iter().sum(),
+            ramp_overflow_now: Junction::ALL
+                .iter()
+                .map(|&j| self.ramp_overflow_now(j))
+                .sum(),
         }
     }
 
@@ -1720,12 +1728,16 @@ impl Engine {
                 direction: a.direction,
                 prioritized: a.prioritized,
                 waited_s: a.waited_s,
-                junction: report
-                    .and_then(|r| r.ambulance.as_ref())
-                    .and_then(|w| w.junction),
-                approach_s: report
-                    .and_then(|r| r.ambulance.as_ref())
-                    .map_or(0, |w| w.approach_s),
+                // 感知層還沒回報這台救護車（指令剛被接受、第一筆回報還沒進來）：它一定是剛從路線起點出發，
+                // 兩條路線都先到西側路口，所以是「接近西側路口」，不能落到 `junction = None`（那是「在連接段上」）
+                junction: match report.and_then(|r| r.ambulance.as_ref()) {
+                    Some(w) => w.junction,
+                    None => Some(Junction::W),
+                },
+                approach_s: match report.and_then(|r| r.ambulance.as_ref()) {
+                    Some(w) => w.approach_s,
+                    None => self.ambulance_approach_s(),
+                },
             }),
             last_ambulance_transit_s: self.last_ambulance_transit_s,
             cooldown: self.cooldowns(),
@@ -2250,6 +2262,32 @@ mod tests {
     }
 
     // ───────────── 救護車（兩條路線） ─────────────
+
+    #[tokio::test(start_paused = true)]
+    async fn 救護車剛派出_感知層還沒回報時就是接近西側路口_不是連接段() {
+        let h = start();
+        let mut n = node();
+        drive(&h, &mut n, 3).await;
+        for dir in [Direction::NorthSouth, Direction::EastWest] {
+            // 指令剛被接受、感知層第一筆回報還沒進來
+            h.control(Control::Ambulance(dir)).await.unwrap().unwrap();
+            let a = state(&h).await.ambulance.unwrap();
+            assert_eq!(a.junction, Some(Junction::W), "{dir:?}");
+            assert_eq!(a.approach_s, SimConfig::default().ambulance_approach_s);
+            // 感知層回報之後以回報為準：接近秒數倒數、仍在西側路口前，直到通過
+            drive_one(&h, &mut n).await;
+            drive_one(&h, &mut n).await;
+            let a = state(&h).await.ambulance.unwrap();
+            assert_eq!(a.junction, Some(Junction::W));
+            for _ in 0..80 {
+                drive_one(&h, &mut n).await;
+                if state(&h).await.ambulance.is_none() {
+                    break;
+                }
+            }
+            secs(21).await;
+        }
+    }
 
     #[tokio::test(start_paused = true)]
     async fn 救護車南向下匝道_只讓西側路口讓路_並記錄通過時間() {
@@ -2872,6 +2910,43 @@ mod tests {
         drive(&h, &mut n, 200).await;
         let shown3 = ramp_shown(&state(&h).await);
         assert!(shown3 <= sim_ramp(&n) - raw3 + 3, "{shown3}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn 重置車輛_匝道回堵秒數從零重新累計() {
+        let ramp_shown =
+            |s: &LiveState| -> u32 { s.intersections.iter().map(|i| i.ramp_overflow_s).sum() };
+        let mut cfg = Config::default();
+        cfg.sim.mode = Mode::Fixed;
+        let h = start_with(&cfg);
+        let mut n = node();
+        h.control(Control::SetTraffic(TrafficSettings {
+            layout: Layout::Before,
+            ..traffic_150()
+        }))
+        .await
+        .unwrap()
+        .unwrap();
+        drive(&h, &mut n, 600).await;
+        let before = ramp_shown(&state(&h).await);
+        assert!(before > 30, "要先有回堵才看得出歸零：{before}");
+
+        h.control(Control::ResetVehicles).await.unwrap().unwrap();
+        assert_eq!(ramp_shown(&state(&h).await), 0, "按下的當下就歸零");
+        // 感知層套用重置後，新模擬從 0 秒重新累計：幾秒內不可能接近舊值
+        drive(&h, &mut n, 5).await;
+        let after = ramp_shown(&state(&h).await);
+        assert!(
+            after <= 5,
+            "重置後應從 0 重新累計，實際 {after}（重置前 {before}）"
+        );
+        drive(&h, &mut n, 100).await;
+        let later = ramp_shown(&state(&h).await);
+        let raw: u32 = Junction::ALL
+            .iter()
+            .map(|&j| n.sim().ramp_overflow_seconds(j))
+            .sum();
+        assert!(later <= raw + 3, "{later} / {raw}");
     }
 
     // ───────────── 車流、配時、斷線 ─────────────
