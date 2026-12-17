@@ -49,3 +49,6 @@ crates/dashboard/dist.bak/
 # 網站下載區的公開版 PDF 與頁數清單：由 tools/report/publish_downloads.py 產生
 crates/dashboard/downloads/*.pdf
 crates/dashboard/downloads/manifest.json
+
+# Python 快取
+__pycache__/
