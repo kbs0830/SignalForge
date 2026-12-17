@@ -2,11 +2,32 @@
 腳本不寫姓名、學號、位址；封面資料執行時從 docs/presentation/private/members.md 讀。"""
 import json
 import re
+import subprocess
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
-PRIV = ROOT / "docs" / "presentation" / "private"
+
+
+def _find_priv():
+    """private 資料夾不進版控。在 git worktree 裡本地沒有，就找主工作目錄的（git common dir 的上一層）。"""
+    local = ROOT / "docs" / "presentation" / "private"
+    if (local / "members.md").exists() or local.exists():
+        return local
+    try:
+        r = subprocess.run(["git", "rev-parse", "--git-common-dir"], cwd=ROOT, capture_output=True, text=True, timeout=20)
+        if r.returncode == 0:
+            main = (ROOT / r.stdout.strip()).resolve().parent
+            cand = main / "docs" / "presentation" / "private"
+            if cand.exists():
+                return cand
+    except Exception:
+        pass
+    return local
+
+
+PRIV = _find_priv()
+PUBLIC = PRIV / "public"  # 公開版輸出（不含學號、不含給組員的章節）
 FIG = PRIV / "figures"  # 截圖與產生的圖；build_all.py --fig-dir 可改
 DATA = HERE / "data.json"
 
@@ -85,6 +106,8 @@ def fmt(x, nd=1):
 def read_members():
     """回傳 [(號碼, 分工, 姓名, 學號)]。檔案不存在就丟錯，不使用預設值。"""
     p = PRIV / "members.md"
+    if not p.exists():
+        raise RuntimeError("找不到 docs/presentation/private/members.md（不進版控；worktree 要從主工作目錄讀）")
     rows = []
     for line in p.read_text(encoding="utf-8").splitlines():
         cells = [c.strip() for c in line.strip().strip("|").split("|")]

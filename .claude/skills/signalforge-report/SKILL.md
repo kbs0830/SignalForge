@@ -10,7 +10,7 @@ description: 重產 SignalForge 的期末報告（Word／PDF）、參考版簡�
 ## 鐵則
 
 - **數字的唯一來源是 `tools/report/data.json`**。`experiments`、`leftphase`、`longrun`、`recover` 四塊由 `fetch_experiments.py` 產生，**不可手改**；標「待更新」的是還在變的數字。實驗數字從正式站用 **GET** 重讀，不可編造、不可挑種子。
-- 輸出在 `docs/presentation/private/`（不進版控）。
+- 輸出在 `docs/presentation/private/`（不進版控）；公開版在 `private/public/`。網站與 repo 都是公開的：**公開版不可有學號**，產完用 pymupdf 掃 PDF 全文確認，再跑 `tools/dev/privacy_scan.py`。`downloads/*.pdf` 與 `manifest.json` 不進版控，部署前要先跑 `--public`。在 git worktree 裡腳本會自動去主工作目錄找 `private/`。
 - 姓名學號只從 `docs/presentation/private/members.md` 讀（腳本執行時讀）。**任何時候都不可以把姓名、學號貼到對話或寫進 repo。** 分工頁與封面有姓名：看圖時不要把內容轉述到對話。
 - 簡報與示範影片是組員的工作，這裡只產素材與參考版，不主動加功能。
 
@@ -24,6 +24,10 @@ description: 重產 SignalForge 的期末報告（Word／PDF）、參考版簡�
 | 只重讀實驗數字 | `python3 tools/report/fetch_experiments.py [網址] [--ids 45-64] [--file <原始結果檔>]`（`--file` 不連線） |
 | 簡報素材包 docx | `python3 tools/report/build_kit.py` |
 | 使用說明 docx＋pdf | `python3 tools/report/build_guide.py`（加 `--no-pdf` 只產 docx） |
+| **公開版全套**（期末報告無學號欄、使用說明無後台與錄影章節、`guide.html`，並複製 PDF 到網站下載區） | `python3 tools/report/build_all.py --public` |
+| 只產使用說明公開版 docx＋pdf／網頁 | `python3 tools/report/build_guide.py --public`／`--html`（`--html` 從 `docs/USER-GUIDE.md` 產 `crates/dashboard/guide.html`，要提交） |
+| 只把已產好的公開版 PDF 複製到 `crates/dashboard/downloads/` 並寫 `manifest.json` | `python3 tools/report/publish_downloads.py` |
+| 公開版 PDF 的圖片文字辨識隱私掃描（複製進下載區前自動跑） | `python3 tools/report/ocr_scan.py <pdf>...`（有命中結束碼 1；只印頁碼與種類） |
 | 五張流程圖 | `python3 tools/report/build_flowcharts.py`（`build_all.py` 產簡報前會先跑） |
 | 自動截圖（只送 GET，不按控制鈕） | `NODE_PATH=<含 playwright-core 的 node_modules> node tools/report/capture_shots.js --out <資料夾>` |
 

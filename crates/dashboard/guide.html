@@ -1,0 +1,235 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<meta name="color-scheme" content="light" />
+<meta name="theme-color" content="#E9EBE8" />
+<title>SignalForge 使用說明｜邊緣運算智慧號誌系統</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect x='10' y='2' width='12' height='28' rx='4' fill='%230e1318' stroke='%23364250' stroke-width='1.5'/%3E%3Ccircle cx='16' cy='9' r='3' fill='%23ff4d4f'/%3E%3Ccircle cx='16' cy='16' r='3' fill='%23554a1a'/%3E%3Ccircle cx='16' cy='23' r='3' fill='%2334d399'/%3E%3C/svg%3E" />
+<!-- 由 tools/report/build_guide.py --html 從 docs/USER-GUIDE.md 產生，請改來源再重產，不要直接改這個檔 -->
+<style>
+:root{
+  --pave:#E9EBE8; --paint:#FCFCFA; --asphalt:#24272B; --asphalt2:#5A6068; --kerb:#C9CDC8;
+  --green:#0A6B4A; --blue:#114B9B; --gray:#7B8189; --yellow:#F4B400; --red:#C4161C;
+  --code:#F3F4F2; --codeinl:#DEE1DD; --axis:#9AA09A;
+  --num:"Bahnschrift","DIN Alternate","Roboto Condensed","Noto Sans TC","Microsoft JhengHei",sans-serif;
+  --mono: ui-monospace,"Cascadia Mono","SFMono-Regular",Consolas,monospace;
+  --sans: "Noto Sans TC","Microsoft JhengHei","PingFang TC",system-ui,sans-serif;
+}
+*{box-sizing:border-box}
+html{color-scheme:light;-webkit-text-size-adjust:100%;scroll-behavior:smooth;scroll-padding-top:16px}
+body{margin:0;background:var(--pave);color:var(--asphalt);font-family:var(--sans);font-size:15.5px;line-height:1.75;-webkit-font-smoothing:antialiased}
+a{color:var(--blue);text-decoration:none}
+a:hover{text-decoration:underline}
+a:focus-visible,summary:focus-visible{outline:3px solid var(--yellow);outline-offset:2px}
+::selection{background:rgba(244,180,0,.45)}
+/* 頁首：路名牌＋導覽（與首頁同一套） */
+.site{max-width:1280px;margin:0 auto;padding:16px 16px 0;display:flex;flex-wrap:wrap;align-items:center;gap:8px 32px}
+.roadsign{display:inline-block;color:#fff;text-decoration:none;max-width:100%;padding:3px;border-radius:6px;background:var(--green);color:#fff}
+.roadsign-in{border:2px solid #fff;border-radius:4px;padding:6px 18px 8px}
+.roadsign .rs-t{font-size:24px;line-height:1.3;font-weight:700;letter-spacing:.05em}
+.roadsign .rs-e{font-family:var(--num);font-size:13px;line-height:1.4;letter-spacing:.05em;font-weight:600}
+.site nav{display:flex;flex-wrap:wrap;gap:0 24px}
+.site nav a{display:inline-flex;align-items:center;min-height:44px;padding:0 3px;font-size:15px;font-weight:500;color:var(--asphalt);border-bottom:3px solid transparent}
+.site nav a:hover{text-decoration:none;border-bottom-color:var(--kerb)}
+.site nav a[aria-current="page"]{font-weight:700;border-bottom-color:var(--yellow)}
+.layout{max-width:1280px;margin:0 auto;padding:20px 16px 80px;display:grid;grid-template-columns:minmax(0,1fr);gap:20px}
+.toc{border-top:2px solid var(--asphalt);padding:4px 0}
+.toc summary{cursor:pointer;min-height:44px;display:flex;align-items:center;font-size:15px;font-weight:700;color:var(--asphalt);list-style:none}
+.toc summary::-webkit-details-marker{display:none}
+.toc summary::before{content:"目錄";}
+.toc ol{list-style:none;margin:0;padding:0 0 10px;display:grid;gap:0}
+.toc a{display:block;padding:6px 8px;border-left:3px solid transparent;color:var(--asphalt);font-size:14px;line-height:1.5}
+.toc a:hover{background:rgba(252,252,250,.7);text-decoration:none}
+.toc a.on{border-left-color:var(--yellow);font-weight:700;background:var(--paint)}
+.toc .n{display:inline-block;min-width:1.9em;color:var(--asphalt2);font-family:var(--num);font-size:13px}
+main{min-width:0}
+header.hero{padding:10px 0 6px}
+.eyebrow{font-size:14px;color:var(--green);font-weight:700}
+h1{margin:6px 0 10px;font-size:clamp(26px,5vw,38px);line-height:1.25;color:var(--asphalt)}
+.lead{color:var(--asphalt2);max-width:62em;margin:0 0 14px}
+.badges{display:flex;flex-wrap:wrap;gap:8px;margin:14px 0 0}
+.badge{font-size:13px;padding:3px 10px;border:1px solid var(--kerb);background:var(--paint);color:var(--asphalt)}
+section{margin-top:44px;padding-top:6px}
+h2{margin:0 0 14px;font-size:clamp(21px,3.4vw,27px);line-height:1.3;color:var(--asphalt);padding-top:12px;border-top:2px solid var(--asphalt)}
+h2 .num{font-family:var(--num);color:var(--green);font-size:.8em;margin-right:.55em;vertical-align:.04em}
+h3{margin:26px 0 8px;font-size:18px;color:var(--asphalt)}
+h4{margin:18px 0 6px;font-size:15.5px;color:var(--green)}
+p{margin:0 0 12px}
+ul,ol.l{margin:0 0 14px;padding-left:1.4em}
+li{margin:3px 0}
+strong{color:var(--asphalt)}
+code{font-family:var(--mono);font-size:13px;padding:1px 6px;background:var(--codeinl);color:var(--asphalt);overflow-wrap:anywhere}
+pre{margin:0 0 16px;padding:14px 16px;overflow-x:auto;background:var(--code);border:1px solid var(--kerb);border-left:4px solid var(--gray);font-family:var(--mono);font-size:13px;line-height:1.65;color:var(--asphalt);tab-size:2;-webkit-overflow-scrolling:touch}
+pre code{padding:0;border:0;background:none;font-size:inherit;overflow-wrap:normal}
+.tw{overflow-x:auto;margin:0 0 18px;border-top:2px solid var(--asphalt);border-bottom:1px solid var(--kerb);background:var(--paint);-webkit-overflow-scrolling:touch}
+table{border-collapse:collapse;width:100%;min-width:560px;font-size:14px;line-height:1.55}
+th,td{padding:9px 12px;text-align:left;vertical-align:top;border-bottom:1px solid var(--kerb)}
+th{background:var(--pave);color:var(--asphalt);font-weight:700;font-size:13px;white-space:nowrap}
+tr:last-child td{border-bottom:0}
+td code{background:var(--code)}
+td.mono,.mono{font-family:var(--num);font-size:14px;font-variant-numeric:tabular-nums}
+.note,.warn,.good{margin:0 0 16px;padding:11px 14px;border-left:4px solid var(--blue);background:var(--paint)}
+.note{border-left-color:var(--blue)}
+.warn{border-left-color:var(--yellow)}
+.good{border-left-color:var(--green)}
+.note p:last-child,.warn p:last-child,.good p:last-child{margin:0}
+.tag{display:inline-block;font-size:13px;padding:0 8px;font-family:var(--num);vertical-align:.05em;font-weight:700}
+.tag.ok{background:var(--green);color:#fff}
+.tag.todo{background:var(--yellow);color:var(--asphalt)}
+.tag.no{background:var(--red);color:#fff}
+/* 架構圖：用 HTML/CSS 堆疊，任何寬度都自動換行，不靠縮小文字 */
+.arch{display:grid;gap:0;margin:0 0 18px}
+.node{border:1px solid var(--kerb);border-left-width:6px;background:var(--paint);padding:12px 14px}
+.node .t{font-size:13px;font-weight:700;margin-bottom:2px}
+.node .h{color:var(--asphalt);font-weight:700}
+.node .d{color:var(--asphalt2);font-size:14px;line-height:1.6;margin-top:2px}
+.node.l1{border-left-color:var(--green)} .node.l1 .t{color:var(--green)}
+.node.l2{border-left-color:var(--blue)} .node.l2 .t{color:var(--blue)}
+.node.l3{border-left-color:var(--gray)} .node.l3 .t{color:var(--asphalt2)}
+.node.edge{border-style:dashed;border-left-style:solid}
+.link{display:flex;align-items:center;gap:10px;padding:2px 0 2px 22px;min-height:46px;position:relative}
+.link::before{content:"";position:absolute;left:30px;top:0;bottom:0;border-left:2px dashed var(--axis)}
+.link::after{content:"";position:absolute;left:25px;bottom:3px;border:6px solid transparent;border-top:8px solid var(--axis);border-bottom:0}
+.link span{margin-left:28px;font-size:13px;color:var(--asphalt2);font-family:var(--mono);line-height:1.5;padding:4px 0}
+.link b{color:var(--blue);font-weight:700}
+.cols{display:grid;gap:14px;grid-template-columns:minmax(0,1fr)}
+.card{border-top:2px solid var(--asphalt);padding:10px 0}
+.card h4{margin-top:0}
+.kv{display:grid;grid-template-columns:minmax(0,1fr);gap:0}
+footer{margin-top:60px;padding-top:16px;border-top:2px solid var(--asphalt);color:var(--asphalt2);font-size:13px}
+@media (min-width:640px){.cols{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media (min-width:980px){
+  .layout{grid-template-columns:250px minmax(0,1fr);gap:36px;padding-top:28px}
+  .toc{position:sticky;top:16px;align-self:start;max-height:calc(100dvh - 32px);overflow-y:auto}
+  .toc summary{pointer-events:none}
+  body{font-size:16px}
+}
+@media (prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
+@media print{.site,.toc{display:none}body{background:#fff;color:#000}}
+
+/* 使用說明專用：清單與手機上的表格 */
+ol.l{list-style:decimal}
+li>ul,li>ol{margin:4px 0 6px}
+.lead strong,p strong{color:var(--asphalt)}
+@media (max-width:639px){
+  .tw{overflow:visible;border-top:2px solid var(--asphalt);border-bottom:1px solid var(--kerb)}
+  table{min-width:0;display:block}
+  thead{display:none}
+  tbody,tr,td{display:block}
+  tr{padding:8px 0;border-bottom:1px solid var(--kerb)}
+  tr:last-child{border-bottom:0}
+  td{border:0;padding:3px 12px}
+  td::before{content:attr(data-label);display:block;font-size:13px;font-weight:700;color:var(--asphalt2);line-height:1.4}
+  td[data-label=""]::before{display:none}
+}
+</style>
+</head>
+<body>
+<header class="site">
+  <a class="roadsign" href="/" aria-label="回即時路況"><span class="roadsign-in" style="display:block"><span class="rs-t" style="display:block">中正交流道 智慧號誌</span><span class="rs-e" style="display:block">SignalForge Zhongzheng Interchange</span></span></a>
+  <nav aria-label="頁面">
+    <a href="/">即時路況</a>
+    <a href="/#/lab">路口實驗室</a>
+    <a href="/docs.html">技術文件</a>
+    <a href="/guide.html" aria-current="page">使用說明</a>
+    <a href="/slides/">簡報</a>
+  </nav>
+</header>
+
+<div class="layout">
+<nav aria-label="目錄">
+  <details class="toc" id="toc" open>
+    <summary></summary>
+    <ol>
+      <li><a href="#s1"><span class="n">01</span>這是什麼</a></li>
+      <li><a href="#s2"><span class="n">02</span>首頁（即時路況）</a></li>
+      <li><a href="#s3"><span class="n">03</span>路口實驗室</a></li>
+      <li><a href="#s4"><span class="n">04</span>常見狀況</a></li>
+    </ol>
+  </details>
+</nav>
+
+<main>
+<header class="hero">
+  <div class="eyebrow">使用說明</div>
+  <h1>SignalForge 使用說明</h1>
+  <p class="lead">給想操作這個網站的人看。只需要會開瀏覽器。</p>
+  <p class="lead">按鈕名稱一律用「」框起來，和畫面上的字一樣。如果畫面改版後字不同，以畫面為準。</p>
+  <div class="badges">
+    <a class="badge" href="/downloads/SignalForge-user-guide.pdf" download>下載 PDF 版</a>
+  </div>
+</header>
+
+<section id="s1">
+<h2><span class="num">01</span>這是什麼</h2>
+<p>中正交流道（兩個相鄰路口）的智慧紅綠燈展示網站。畫面上是即時的路口動畫、排隊數字和控制按鈕。</p>
+<ul><li>網址：<a href="https://traffic.kbs0830.com">https://traffic.kbs0830.com</a></li><li>手機、平板、電腦都能開，不用安裝，不用登入。</li><li>頁首有五個連結：「即時路況」（首頁）、「路口實驗室」、「技術文件」、「使用說明」、「簡報」。後三個會另開新分頁。</li><li>所有人看到的是同一個路口。你按了按鈕，別人的畫面也會跟著變。</li></ul>
+</section>
+<section id="s2">
+<h2><span class="num">02</span>首頁（即時路況）</h2>
+<h3>畫面由上到下</h3>
+<ol class="l"><li><strong>頁首</strong>：路名牌和五個連結。右上角有連線狀態，正常顯示「已連線」；斷線時顯示「重連中」，燈點閃黃色。</li><li><strong>地圖</strong>：兩個路口、中間的連接段、下匝道和平面側車道的車流與號誌。地圖左上角的標籤顯示目前是「改善前」還是「改善後」，右上角顯示「交織衝突」次數。<ul><li>上方「全景」「西側路口」「東側路口」切換鏡頭。</li><li>電腦版另有「＋」「－」「重設」，可放大、縮小、回到預設視角。手機版沒有這三顆，改用手指拖曳和雙指縮放。</li></ul></li><li><strong>控制</strong>（地圖右邊，手機在地圖下面）：見下一節。</li><li><strong>最近事件</strong>：控制區下面，列最新兩筆事件（號誌換相、切換模式等），按「全部事件」展開更多。</li><li><strong>即時數據</strong>（地圖下方一排）：<ul><li>「西側排隊」「東側排隊」：兩個路口各自排隊的車輛數。</li><li>「平均等待」：兩個路口通過車輛的平均等待秒數，是模擬秒。它是累計平均，切換「車流」情境後會從那一刻重新累計，所以短時間內變動不大。</li><li>「連接段」：兩個路口之間的路段，格式是「占用／容量」。</li><li>「交織衝突」：車流交叉的次數。改善後的道路結構上不會有，所以不再增加。</li><li>「排隊走勢，模擬近 3 分鐘」：兩條折線，「西」「東」。</li></ul></li><li><strong>資料怎麼來的</strong>：樹莓派到控制器到你的瀏覽器，三個數字（上報大小、推播延遲、畫面幀率）都是當下實測的。</li><li>摺疊區「系統細節」：兩個路口的號誌與排隊表、感知層狀態、瀏覽器實測數字。不用看也不影響操作。</li><li><strong>實驗結果</strong>：事先跑好的固定配時對智慧配時比較，只能看。「單次實驗明細」可展開看單次結果和下載資料。</li></ol>
+<h3>控制區的按鈕</h3>
+<p>目前亮綠底的是正在使用的選項。</p>
+<div class="tw"><table><thead><tr><th>列</th><th>按鈕</th><th>按了會怎樣</th><th>之後多久能再按</th></tr></thead><tbody><tr><td data-label="列">號誌</td><td data-label="按鈕">「智慧配時」</td><td data-label="按了會怎樣">依排隊和連接段占用調整綠燈秒數，並讓救護車優先通行</td><td data-label="之後多久能再按">沒有冷卻</td></tr><tr><td data-label="列">號誌</td><td data-label="按鈕">「固定配時」</td><td data-label="按了會怎樣">每個時相固定秒數，不讓路給救護車</td><td data-label="之後多久能再按">沒有冷卻</td></tr><tr><td data-label="列">速度</td><td data-label="按鈕">「1×」「2×」「4×」「8×」</td><td data-label="按了會怎樣">整個模擬加速。燈號秒數、排隊、等待時間仍是模擬秒，只是現實時間過得比較快</td><td data-label="之後多久能再按">沒有冷卻</td></tr><tr><td data-label="列">車流</td><td data-label="按鈕">「尖峰」</td><td data-label="按了會怎樣">下匝道與平面側車道車流大</td><td data-label="之後多久能再按">20 秒</td></tr><tr><td data-label="列">車流</td><td data-label="按鈕">「離峰」</td><td data-label="按了會怎樣">各進入點車流都小</td><td data-label="之後多久能再按">20 秒</td></tr><tr><td data-label="列">車流</td><td data-label="按鈕">「突發壅塞」</td><td data-label="按了會怎樣">下匝道車流暫時暴增，之後自動回到尖峰</td><td data-label="之後多久能再按">20 秒</td></tr><tr><td data-label="列">道路</td><td data-label="按鈕">「改善前」</td><td data-label="按了會怎樣">現況：下匝道與平面側車道同一時相，右轉匯入段短，有交織</td><td data-label="之後多久能再按">20 秒</td></tr><tr><td data-label="列">道路</td><td data-label="按鈕">「改善後」</td><td data-label="按了會怎樣">實體分隔島、分流時相、加長匯入段、行人觸動號誌</td><td data-label="之後多久能再按">20 秒</td></tr><tr><td data-label="列">（無標題）</td><td data-label="按鈕">「救護車　下匝道」</td><td data-label="按了會怎樣">放一輛救護車，從下匝道直行武營路，只經過西側路口</td><td data-label="之後多久能再按">20 秒；救護車還在路上時不能再放</td></tr><tr><td data-label="列">（無標題）</td><td data-label="按鈕">「救護車　中正一路」</td><td data-label="按了會怎樣">放一輛救護車一路往東，經連接段通過兩個路口</td><td data-label="之後多久能再按">同上</td></tr><tr><td data-label="列">（無標題）</td><td data-label="按鈕">「行人」</td><td data-label="按了會怎樣">改善前：西側路口全紅讓行人過；改善後：只暫停右轉車流。按下後按鈕改顯示「行人已受理」，處理完才能再按</td><td data-label="之後多久能再按">沒有冷卻</td></tr></tbody></table></div>
+<p>「進階設定」（點開才看到）：</p>
+<ul><li>「車流量」滑桿，50% 到 200%，每格 25%。</li><li>「下匝道右轉中正一路」「平面側車道直行上國道」兩條滑桿，0% 到 100%，每格 5%。</li><li>「隨機行人」「隨機救護車」兩個開關。</li><li>滑桿與開關改完不會馬上生效。畫面會列出「尚未套用的變更」，按「套用」才一起送出；按「還原」放棄修改。</li><li>「套用」和「道路」共用同一個 20 秒冷卻，冷卻中按鈕顯示「冷卻中 N 秒」。</li></ul>
+<h3>為什麼有時候按了沒反應</h3>
+<ul><li><strong>冷卻中</strong>：按鈕下方會出現「冷卻 N 秒」，倒數到 0 才能按。冷卻是現實秒，開 8× 也不會變短。<ul><li>「車流」、「道路」（含進階設定的「套用」）、「救護車」三組冷卻各自獨立計算，按了這個不會卡住另一個。</li><li>想再叫救護車但按鈕是灰的：看按鈕下方，是「已有救護車事件進行中，結束後才能再叫。」還是「救護車冷卻 N 秒」。</li></ul></li><li><strong>按太快</strong>：同一個網路出口每分鐘最多 60 次、瞬間最多 10 次控制操作。超過會跳出提示「操作太頻繁，請稍後再試」。等幾秒再按。</li><li><strong>控制已鎖定</strong>：管理人員把控制鎖住時，控制區最上面出現一條提示（白底、左邊一條紅線）「控制已鎖定：展示中，控制已鎖定」，所有控制按鈕都變灰、不能按。要等管理人員解鎖。</li><li><strong>正在送出</strong>：上一個操作還沒回應時，其他按鈕暫時不能按，通常不到一秒。</li><li>按下後右下角（手機在畫面底部）會跳出一小塊訊息說明結果或失敗原因。</li></ul>
+</section>
+<section id="s3">
+<h2><span class="num">03</span>路口實驗室</h2>
+<h3>怎麼進去</h3>
+<p>首頁頁首點「路口實驗室」，或網址後面加 <code>#/lab</code>（<a href="https://traffic.kbs0830.com/#/lab">https://traffic.kbs0830.com/#/lab</a>）。回首頁點「即時路況」。</p>
+<p>這一頁是在你自己的瀏覽器裡算的，不會動到首頁的路口，也沒有冷卻，可以隨便按。</p>
+<h3>題目（「要比什麼」）</h3>
+<p>畫面最上面一排按鈕，每顆是一組「A 對 B」的比較。點一下，下面就並排畫出兩種設計，用同一組車流和同一個種子。手機上這排是一個下拉選單。</p>
+<ul><li>「左轉車道：直左共用 對 左轉專用道」（一進來預設是這一個）</li><li>「機車左轉：兩段式待轉 對 直接左轉」</li><li>「左轉時相：許可式 對 保護式」</li><li>「號誌怎麼開：固定配時 對 感應配時」</li><li>「要不要號誌：兩向停車 對 號誌路口」</li><li>「中正路交流道：現況 對 分流時相」</li><li>「自己選」：A、B 各一個下拉選單，從所有模板裡挑兩個。各模板的車流不一定相同，不同時不能直接比數字。</li></ul>
+<p>題目下面有一句白話說明，換題目時會跟著換。</p>
+<h3>控制列</h3>
+<ul><li>「車流」：「離峰」「平常」「尖峰」。倍率分別是 ×0.5、×1.0、×1.3，是假設值，不是實測。預設「平常」。</li><li>「速度」：「1×」「4×」「16×」。</li><li>「暫停」：暫停；暫停後按鈕變「繼續」。</li><li>「重來」：這一組比較從頭開始。</li><li>放大或拖曳地圖之後會多出「回到預設視角」。</li></ul>
+<h3>怎麼看</h3>
+<ul><li>左邊 A、右邊 B。每邊底下四個數字：「已通過」「平均延滯」「目前排隊」「衝突」。機車那一題換成機車專用的數字。</li><li>兩張圖下面的一行粗體字是目前差距，例如誰平均少等幾秒。跑的時間太短會寫「資料還不夠，再跑一會兒才有意義。」；看不出差別時會直接寫「到目前為止看不出差別。」。</li><li>圖例：汽車、號誌燈、衝突發生處（紅色）等。</li></ul>
+<h3>結論</h3>
+<p>在比較區的下方，標題是「結論」。頁面一開就自動在背景算，算完才會出現兩個結論：「標誌標線的重要」和「燈號控制的影響」。每一個有一句結論、幾條說明和長條圖。</p>
+<ul><li>結論用「平常」流量算，不會跟著上面的「車流」按鈕變。</li><li>數字是 5 個固定種子各跑 600 秒的平均，是這台裝置剛算出來的模型結果，不是實地量測。</li><li>結果不穩定或沒優勢時，頁面會直接寫「不下結論」，不要把它當成漏掉。</li></ul>
+<h3>底下四個摺疊區</h3>
+<ul><li>「全部比較（標誌標線、燈號控制、各國設計）」：按「全部跑（A＋B＋C）」或「只跑標誌標線」等，在瀏覽器裡把全部情境算一遍。</li><li>「自己設計一個路口」：填路口類型、車道、號誌、車流後按「放到右邊比較」，你設計的路口會換掉右邊的 B。</li><li>「模型說明與限制」。</li><li>「參考資料出處」。</li></ul>
+</section>
+<section id="s4">
+<h2><span class="num">04</span>常見狀況</h2>
+<div class="tw"><table><thead><tr><th>看到的畫面</th><th>意思</th><th>怎麼辦</th></tr></thead><tbody><tr><td data-label="看到的畫面">按鈕下方「冷卻 N 秒」，或按鈕上寫「冷卻中 N 秒」</td><td data-label="意思">這組操作的 20 秒冷卻還沒結束</td><td data-label="怎麼辦">等倒數結束</td></tr><tr><td data-label="看到的畫面">彈出「冷卻中，請 N 秒後再試」</td><td data-label="意思">別人剛按過，冷卻是全站共用的</td><td data-label="怎麼辦">等 N 秒</td></tr><tr><td data-label="看到的畫面">彈出「操作太頻繁，請稍後再試」</td><td data-label="意思">你的網路出口 1 分鐘內按太多次</td><td data-label="怎麼辦">停幾秒再按</td></tr><tr><td data-label="看到的畫面">控制區最上面出現「控制已鎖定：展示中，控制已鎖定」，按鈕變灰</td><td data-label="意思">管理人員鎖定了控制</td><td data-label="怎麼辦">等管理人員解鎖</td></tr><tr><td data-label="看到的畫面">救護車按鈕灰色，下方寫「已有救護車事件進行中，結束後才能再叫。」</td><td data-label="意思">上一輛救護車還沒通過</td><td data-label="怎麼辦">等它通過</td></tr><tr><td data-label="看到的畫面">地圖上方出現提示「感知層離線：排隊數字是最後一筆，號誌退回固定秒數。」，可能帶「（模擬斷線剩 N 秒）」</td><td data-label="意思">樹莓派這一端沒有回報。如果有剩餘秒數，是在做斷線測試</td><td data-label="怎麼辦">有秒數就等它結束；沒有就稍等，或通知管理人員</td></tr><tr><td data-label="看到的畫面">橫幅「即時連線中斷」，右上角「重連中」</td><td data-label="意思">瀏覽器與主機的即時連線斷了，畫面停在最後一筆，不是現在的狀態</td><td data-label="怎麼辦">會自動重試；一直沒好就重新整理</td></tr><tr><td data-label="看到的畫面">橫幅「連線中」，畫面是空的</td><td data-label="意思">剛開頁，還在等第一筆資料</td><td data-label="怎麼辦">等幾秒</td></tr></tbody></table></div>
+</section>
+
+<footer>SignalForge 使用說明｜按鈕名稱以畫面上的字為準。 <a href="/">← 回即時路況</a></footer>
+</main>
+</div>
+
+<script>
+(function () {
+  var toc = document.getElementById('toc');
+  if (window.innerWidth < 980) toc.removeAttribute('open');
+  var links = Array.prototype.slice.call(document.querySelectorAll('.toc a'));
+  links.forEach(function (a) {
+    a.addEventListener('click', function () {
+      if (window.innerWidth < 980) toc.removeAttribute('open');
+    });
+  });
+  if (!('IntersectionObserver' in window)) return;
+  var map = {};
+  links.forEach(function (a) { map[a.getAttribute('href').slice(1)] = a; });
+  var io = new IntersectionObserver(function (es) {
+    es.forEach(function (e) {
+      if (e.isIntersecting) {
+        links.forEach(function (l) { l.classList.remove('on'); });
+        var a = map[e.target.id]; if (a) a.classList.add('on');
+      }
+    });
+  }, { rootMargin: '-10% 0px -80% 0px' });
+  Object.keys(map).forEach(function (id) { var s = document.getElementById(id); if (s) io.observe(s); });
+})();
+</script>
+</body>
+</html>

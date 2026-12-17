@@ -1,6 +1,16 @@
-"""產生「使用說明」docx 與 pdf：python3 build_guide.py [--no-pdf]
-內容是 docs/USER-GUIDE.md 的精簡版（Word 3 到 5 頁），截圖用 figures/ 裡的 shot_*.png。
-PDF 用真的 Word 匯出（word_export.ps1）；Word 正在執行就只產 docx，不碰它。"""
+"""產生「使用說明」：python3 build_guide.py [--no-pdf] [--public] [--html]
+  （無旗標）  內部版 docx＋pdf（含「後台」「錄影」章節，給組員）。內容是 docs/USER-GUIDE.md 的精簡版（Word 3 到 5 頁）。
+  --public    公開版 docx＋pdf，輸出到 private/public/：不含「後台」「錄影」章節，章節重新編號，內文指到它們的句子改寫。
+  --html      產 crates/dashboard/guide.html（內容同公開版，來源是 docs/USER-GUIDE.md，版型沿用 docs.html）。
+截圖用 figures/ 裡的 shot_*.png。PDF 用真的 Word 匯出（word_export.ps1）；Word 正在執行就只產 docx，不碰它。
+
+公開版的排除規則（兩邊共用）：
+  1. 章節標題符合 EXCLUDE_TITLE（後台、錄影）的整節拿掉，後面的章節編號接續。
+  2. REWRITES 逐句改寫保留章節裡提到後台的句子；表格裡第一欄以「後台」開頭的列整列拿掉。
+  3. 產出後用 FORBID 掃一遍文字，還有殘留就中止，不會默默輸出。"""
+import html as _html
+import json
+import re
 import subprocess
 import sys
 
@@ -10,13 +20,63 @@ from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.shared import Cm, Pt
 
 import docx_lib as L
-from common import FIG, HERE, PRIV
+from common import FIG, HERE, PRIV, PUBLIC, ROOT
+
+EXCLUDE_TITLE = re.compile(r"後台|錄影|錄 ?\d+ ?分鐘")
+FORBID = re.compile(r"後台|錄影|示範影片|錄 ?\d+ ?分鐘|第 ?\d+ ?節|@nkust|/admin")
+
+# (舊句, 新句)：docx 與 USER-GUIDE.md 的用字略有不同，兩種都列；沒出現的略過
+REWRITES = [
+    ("給兩種人看：錄 1 分鐘示範影片的組員，和報告當天上台操作網站的組員。只需要會開瀏覽器。", "給想操作這個網站的人看。只需要會開瀏覽器。"),
+    ("給錄 1 分鐘示範影片的組員，和報告當天上台操作網站的組員。只需要會開瀏覽器。", "給想操作這個網站的人。只需要會開瀏覽器。"),
+    ("頁首有四個連結：「即時路況」（首頁）、「路口實驗室」、「技術文件」、「簡報」。後兩個會另開新分頁。",
+     "頁首有五個連結：「即時路況」（首頁）、「路口實驗室」、「技術文件」、「使用說明」、「簡報」。後三個會另開新分頁。"),
+    ("頁首四個連結：「即時路況」（首頁）、「路口實驗室」、「技術文件」、「簡報」。後兩個另開新分頁。",
+     "頁首五個連結：「即時路況」（首頁）、「路口實驗室」、「技術文件」、「使用說明」、「簡報」。後三個另開新分頁。"),
+    ("路名牌和四個連結", "路名牌和五個連結"),
+    ("要請有後台權限的人解鎖（見第 4 節）", "要等管理人員解鎖"),
+    ("要請有後台權限的人解鎖", "要等管理人員解鎖"),
+    ("後台把前台控制鎖住時", "管理人員把控制鎖住時"),
+    ("後台鎖住時，", "管理人員鎖住控制時，"),
+    ("後台鎖定了前台控制", "管理人員鎖定了控制"),
+    ("後台鎖住了前台控制。請有後台權限的人解鎖", "管理人員鎖住了控制。等管理人員解鎖"),
+    ("請有後台權限的人解鎖", "等管理人員解鎖"),
+    ("如果有剩餘秒數，是後台按了「模擬感知層斷線」", "如果有剩餘秒數，是在做斷線測試"),
+    ("有秒數就等它結束；沒有就檢查樹莓派（見後台的「Raspberry Pi」區塊）", "有秒數就等它結束；沒有就稍等，或通知管理人員"),
+    ("帶「模擬斷線剩 N 秒」是後台按了模擬，等它結束；沒有秒數就檢查後台的「Raspberry Pi」區塊", "帶「模擬斷線剩 N 秒」是在做斷線測試，等它結束；沒有秒數就稍等，或通知管理人員"),
+]
+
+
+def rewrite_public(t):
+    for a, b in REWRITES:
+        t = t.replace(a, b)
+    return t
+
+
+def check_public(text, what):
+    m = FORBID.search(text)
+    if m:
+        raise RuntimeError(f"{what}：公開版還有殘留「{m.group(0)}」，請補 REWRITES 或排除規則")
+
 
 OUT_DOCX = PRIV / "SignalForge_使用說明.docx"
 OUT_PDF = PRIV / "SignalForge_使用說明.pdf"
+PUB_DOCX = PUBLIC / "SignalForge_使用說明_公開版.docx"
+PUB_PDF = PUBLIC / "SignalForge_使用說明_公開版.pdf"
+GUIDE_MD = ROOT / "docs" / "USER-GUIDE.md"
+GUIDE_HTML = ROOT / "crates" / "dashboard" / "guide.html"
+DOCS_HTML = ROOT / "crates" / "dashboard" / "docs.html"
 
 
-def build(out):
+def build(out, public=False):
+    """public=True：不含「後台」「錄影」章節，章節重新編號，內文裡指到它們的句子改寫。"""
+    sec = [0]
+
+    def H(title):
+        sec[0] += 1
+        L.heading(doc, f"{sec[0]}. {title}", 2)
+
+    pub = rewrite_public if public else (lambda t: t)
     doc = Document()
     L.setup(doc)
     doc.styles["Normal"].font.size = Pt(10.5)  # 3 到 5 頁：比報告的 11 pt 小一點
@@ -24,10 +84,11 @@ def build(out):
 
     def P(t, **k):
         k.setdefault("indent", False)
-        return L.para(doc, t, **k)
+        return L.para(doc, pub(t), **k)
 
     def ITEMS(items, numbered=False):
         for i, t in enumerate(items, 1):
+            t = pub(t)
             p = L.para(doc, f"{i}. {t}" if numbered else f"・{t}", indent=False, space_after=2)
             p.paragraph_format.left_indent = Cm(0.8)
             p.paragraph_format.first_line_indent = Cm(-0.5)
@@ -49,6 +110,7 @@ def build(out):
         L.caption(doc, "圖", n["fig"], caption_text)
 
     def TABLE(header, rows, widths, caption_text):
+        rows = [[pub(c) for c in r] for r in rows if not (public and r[0].startswith("後台"))]
         n["tab"] += 1
         L.table_caption(doc, n["tab"], caption_text)
         L.table(doc, header, rows, widths, size=9.5)
@@ -57,14 +119,14 @@ def build(out):
     # ---- 標題與第 1 節
     L.heading(doc, "SignalForge 使用說明", 1)
     P("給錄 1 分鐘示範影片的組員，和報告當天上台操作網站的組員。只需要會開瀏覽器。按鈕名稱用「」框起來，和畫面上的字一樣。")
-    L.heading(doc, "1. 這是什麼", 2)
+    H("這是什麼")
     ITEMS(["中正交流道（兩個相鄰路口）的智慧紅綠燈展示網站：即時路口動畫、排隊數字和控制按鈕。",
            "網址 https://traffic.kbs0830.com ，手機、平板、電腦都能開，不用安裝、不用登入。",
            "頁首四個連結：「即時路況」（首頁）、「路口實驗室」、「技術文件」、「簡報」。後兩個另開新分頁。",
            "所有人看到的是同一個路口。你按了按鈕，別人的畫面也會跟著變。"])
 
     # ---- 第 2 節
-    L.heading(doc, "2. 首頁（即時路況）", 2)
+    H("首頁（即時路況）")
     PICS([("shot_dash_desktop.png", 9.6), ("shot_dash_mobile.png", 3.0)],
          "首頁。左：電腦版，地圖在左、控制與最近事件在右，下方是即時數據；右：手機版，控制區排在地圖下面")
     P("畫面由上到下：頁首（右上角「已連線」）；地圖（左上角標籤是「改善前」或「改善後」，右上角是「交織衝突」次數；上方「全景」「西側路口」「東側路口」切換鏡頭，電腦版另有「＋」「－」「重設」，手機用手指拖曳與雙指縮放）；「控制」；「最近事件」（按「全部事件」展開）；"
@@ -89,7 +151,7 @@ def build(out):
            "救護車按鈕灰色：下方寫「已有救護車事件進行中，結束後才能再叫。」或「救護車冷卻 N 秒」。"])
 
     # ---- 第 3 節
-    L.heading(doc, "3. 路口實驗室", 2)
+    H("路口實驗室")
     P("頁首點「路口實驗室」，或網址後面加 #/lab。這一頁在你自己的瀏覽器裡計算，不會動到首頁的路口，沒有冷卻，可以隨便按。")
     PICS([("shot_lab_overview.png", 7.0), ("shot_lab_compare.png", 7.0)],
          "路口實驗室。左：上半部是題目、控制列、A／B 並排的兩張圖與目前差距（此圖選的是「中正路交流道」，速度 16×）；右：往下捲是「結論」")
@@ -101,41 +163,42 @@ def build(out):
            "結論：頁面下方的「結論」在載入後自動算，分「標誌標線的重要」和「燈號控制的影響」。用「平常」流量算，不隨「車流」按鈕變；是 5 個固定種子各 600 秒的模型結果，不是實地量測；不穩定的組會直接寫「不下結論」。",
            "底下四個摺疊區：「全部比較（標誌標線、燈號控制、各國設計）」、「自己設計一個路口」（填完按「放到右邊比較」）、「模型說明與限制」、「參考資料出處」。"])
 
-    # ---- 第 4 節
-    L.heading(doc, "4. 後台", 2)
-    ITEMS(["網址 https://traffic.kbs0830.com/admin ，要直接輸入，首頁沒有連結。用高科大的 Google 帳號（@nkust.edu.tw 網域）或站長登入，其他帳號進不去（顯示找不到頁面）。",
-           "頁面每 2 秒更新，可看「桌機主機」、「Raspberry Pi」（溫度、負載、Wi-Fi、雷達狀態、資料幾秒前）、「controller 與連線」（感知層在線、模式、配置、公開控制冷卻、限流被擋次數等）。"])
-    PICS([("shot_admin.png", 10.0)], "後台（本機開啟，登入欄顯示「本機」）。右上角的大按鈕是前台鎖定開關，下方是「管理操作」")
-    ITEMS(["頁首大按鈕：「前台控制開放中（點此鎖定）」按下去鎖住前台所有人的控制；「展示中：前台控制已鎖定（點此解鎖）」按下去恢復。",
-           "後台操作不受 20 秒冷卻與鎖定影響，但同一種操作 2 秒內不能重複（會顯示「操作太快，請稍候一下再按」）。",
-           "「套用配時」：先選三個下拉選單（固定配時綠燈、智慧配時最長綠燈、固定配時東側相位差），再按，從下一個時相生效；「帶入目前值」改回實際值。",
-           "「模擬感知層斷線」：前台出現「感知層離線」橫幅，約 10 秒，之後 60 秒冷卻。",
-           "「重置展示」要按兩下：第一次按變成「再按一次確認重置」，4 秒內再按才執行。重置後模擬從頭開始，模式、車流、道路、配時回預設（智慧配時、尖峰、改善後），速度回 1×。",
-           "「執行實驗」：選情境、配置、秒數（60 到 3600）、種子後執行，跑完才回應。"])
+    if not public:  # 後台、錄影兩節只給組員，公開版不含
+        # ---- 第 4 節
+        H("後台")
+        ITEMS(["網址 https://traffic.kbs0830.com/admin ，要直接輸入，首頁沒有連結。用高科大的 Google 帳號（@nkust.edu.tw 網域）或站長登入，其他帳號進不去（顯示找不到頁面）。",
+               "頁面每 2 秒更新，可看「桌機主機」、「Raspberry Pi」（溫度、負載、Wi-Fi、雷達狀態、資料幾秒前）、「controller 與連線」（感知層在線、模式、配置、公開控制冷卻、限流被擋次數等）。"])
+        PICS([("shot_admin.png", 10.0)], "後台（本機開啟，登入欄顯示「本機」）。右上角的大按鈕是前台鎖定開關，下方是「管理操作」")
+        ITEMS(["頁首大按鈕：「前台控制開放中（點此鎖定）」按下去鎖住前台所有人的控制；「展示中：前台控制已鎖定（點此解鎖）」按下去恢復。",
+               "後台操作不受 20 秒冷卻與鎖定影響，但同一種操作 2 秒內不能重複（會顯示「操作太快，請稍候一下再按」）。",
+               "「套用配時」：先選三個下拉選單（固定配時綠燈、智慧配時最長綠燈、固定配時東側相位差），再按，從下一個時相生效；「帶入目前值」改回實際值。",
+               "「模擬感知層斷線」：前台出現「感知層離線」橫幅，約 10 秒，之後 60 秒冷卻。",
+               "「重置展示」要按兩下：第一次按變成「再按一次確認重置」，4 秒內再按才執行。重置後模擬從頭開始，模式、車流、道路、配時回預設（智慧配時、尖峰、改善後），速度回 1×。",
+               "「執行實驗」：選情境、配置、秒數（60 到 3600）、種子後執行，跑完才回應。"])
 
-    # ---- 第 5 節
-    L.heading(doc, "5. 錄 1 分鐘示範影片", 2)
-    P("簡報「示範影片」那一頁訂的四步，照順序錄。下面的秒數是 2026-12-17 在測試用的控制器上照這個順序實際按一遍量到的，四步總長約 65 秒；車流每次不同，數字當參考。", keep=True)
-    P("錄影前：", bold=True, keep=True, space_after=2)
-    ITEMS(["用電腦瀏覽器開首頁，視窗要夠寬才看得到地圖右邊的控制區；視窗不夠高時地圖下面那排即時數據會被切到（實測 1440×900 只露出上半），先確認要拍的東西都在畫面裡。",
-           "請有權限的人開後台：確認「公開控制冷卻（救護車／情境）」是 0 ／ 0 秒、前台控制開放中，再按「重置展示」（兩下確認）。重置後是智慧配時、尖峰、改善後、1×。重置不會清掉前台已在跑的冷卻，車流也從零開始累積：等 1 分鐘左右，路口有車在排隊、控制區沒有「冷卻 N 秒」再開錄。",
-           "首頁右上角是「已連線」，地圖上方沒有「感知層離線」的提示條，控制區沒有「控制已鎖定」。錄影期間不要有別人同時操作。",
-           "速度：第 ② 步要開「4×」才看得到交織衝突增加（「1×」下實測 28 秒都是 0 次），其餘步驟用「1×」。冷卻是現實秒，開倍速不會變短。"], numbered=True)
-    P("操作順序：", bold=True, keep=True, space_after=2)
-    TABLE(["步驟", "操作", "畫面上該看到什麼（實測）"], [
-        ["① 看即時路口與排隊（約 8 秒）", "停在「全景」不按按鈕；想特寫就按「西側路口」或「東側路口」，再按回「全景」",
-         "車流與燈號；「西側排隊」「東側排隊」的輛數；「排隊走勢，模擬近 3 分鐘」兩條折線"],
-        ["② 切換改善前、改善後，看交織衝突（約 22 秒）", "按「4×」，再按「改善前」；等「道路」列的「冷卻 N 秒」倒數完，按「改善後」，再按回「1×」",
-         "地圖左上角標籤變「改善前」。按下後約 10 秒「交織衝突」開始增加，20 秒時 7 次；換成「改善後」後停在 8 次不再增加（不會歸零）。20 秒冷卻不能跳過，剪輯時處理"],
-        ["③ 切換智慧、固定配時（約 20 秒）", "按「固定配時」，停 15 秒左右，再按「智慧配時」。這一列沒有冷卻",
-         "一分鐘內不一定看得出差別。實測兩次：一次西側排隊 20 秒內從 16 輛升到 46 輛，另一次 14 秒只從 10 輛變 17 輛。「平均等待」是累計平均，幾乎不動。要講差多少，用頁面下方「實驗結果」的數字"],
-        ["④ 放救護車，看優先通行（約 13 秒）", "先確認是「智慧配時」（固定配時不優先），按「救護車　中正一路」",
-         "不到 1 秒，地圖上方出現提示條「救護車通過中，中正一路路線（經兩個路口）……號誌正在讓路，已出現 N 秒」，地圖上有「救護車」標籤；12.8 秒後通過、提示消失。「救護車　下匝道」只經過西側路口，5.1 秒就結束"],
-    ], [3.6, 5.2, 7.2], "示範影片四步")
-    P("錄完後請有權限的人在後台再「重置展示」一次，恢復預設。")
+        # ---- 第 5 節
+        H("錄 1 分鐘示範影片")
+        P("簡報「示範影片」那一頁訂的四步，照順序錄。下面的秒數是 2026-12-17 在測試用的控制器上照這個順序實際按一遍量到的，四步總長約 65 秒；車流每次不同，數字當參考。", keep=True)
+        P("錄影前：", bold=True, keep=True, space_after=2)
+        ITEMS(["用電腦瀏覽器開首頁，視窗要夠寬才看得到地圖右邊的控制區；視窗不夠高時地圖下面那排即時數據會被切到（實測 1440×900 只露出上半），先確認要拍的東西都在畫面裡。",
+               "請有權限的人開後台：確認「公開控制冷卻（救護車／情境）」是 0 ／ 0 秒、前台控制開放中，再按「重置展示」（兩下確認）。重置後是智慧配時、尖峰、改善後、1×。重置不會清掉前台已在跑的冷卻，車流也從零開始累積：等 1 分鐘左右，路口有車在排隊、控制區沒有「冷卻 N 秒」再開錄。",
+               "首頁右上角是「已連線」，地圖上方沒有「感知層離線」的提示條，控制區沒有「控制已鎖定」。錄影期間不要有別人同時操作。",
+               "速度：第 ② 步要開「4×」才看得到交織衝突增加（「1×」下實測 28 秒都是 0 次），其餘步驟用「1×」。冷卻是現實秒，開倍速不會變短。"], numbered=True)
+        P("操作順序：", bold=True, keep=True, space_after=2)
+        TABLE(["步驟", "操作", "畫面上該看到什麼（實測）"], [
+            ["① 看即時路口與排隊（約 8 秒）", "停在「全景」不按按鈕；想特寫就按「西側路口」或「東側路口」，再按回「全景」",
+             "車流與燈號；「西側排隊」「東側排隊」的輛數；「排隊走勢，模擬近 3 分鐘」兩條折線"],
+            ["② 切換改善前、改善後，看交織衝突（約 22 秒）", "按「4×」，再按「改善前」；等「道路」列的「冷卻 N 秒」倒數完，按「改善後」，再按回「1×」",
+             "地圖左上角標籤變「改善前」。按下後約 10 秒「交織衝突」開始增加，20 秒時 7 次；換成「改善後」後停在 8 次不再增加（不會歸零）。20 秒冷卻不能跳過，剪輯時處理"],
+            ["③ 切換智慧、固定配時（約 20 秒）", "按「固定配時」，停 15 秒左右，再按「智慧配時」。這一列沒有冷卻",
+             "一分鐘內不一定看得出差別。實測兩次：一次西側排隊 20 秒內從 16 輛升到 46 輛，另一次 14 秒只從 10 輛變 17 輛。「平均等待」是累計平均，幾乎不動。要講差多少，用頁面下方「實驗結果」的數字"],
+            ["④ 放救護車，看優先通行（約 13 秒）", "先確認是「智慧配時」（固定配時不優先），按「救護車　中正一路」",
+             "不到 1 秒，地圖上方出現提示條「救護車通過中，中正一路路線（經兩個路口）……號誌正在讓路，已出現 N 秒」，地圖上有「救護車」標籤；12.8 秒後通過、提示消失。「救護車　下匝道」只經過西側路口，5.1 秒就結束"],
+        ], [3.6, 5.2, 7.2], "示範影片四步")
+        P("錄完後請有權限的人在後台再「重置展示」一次，恢復預設。")
 
     # ---- 第 6 節
-    L.heading(doc, "6. 常見狀況", 2)
+    H("常見狀況")
     TABLE(["看到的畫面", "意思與處理"], [
         ["彈出「冷卻中，請 N 秒後再試」或「操作太頻繁，請稍後再試」", "前者：冷卻全站共用，別人剛按過，等 N 秒；後者：你的網路出口 1 分鐘內按太多次，停幾秒再按"],
         ["控制區最上面出現「控制已鎖定」，按鈕變灰", "後台鎖住了前台控制。請有後台權限的人解鎖"],
@@ -146,13 +209,226 @@ def build(out):
     doc.save(out)
 
 
-def main():
-    build(str(OUT_DOCX))
-    print("docx", OUT_DOCX.name)
-    if "--no-pdf" in sys.argv:
-        return
-    js = PRIV / "guide_pages.json"
-    r = subprocess.run(["pwsh", "-NoProfile", "-File", str(HERE / "word_export.ps1"), str(OUT_DOCX), str(OUT_PDF), str(js)],
+
+# ====================== 網頁版（guide.html）======================
+
+def public_md_text():
+    """讀 docs/USER-GUIDE.md，套用公開版規則，回傳 (標題, 前言段落 list, [(章節標題, 內容行 list)])。"""
+    text = GUIDE_MD.read_text(encoding="utf-8").replace("\r\n", "\n")
+    parts = re.split(r"^## ", text, flags=re.M)
+    head, secs = parts[0], parts[1:]
+    intro = [rewrite_public(x.strip()) for x in head.split("\n\n")[1:] if x.strip()]  # 第一段是 # 標題
+    kept = []
+    for sec in secs:
+        title, _, body = sec.partition("\n")
+        title = re.sub(r"^\d+\.\s*", "", title.strip())
+        if EXCLUDE_TITLE.search(title):
+            continue
+        body = "\n".join(
+            rewrite_public(ln) for ln in body.split("\n")
+            if not (ln.startswith("|") and ln.split("|")[1].strip().startswith("後台"))
+        )
+        kept.append((rewrite_public(title), body.strip("\n").split("\n")))
+    return intro, kept
+
+
+def inline(t):
+    t = _html.escape(t, quote=False)
+    t = re.sub(r"(https?://[A-Za-z0-9._~:/?#@!$&'*+,;=%\-]+)", r'<a href="\1">\1</a>', t)
+    t = re.sub(r"\*\*(.+?)\*\*", r"<strong>\1</strong>", t)
+    t = re.sub(r"`([^`]+)`", r"<code>\1</code>", t)
+    return t
+
+
+def render_list(items, i, indent):
+    tag = "ul" if items[i][1] == "-" else "ol"
+    out = [f'<{tag} class="l">' if tag == "ol" else "<ul>"]
+    while i < len(items) and items[i][0] == indent:
+        out.append("<li>" + inline(items[i][2]))
+        i += 1
+        if i < len(items) and items[i][0] > indent:
+            sub, i = render_list(items, i, items[i][0])
+            out.append(sub)
+        out.append("</li>")
+    out.append(f"</{tag}>")
+    return "".join(out), i
+
+
+def render_table(rows):
+    cells = [[c.strip() for c in r.strip().strip("|").split("|")] for r in rows]
+    header, body = cells[0], cells[2:]  # cells[1] 是 |---|
+    out = ['<div class="tw"><table><thead><tr>' + "".join(f"<th>{inline(h)}</th>" for h in header) + "</tr></thead><tbody>"]
+    for r in body:
+        out.append("<tr>" + "".join(f'<td data-label="{_html.escape(header[k] if k < len(header) else "")}">{inline(c)}</td>' for k, c in enumerate(r)) + "</tr>")
+    out.append("</tbody></table></div>")
+    return "".join(out)
+
+
+def render_blocks(lines):
+    out, i, n = [], 0, len(lines)
+    item = re.compile(r"^(\s*)(-|\d+\.)\s+(.*)$")
+    while i < n:
+        ln = lines[i]
+        if not ln.strip():
+            i += 1
+        elif ln.startswith("### "):
+            out.append(f"<h3>{inline(ln[4:].strip())}</h3>")
+            i += 1
+        elif ln.startswith("|"):
+            j = i
+            while j < n and lines[j].startswith("|"):
+                j += 1
+            out.append(render_table(lines[i:j]))
+            i = j
+        elif item.match(ln):
+            items = []
+            while i < n and item.match(lines[i]):
+                m = item.match(lines[i])
+                items.append((len(m.group(1)), m.group(2) if m.group(2) == "-" else "1.", m.group(3)))
+                i += 1
+            html_, _ = render_list(items, 0, items[0][0])
+            out.append(html_)
+        else:
+            j = i
+            buf = []
+            while j < n and lines[j].strip() and not lines[j].startswith(("|", "### ")) and not item.match(lines[j]):
+                buf.append(lines[j].strip())
+                j += 1
+            out.append(f"<p>{inline(''.join(buf))}</p>")
+            i = j
+    return "\n".join(out)
+
+
+GUIDE_CSS = """
+/* 使用說明專用：清單與手機上的表格 */
+ol.l{list-style:decimal}
+li>ul,li>ol{margin:4px 0 6px}
+.lead strong,p strong{color:var(--asphalt)}
+@media (max-width:639px){
+  .tw{overflow:visible;border-top:2px solid var(--asphalt);border-bottom:1px solid var(--kerb)}
+  table{min-width:0;display:block}
+  thead{display:none}
+  tbody,tr,td{display:block}
+  tr{padding:8px 0;border-bottom:1px solid var(--kerb)}
+  tr:last-child{border-bottom:0}
+  td{border:0;padding:3px 12px}
+  td::before{content:attr(data-label);display:block;font-size:13px;font-weight:700;color:var(--asphalt2);line-height:1.4}
+  td[data-label=""]::before{display:none}
+}
+"""
+
+
+def build_html():
+    intro, secs = public_md_text()
+    docs = DOCS_HTML.read_text(encoding="utf-8")
+    style = re.search(r"<style>\n(.*?)</style>", docs, re.S).group(1)
+    marker = "/* ===== 亮點與技術選型"
+    assert marker in style, "docs.html 的樣式區塊結構變了，找不到截斷標記"
+    style = style.split(marker)[0]
+    style = re.sub(r"/\* 下載區塊.*?(?=@media \(prefers-reduced-motion)", "", style, flags=re.S)
+    icon = re.search(r'<link rel="icon" href="[^"]+" />', docs).group(0)
+    toc = "\n".join(f'      <li><a href="#s{k}"><span class="n">{k:02d}</span>{inline(t)}</a></li>' for k, (t, _) in enumerate(secs, 1))
+    body = []
+    for k, (t, lines) in enumerate(secs, 1):
+        body.append(f'<section id="s{k}">\n<h2><span class="num">{k:02d}</span>{inline(t)}</h2>\n{render_blocks(lines)}\n</section>')
+    lead = "\n".join(f'  <p class="lead">{inline(x)}</p>' for x in intro)
+    out = f'''<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<meta name="color-scheme" content="light" />
+<meta name="theme-color" content="#E9EBE8" />
+<title>SignalForge 使用說明｜邊緣運算智慧號誌系統</title>
+{icon}
+<!-- 由 tools/report/build_guide.py --html 從 docs/USER-GUIDE.md 產生，請改來源再重產，不要直接改這個檔 -->
+<style>
+{style}{GUIDE_CSS}</style>
+</head>
+<body>
+<header class="site">
+  <a class="roadsign" href="/" aria-label="回即時路況"><span class="roadsign-in" style="display:block"><span class="rs-t" style="display:block">中正交流道 智慧號誌</span><span class="rs-e" style="display:block">SignalForge Zhongzheng Interchange</span></span></a>
+  <nav aria-label="頁面">
+    <a href="/">即時路況</a>
+    <a href="/#/lab">路口實驗室</a>
+    <a href="/docs.html">技術文件</a>
+    <a href="/guide.html" aria-current="page">使用說明</a>
+    <a href="/slides/">簡報</a>
+  </nav>
+</header>
+
+<div class="layout">
+<nav aria-label="目錄">
+  <details class="toc" id="toc" open>
+    <summary></summary>
+    <ol>
+{toc}
+    </ol>
+  </details>
+</nav>
+
+<main>
+<header class="hero">
+  <div class="eyebrow">使用說明</div>
+  <h1>SignalForge 使用說明</h1>
+{lead}
+  <div class="badges">
+    <a class="badge" href="/downloads/SignalForge-user-guide.pdf" download>下載 PDF 版</a>
+  </div>
+</header>
+
+{chr(10).join(body)}
+
+<footer>SignalForge 使用說明｜按鈕名稱以畫面上的字為準。 <a href="/">← 回即時路況</a></footer>
+</main>
+</div>
+
+<script>
+(function () {{
+  var toc = document.getElementById('toc');
+  if (window.innerWidth < 980) toc.removeAttribute('open');
+  var links = Array.prototype.slice.call(document.querySelectorAll('.toc a'));
+  links.forEach(function (a) {{
+    a.addEventListener('click', function () {{
+      if (window.innerWidth < 980) toc.removeAttribute('open');
+    }});
+  }});
+  if (!('IntersectionObserver' in window)) return;
+  var map = {{}};
+  links.forEach(function (a) {{ map[a.getAttribute('href').slice(1)] = a; }});
+  var io = new IntersectionObserver(function (es) {{
+    es.forEach(function (e) {{
+      if (e.isIntersecting) {{
+        links.forEach(function (l) {{ l.classList.remove('on'); }});
+        var a = map[e.target.id]; if (a) a.classList.add('on');
+      }}
+    }});
+  }}, {{ rootMargin: '-10% 0px -80% 0px' }});
+  Object.keys(map).forEach(function (id) {{ var s = document.getElementById(id); if (s) io.observe(s); }});
+}})();
+</script>
+</body>
+</html>
+'''
+    text = re.sub(r"<[^>]+>", " ", re.sub(r"<style>.*?</style>|<script>.*?</script>|<!--.*?-->", "", out, flags=re.S))
+    check_public(text, "guide.html")
+    GUIDE_HTML.write_text(out, encoding="utf-8", newline="\n")
+    print("html", GUIDE_HTML.relative_to(ROOT), f"{len(secs)} 節", [t for t, _ in secs])
+
+
+# ====================== 入口 ======================
+
+def docx_text(path):
+    d = Document(str(path))
+    parts = [p.text for p in d.paragraphs]
+    for t in d.tables:
+        for r in t.rows:
+            parts += [c.text for c in r.cells]
+    return "\n".join(parts)
+
+
+def export_pdf(docx, pdf, js):
+    r = subprocess.run(["pwsh", "-NoProfile", "-File", str(HERE / "word_export.ps1"), str(docx), str(pdf), str(js)],
                        capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=600)
     if r.returncode == 3:
         print("Word 正在執行，沒有產 PDF（不碰使用者的 Word）")
@@ -160,6 +436,23 @@ def main():
         raise RuntimeError(r.stdout + r.stderr)
     else:
         print(r.stdout.strip())
+
+
+def main(argv=None):
+    argv = sys.argv[1:] if argv is None else argv
+    if "--html" in argv:
+        build_html()
+        return
+    public = "--public" in argv
+    out_docx, out_pdf = (PUB_DOCX, PUB_PDF) if public else (OUT_DOCX, OUT_PDF)
+    out_docx.parent.mkdir(parents=True, exist_ok=True)
+    build(str(out_docx), public=public)
+    if public:
+        check_public(docx_text(out_docx), "公開版 docx")
+    print("docx", out_docx.name)
+    if "--no-pdf" in argv:
+        return
+    export_pdf(out_docx, out_pdf, out_docx.parent / "guide_pages.json")
 
 
 if __name__ == "__main__":

@@ -14,7 +14,8 @@ from issues_table import ISSUES
 from shots import SHOTS
 
 
-def build(out, pages=None):
+def build(out, pages=None, public=False):
+    """public=True：封面組員表與分工表拿掉學號欄（姓名與負責項目保留），其餘相同。"""
     pages = pages or {}
     doc = Document()
     L.setup(doc)
@@ -67,7 +68,10 @@ def build(out, pages=None):
         p = doc.add_paragraph(); p.paragraph_format.space_after = Pt(3)
         L.add_text(p, f"{k}　{v}", 12.5)
     doc.add_paragraph()
-    L.table(doc, ["號碼", "姓名", "學號", "負責項目"], [[m[0], m[2], m[3], m[1]] for m in members], [1.5, 2.4, 3.2, 8.2], 11, ["c", "l", "l", "l"])
+    if public:
+        L.table(doc, ["號碼", "姓名", "負責項目"], [[m[0], m[2], m[1]] for m in members], [1.5, 2.8, 11.1], 11, ["c", "l", "l"])
+    else:
+        L.table(doc, ["號碼", "姓名", "學號", "負責項目"], [[m[0], m[2], m[3], m[1]] for m in members], [1.5, 2.4, 3.2, 8.2], 11, ["c", "l", "l", "l"])
     # 新節：正文
     sec = doc.add_section(WD_SECTION.NEW_PAGE)
     sec.header.is_linked_to_previous = False
@@ -134,7 +138,7 @@ def build(out, pages=None):
     H2("3.3　Pi 與雷達共存")
     P(f"那台 Pi 本來就在家裡跑 FR24 的飛機雷達，所以我們的程式一定要輕，也不能影響雷達。simulator 是從 Windows 桌機直接交叉編譯成 aarch64 的 musl 靜態執行檔，大小 {d('pi.arch_otel_mb')} MB（最早的版本是 {d('pi.arch_mb')} MB，後來加了 OpenTelemetry 與 Pi 數值回報）。2026-12-16 換版後實測，連線中實體記憶體約 {d('bench.pi_rss_mb')} MB，CPU 約單核的 {d('bench.pi_cpu_pct')}%（1 倍速、30 秒平均）。systemd 設定了 Nice=10、CPUQuota=30%、LimitAS=128M。Pi 的核心沒有開 memory cgroup，MemoryMax 寫了不會生效，要開得改開機參數並重開機，會動到雷達，所以改用 LimitAS。部署前後 fr24feed 都是 connected。")
     pi = ROOT / "docs" / "presentation" / "img" / "pi-case.jpg"
-    if pi.exists():
+    if pi.exists() and not public:  # 實物照在使用者家裡拍的，公開版不放；圖號由 fig_n 計數，後面的圖自動接續
         fig_n[0] += 1
         L.picture(doc, pi, 6.0)
         L.caption(doc, "圖", fig_n[0], "感知層使用的 Raspberry Pi 3B（黑色外殼，旁邊是雷達用的 RTL-SDR）")
@@ -520,7 +524,10 @@ def build(out, pages=None):
     # ---------- 11 分工與參考 ----------
     H1("11　分工與參考資料")
     H2("11.1　分工")
-    TABLE("分工", ["號碼", "姓名", "學號", "負責項目"], [[m[0], m[2], m[3], m[1]] for m in members], [1.5, 2.4, 3.2, 8.6], ["c", "l", "l", "l"])
+    if public:
+        TABLE("分工", ["號碼", "姓名", "負責項目"], [[m[0], m[2], m[1]] for m in members], [1.5, 2.8, 11.4], ["c", "l", "l"])
+    else:
+        TABLE("分工", ["號碼", "姓名", "學號", "負責項目"], [[m[0], m[2], m[3], m[1]] for m in members], [1.5, 2.4, 3.2, 8.6], ["c", "l", "l", "l"])
     H2("11.2　參考資料")
     P("路口實驗室的文獻編號沿用專案文件 docs/LAB-MODEL.md 的編號。標間接的是只讀到二手或摘要，標未讀全文的是只確認書目，沒有把它們當成原文引用。", indent=False)
     refs = [
