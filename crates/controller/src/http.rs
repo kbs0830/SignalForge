@@ -294,7 +294,7 @@ async fn reset_vehicles(State(app): State<AppState>) -> Response {
     control(&app, Control::ResetVehicles).await
 }
 
-/// 倍速：`{"speed": 1|2|4|8}`，其餘值回 400。與切換智慧／固定配時同一組保護：公開控制路由的每 IP 限流、
+/// 倍速：`{"speed": 1|2|4|8|16|32}`，其餘值回 400。與切換智慧／固定配時同一組保護：公開控制路由的每 IP 限流、
 /// 後台鎖定時回 423，沒有額外冷卻。
 async fn set_speed(
     State(app): State<AppState>,
@@ -302,7 +302,7 @@ async fn set_speed(
 ) -> Response {
     match body {
         Ok(Json(req)) => control(&app, Control::SetSpeed(req.speed)).await,
-        Err(e) => bad_body("需要 {\"speed\": 1、2、4 或 8}", &e),
+        Err(e) => bad_body("需要 {\"speed\": 1、2、4、8、16 或 32}", &e),
     }
 }
 
@@ -1557,7 +1557,7 @@ mod tests {
         assert_eq!(live_state(&app).await.speed, 1);
         assert_eq!(health_speed(&app).await, 1);
 
-        // 非法：不在 1、2、4、8 內、超出範圍、缺欄位、不是 JSON，一律 400 invalid_request
+        // 非法：不在 1、2、4、8、16、32 內、超出範圍、缺欄位、不是 JSON，一律 400 invalid_request
         for body in [
             r#"{"speed":3}"#,
             r#"{"speed":0}"#,
@@ -1572,7 +1572,7 @@ mod tests {
         assert_eq!(live_state(&app).await.speed, 1, "非法值不改倍速");
 
         // 合法：沒有冷卻，連續切換都 200（只受每 IP 限流）；狀態與健康都跟著
-        for k in [4u8, 8, 2, 1] {
+        for k in [32u8, 16, 4, 1] {
             let body = format!(r#"{{"speed":{k}}}"#);
             let (status, _, bytes) = post_json(&app, "/api/control/speed", Some(&body)).await;
             assert_eq!(status, StatusCode::OK, "{body}");

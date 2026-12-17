@@ -26,7 +26,7 @@ tracing-opentelemetry.workspace = true
 [dev-dependencies]
 signalforge-shared.workspace = true
 opentelemetry_sdk = { workspace = true, features = ["testing"] }
-tokio = { workspace = true, features = ["io-util"] }
+tokio = { workspace = true, features = ["io-util", "test-util"] }
 
 [lints]
 workspace = true

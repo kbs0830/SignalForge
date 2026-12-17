@@ -12,7 +12,7 @@
 //!    （重試間隔 1 → 2 → 4 秒、上限 5 秒）。斷線期間節點照常 tick；`SensorNode` 自己會在 5 秒後
 //!    停止放行（規格要求），連上後以 controller 的回應為準。啟動時 controller 還沒開也走同一套重試。
 //!
-//! 倍速：controller 的每筆回應都帶目前要的倍速 k（1、2、4、8）；每一步仍是模擬的 1 秒，只是節拍改成每
+//! 倍速：controller 的每筆回應都帶目前要的倍速 k（1、2、4、8、16、32）；每一步仍是模擬的 1 秒，只是節拍改成每
 //! 1000/k 毫秒一步，排隊上報的期限跟著縮成 `min(900 毫秒, 節拍 × 0.9)`。重連、退避、健康回報、Pi 主機取樣
 //! 這些以現實時間計的常數不動；斷線後在收到第一筆回應前回到 1×。
 
@@ -28,6 +28,7 @@ use signalforge_link::coap::{
     CoapClient, CoapError, PATH_EVENT, PATH_HEALTH, PATH_QUEUE, Retransmit,
 };
 use signalforge_link::dtls::DtlsConfig;
+use signalforge_link::pacer::Pacer;
 use signalforge_shared::node::SensorNode;
 use signalforge_shared::pi::PiHealth;
 use signalforge_shared::types::speed_period;
@@ -56,13 +57,10 @@ pub fn report_deadline(speed: u8) -> Duration {
     REPORT_DEADLINE.min(speed_period(speed).mul_f64(0.9))
 }
 
-/// 以倍速 `speed` 的節拍建立 tick 計時器：第一個 tick 在一個完整間隔之後；晚到的 tick 不補跑，
-/// 也不順延後面的格線（`Skip`），這樣在計時器解析度粗的平台上長期平均仍是準確的 k 步／秒。
-fn step_interval(speed: u8) -> tokio::time::Interval {
-    let period = speed_period(speed);
-    let mut interval = tokio::time::interval_at(tokio::time::Instant::now() + period, period);
-    interval.set_missed_tick_behavior(MissedTickBehavior::Skip);
-    interval
+/// 以倍速 `speed` 的節拍建立節拍器：第一步在一個完整間隔之後；晚到的步補跑、不丟步
+/// （原因見 [`signalforge_link::pacer`]）。
+fn step_pacer(speed: u8) -> Pacer {
+    Pacer::new(speed_period(speed))
 }
 
 pub fn now_ms() -> u64 {
@@ -132,7 +130,7 @@ pub async fn run(cfg: &SimulatorConfig, dtls: DtlsConfig, shutdown: impl Future<
     uplink.maybe_start_connect();
 
     let mut running_speed = uplink.speed;
-    let mut interval = step_interval(running_speed);
+    let mut pacer = step_pacer(running_speed);
     tokio::pin!(shutdown);
 
     loop {
@@ -147,13 +145,17 @@ pub async fn run(cfg: &SimulatorConfig, dtls: DtlsConfig, shutdown: impl Future<
                 uplink.connecting = None;
                 uplink.on_connect_result(joined);
             }
-            _ = interval.tick() => uplink.on_tick().await,
+            () = tokio::time::sleep_until(pacer.next_at()) => {
+                for _ in 0..pacer.due(tokio::time::Instant::now()) {
+                    uplink.on_tick().await;
+                }
+            }
         }
         // 倍速變了（controller 回應帶來新值，或斷線退回 1×）：換成新節拍
         if uplink.speed != running_speed {
             running_speed = uplink.speed;
             tracing::info!(speed = running_speed, "倍速改為 {running_speed}×");
-            interval = step_interval(running_speed);
+            pacer = step_pacer(running_speed);
         }
     }
 
@@ -174,7 +176,7 @@ struct Uplink {
     boot_id: u32,
     started: Instant,
     ticks: u64,
-    /// 目前的倍速（1、2、4、8）；controller 每筆回應都帶，斷線後在收到第一筆回應前是 1。
+    /// 目前的倍速（1、2、4、8、16、32）；controller 每筆回應都帶，斷線後在收到第一筆回應前是 1。
     speed: u8,
     /// 上一次送健康回報的時間（現實時間）。
     last_health: Option<Instant>,
@@ -491,7 +493,7 @@ mod tests {
         assert_eq!(report_deadline(2), Duration::from_millis(450));
         assert_eq!(report_deadline(4), Duration::from_micros(225_000));
         assert_eq!(report_deadline(8), Duration::from_micros(112_500));
-        for speed in [1u8, 2, 4, 8] {
+        for speed in [1u8, 2, 4, 8, 16, 32] {
             assert!(report_deadline(speed) < speed_period(speed), "{speed}×");
             assert!(report_deadline(speed) <= REPORT_DEADLINE);
         }
@@ -499,7 +501,7 @@ mod tests {
 
     #[test]
     fn 非法倍速當一倍() {
-        for bad in [0u8, 3, 5, 16, 255] {
+        for bad in [0u8, 3, 5, 12, 64, 255] {
             assert_eq!(report_deadline(bad), report_deadline(1));
             assert_eq!(speed_period(bad), Duration::from_secs(1));
         }
@@ -507,13 +509,31 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn 節拍間隔跟著倍速_第一個_tick_在一個完整間隔之後() {
-        for (speed, ms) in [(1u8, 1000u64), (2, 500), (4, 250), (8, 125)] {
-            let mut interval = step_interval(speed);
+        for (speed, ms) in [
+            (1u8, 1000u64),
+            (2, 500),
+            (4, 250),
+            (8, 125),
+            (16, 62),
+            (32, 31),
+        ] {
+            let mut pacer = step_pacer(speed);
             let t0 = tokio::time::Instant::now();
-            interval.tick().await;
-            assert_eq!(t0.elapsed(), Duration::from_millis(ms), "{speed}×");
-            interval.tick().await;
-            assert_eq!(t0.elapsed(), Duration::from_millis(ms * 2), "{speed}×");
+            tokio::time::sleep_until(pacer.next_at()).await;
+            assert_eq!(pacer.due(tokio::time::Instant::now()), 1);
+            assert!(
+                t0.elapsed() >= Duration::from_millis(ms)
+                    && t0.elapsed() <= Duration::from_millis(ms + 1),
+                "{speed}×：{:?}",
+                t0.elapsed()
+            );
+            tokio::time::sleep_until(pacer.next_at()).await;
+            assert_eq!(pacer.due(tokio::time::Instant::now()), 1);
+            assert!(
+                t0.elapsed() <= Duration::from_millis(ms * 2 + 2),
+                "{speed}×：{:?}",
+                t0.elapsed()
+            );
         }
     }
 }

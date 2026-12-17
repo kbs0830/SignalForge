@@ -14,6 +14,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
+use signalforge_link::pacer::Pacer;
 use signalforge_shared::api::{
     AmbulanceView, ArmDeparture, ArmState, ControllerHealth, Cooldowns, EventKind, Health,
     HistoryPoint, IntersectionState, LaneState, LinkDirState, LinkState, LiveEvent, LiveState,
@@ -22,14 +23,14 @@ use signalforge_shared::api::{
 use signalforge_shared::geo::{self, Arm, Junction, LINK_LANES, Layout, Link, PhaseView};
 use signalforge_shared::pi::PiHealth;
 use signalforge_shared::traffic::{TimingSetting, TrafficSettings};
-use signalforge_shared::types::{SPEEDS, speed_period};
+use signalforge_shared::types::{LEGACY_MAX_SPEED, MAX_SPEED, SPEEDS, speed_period};
 use signalforge_shared::wire::{
     CommandKind, DownCommand, EventReport, HealthReport, PROTO_VER, QueueReport, ReportAck,
     SensorEvent,
 };
 use signalforge_shared::{Direction, JunctionSignal, Mode, Scenario, SignalState};
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
-use tokio::time::{Instant, MissedTickBehavior};
+use tokio::time::Instant;
 
 use crate::config::Config;
 use crate::coord::{self, CoordParams};
@@ -48,14 +49,10 @@ const QUEUE_APPROACH: [[&str; 4]; 2] = [
 ];
 
 /// 引擎的 tick 節拍：每 1000/k 毫秒一步（每一步是模擬的 1 秒）。
-/// 第一個 tick 在一個完整間隔之後；晚到的 tick 不補跑也不順延整條時間軸（`Skip`，格線對齊）。
-/// 不用 `Delay`：Windows 的計時器解析度約 15 毫秒，`Delay` 每次晚到都把後面全部順延，
-/// 8×（125 毫秒）實測 8 秒只走 57 步（理想 64），與感知層的節拍越差越遠；`Skip` 實測 64 步。
-fn tick_interval(speed: u8) -> tokio::time::Interval {
-    let period = speed_period(speed);
-    let mut interval = tokio::time::interval_at(Instant::now() + period, period);
-    interval.set_missed_tick_behavior(MissedTickBehavior::Skip);
-    interval
+/// 用 [`Pacer`]：晚到的步補跑、不丟步。Windows 的計時器解析度約 15 毫秒，tokio 的 `Interval`
+/// 不論 `Delay` 還是 `Skip` 都會在 16×／32× 掉步（`Skip` 把晚 5 毫秒以上的 tick 當成錯過）。
+fn tick_pacer(speed: u8) -> Pacer {
+    Pacer::new(speed_period(speed))
 }
 
 pub fn now_ms() -> u64 {
@@ -86,7 +83,7 @@ pub enum Control {
     SetLocked(bool),
     /// 開放或關閉路口實驗室頁面（只有後台身分能送；預設開放）。
     SetLabOpen(bool),
-    /// 倍速（1、2、4、8）：引擎的 tick 與感知層的節拍都改成每 1000/k 毫秒一步，每一步仍是模擬的 1 秒。
+    /// 倍速（1、2、4、8、16、32）：引擎的 tick 與感知層的節拍都改成每 1000/k 毫秒一步，每一步仍是模擬的 1 秒。
     SetSpeed(u8),
 }
 
@@ -451,7 +448,7 @@ pub struct Engine {
     /// 已發出、還在等感知層套用的「重新起算」指令編號：套用後（上報的 `applied_command_id` 追上）
     /// 才把基準定在新模擬的累計值，否則切換瞬間還在跑舊設定的幾筆上報會被算進新設定。
     conflict_rebase_cmd: Option<u32>,
-    /// 倍速（1、2、4、8）。每一步（引擎 tick、感知層一筆上報）仍是模擬的 1 秒；
+    /// 倍速（1、2、4、8、16、32）。每一步（引擎 tick、感知層一筆上報）仍是模擬的 1 秒；
     /// 引擎 tick 的間隔是 1000/speed 毫秒，每筆回應都帶它，感知層重連後自然對齊。
     /// 冷卻、離線判定（5 秒）、救護車逾時、模擬斷線這些都以現實時間計，不受它影響。
     speed: u8,
@@ -623,15 +620,17 @@ impl Engine {
 
     pub async fn run(mut self) {
         let mut running_speed = self.speed;
-        let mut interval = tick_interval(running_speed);
+        let mut pacer = tick_pacer(running_speed);
         loop {
             // biased：同一個時刻到期的 tick 一律先於訊息處理，順序固定（測試與可重現性都靠這個）
             tokio::select! {
                 biased;
-                _ = interval.tick() => {
-                    let started = std::time::Instant::now();
-                    self.on_tick();
-                    instruments().record_tick(started.elapsed());
+                () = tokio::time::sleep_until(pacer.next_at()) => {
+                    for _ in 0..pacer.due(Instant::now()) {
+                        let started = std::time::Instant::now();
+                        self.on_tick();
+                        instruments().record_tick(started.elapsed());
+                    }
                 }
                 msg = self.rx.recv() => match msg {
                     Some(msg) => self.on_msg(msg),
@@ -641,7 +640,7 @@ impl Engine {
             // 倍速改了（或 reset 回 1×）：換一個新節拍，從現在起算一個新的間隔
             if self.speed != running_speed {
                 running_speed = self.speed;
-                interval = tick_interval(running_speed);
+                pacer = tick_pacer(running_speed);
             }
         }
     }
@@ -927,7 +926,23 @@ impl Engine {
         // Pi 數值只留在引擎裡給後台用，不進 Health（公開）
         self.pi = h.pi.clone().map(|p| (Instant::now(), p));
         self.sensor_health = Some(h);
+        // 換上了比較舊的感知層（例如退版）：目前的倍速它跟不上，降到它能跑的最高倍速
+        let cap = self.sensor_max_speed();
+        if self.speed > cap {
+            self.speed = cap;
+            let text = format!("感知層最高只支援 {cap}×，倍速降為 {cap}×");
+            self.emit(EventKind::System, &text);
+            self.publish();
+        }
         self.publish_health();
+    }
+
+    /// 感知層認得的最高倍速：健康回報有 `max_speed` 用它；是舊版（沒有這個欄位）就是 8；
+    /// 還沒收到任何健康回報就不設限（不知道，也沒有感知層可以對不上）。
+    fn sensor_max_speed(&self) -> u8 {
+        self.sensor_health.as_ref().map_or(MAX_SPEED, |h| {
+            h.max_speed.unwrap_or(LEGACY_MAX_SPEED).min(MAX_SPEED)
+        })
     }
 
     fn on_handshake(&mut self, handshake: Handshake) {
@@ -1044,7 +1059,14 @@ impl Engine {
             Control::SetSpeed(speed) => {
                 if !SPEEDS.contains(&speed) {
                     return Err(ControlError::Invalid(format!(
-                        "倍速只能是 1、2、4、8，收到 {speed}"
+                        "倍速只能是 1、2、4、8、16、32，收到 {speed}"
+                    )));
+                }
+                // 舊版感知層不認得 16×／32×，會悄悄當成 1×，兩邊的模擬時間就對不上：不讓切過去
+                let cap = self.sensor_max_speed();
+                if speed > cap {
+                    return Err(ControlError::Invalid(format!(
+                        "感知層版本太舊，最高只支援 {cap}×；請先更新樹莓派上的模擬器"
                     )));
                 }
                 // 沒有冷卻，與切換智慧／固定配時一樣：只受公開端點的每 IP 限流與後台鎖定；
@@ -2576,7 +2598,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn 倍速_引擎的_tick_每秒走_k_步() {
         let h = start();
-        for k in [4u8, 8, 2, 1] {
+        for k in [32u8, 16, 4, 8, 2, 1] {
             h.control(Control::SetSpeed(k)).await.unwrap().unwrap();
             assert_eq!(state(&h).await.speed, k);
             let before = state(&h).await.tick;
@@ -2588,6 +2610,33 @@ mod tests {
                 "{k}×：4 秒應走約 {want} 步，實際 {steps}"
             );
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn 倍速_舊版感知層不認得_16_和_32_不讓切過去() {
+        let h = start();
+        let mut n = node();
+        drive(&h, &mut n, 1).await;
+        // 舊版感知層的健康回報沒有 max_speed
+        let mut old = n.health(now_ms(), 5, "old");
+        old.max_speed = None;
+        h.sensor_health(old).await;
+        h.control(Control::SetSpeed(8)).await.unwrap().unwrap();
+        for k in [16u8, 32] {
+            let err = h.control(Control::SetSpeed(k)).await.unwrap().unwrap_err();
+            assert!(matches!(err, ControlError::Invalid(_)), "{k}");
+        }
+        assert_eq!(state(&h).await.speed, 8);
+        // 新版回報了 max_speed = 32：可以切
+        h.sensor_health(n.health(now_ms(), 15, "new")).await;
+        h.control(Control::SetSpeed(32)).await.unwrap().unwrap();
+        assert_eq!(state(&h).await.speed, 32);
+        // 換回舊版：自動降到 8×
+        let mut old = n.health(now_ms(), 25, "old");
+        old.max_speed = None;
+        h.sensor_health(old).await;
+        secs(1).await;
+        assert_eq!(state(&h).await.speed, 8);
     }
 
     #[tokio::test(start_paused = true)]
@@ -2603,7 +2652,7 @@ mod tests {
             "每筆都帶，不是只帶一次"
         );
         // 非法值被拒，不改目前的倍速；也不占任何冷卻
-        for bad in [0u8, 3, 5, 16, 255] {
+        for bad in [0u8, 3, 5, 12, 64, 255] {
             let err = h
                 .control(Control::SetSpeed(bad))
                 .await

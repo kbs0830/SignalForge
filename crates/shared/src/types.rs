@@ -8,12 +8,18 @@ use std::time::Duration;
 use crate::geo::{ENTRY_POINTS, Junction, Layout, MoveSet};
 
 /// 即時系統允許的倍速。倍速 k 的意思：每一步仍然代表模擬的 1 秒，只是現實時間每 1000/k 毫秒就走一步。
-pub const SPEEDS: [u8; 4] = [1, 2, 4, 8];
+pub const SPEEDS: [u8; 6] = [1, 2, 4, 8, 16, 32];
 
-/// 把收到的倍速整理成合法值：只認 1、2、4、8，其餘（含 0、缺值）一律當 1。
+/// 舊版感知層（健康回報沒有 `max_speed` 欄位）最高只認到這個倍速；更高的倍速它會悄悄當成 1×。
+pub const LEGACY_MAX_SPEED: u8 = 8;
+
+/// 這一版感知層與 controller 支援的最高倍速。
+pub const MAX_SPEED: u8 = 32;
+
+/// 把收到的倍速整理成合法值：只認 [`SPEEDS`] 裡的值，其餘（含 0、缺值）一律當 1。
 pub const fn normalize_speed(n: u8) -> u8 {
     match n {
-        2 | 4 | 8 => n,
+        2 | 4 | 8 | 16 | 32 => n,
         _ => 1,
     }
 }
@@ -23,9 +29,10 @@ pub const fn default_speed() -> u8 {
     1
 }
 
-/// 倍速 `speed` 下，現實時間每一步（模擬 1 秒）的間隔。
+/// 倍速 `speed` 下，現實時間每一步（模擬 1 秒）的間隔。用微秒算：32× 是 31.25 毫秒，
+/// 用整數毫秒會變成 31 毫秒（實際 32.3×）。
 pub fn speed_period(speed: u8) -> Duration {
-    Duration::from_millis(1000 / u64::from(normalize_speed(speed)))
+    Duration::from_micros(1_000_000 / u64::from(normalize_speed(speed)))
 }
 
 /// 救護車的行駛路線。

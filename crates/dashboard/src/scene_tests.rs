@@ -1548,7 +1548,7 @@ fn check_amb_run(r: &AmbRun, direction: Direction, k: f64) {
 
 #[test]
 fn 救護車一路開過去_下匝道_各倍速位置單調且通過前不消失() {
-    for k in [1.0, 2.0, 4.0, 8.0] {
+    for k in [1.0, 2.0, 4.0, 8.0, 16.0, 32.0] {
         let r = amb_run(Direction::NorthSouth, 0, k);
         check_amb_run(&r, Direction::NorthSouth, k);
     }
@@ -1556,7 +1556,7 @@ fn 救護車一路開過去_下匝道_各倍速位置單調且通過前不消失
 
 #[test]
 fn 救護車一路開過去_中正一路_連接段上不瞬移不重複_各倍速() {
-    for k in [1.0, 2.0, 4.0, 8.0] {
+    for k in [1.0, 2.0, 4.0, 8.0, 16.0, 32.0] {
         let r = amb_run(Direction::EastWest, 8, k);
         check_amb_run(&r, Direction::EastWest, k);
     }
@@ -1585,6 +1585,49 @@ fn ped_run(secs: u8, after_s: f64, set: impl Fn(&mut LiveState, u8)) -> (Scene, 
     }
     let left = s.peds.len();
     (s, peak, left)
+}
+
+/// 同 [`ped_run`]，但以倍速 `k` 推進：每個模擬秒切成每幀（1/60 現實秒）走 `k/60` 模擬秒的小步。
+fn ped_run_k(
+    secs: u8,
+    after_s: f64,
+    k: f64,
+    set: impl Fn(&mut LiveState, u8),
+) -> (Scene, usize, usize) {
+    let run = |s: &mut Scene, sim_s: f64, peak: &mut usize| {
+        let mut left = sim_s;
+        while left > 1e-9 {
+            let step = (k / 60.0).min(left);
+            left -= step;
+            s.advance(step / k, k);
+            *peak = (*peak).max(s.peds.len());
+        }
+    };
+    let mut s = Scene::new();
+    let mut peak = 0;
+    for sec in 0..secs {
+        let mut st = live(1 + u32::from(sec), 1, vec![]);
+        set(&mut st, secs - sec);
+        s.on_state(&st, f64::from(sec) * 1000.0 / k, sec == 0);
+        run(&mut s, 1.0, &mut peak);
+    }
+    let st = live(100, 1, vec![]);
+    s.on_state(&st, f64::from(secs) * 1000.0 / k, false);
+    run(&mut s, after_s, &mut peak);
+    let left = s.peds.len();
+    (s, peak, left)
+}
+
+#[test]
+fn 行人時相_各倍速下人一樣走完整條斑馬線_結束時走完() {
+    for k in [1.0, 4.0, 8.0, 16.0, 32.0] {
+        let (_, peak, left) = ped_run_k(15, 0.6, k, |st, rem| {
+            st.intersections[0].signal = SignalState::Pedestrian { remaining: rem };
+        });
+        assert!(peak >= 6, "{k}×：通行中要有人在走（{peak}）");
+        assert!(peak <= 20, "{k}×：不要擠成一團（{peak}）");
+        assert_eq!(left, 0, "{k}×：結束 0.6 秒後還有 {left} 人在斑馬線上");
+    }
 }
 
 #[test]
