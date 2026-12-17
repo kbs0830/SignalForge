@@ -165,8 +165,10 @@ fn 過載後智慧配時退得回來_現況與改善後都是() {
                 smart.peak_queue
             );
             let half = smart.half_peak_after_s.expect("智慧配時應降到峰值一半");
+            // 【2026-12-18 放行順序改成「長隊優先、輪流」之後】上限 1000 → 1200：5 個種子降到一半 745–1017 秒（原本 697–997，
+            // 原上限只比最大值多 0.3%，放行順序一變、同一種子的亂數軌跡就換一條）；兩組平均 873／821 秒。
             assert!(
-                half <= 1000,
+                half <= 1200,
                 "{layout:?} 種子 {seed}：降到峰值一半花了 {half} 秒"
             );
             assert!(
@@ -295,6 +297,54 @@ fn 長時間對照() {
                     acc[1][3] / n,
                 );
             }
+        }
+    }
+}
+
+/// 印表用：選車道修正的前後對照。5 個種子（20261222–26）、600 秒，固定／智慧，
+/// 平均等待、匝道回堵秒數（兩路口加總）、平均排隊（每秒 W＋E 排隊平均）、連接段滿載秒數。
+/// `cargo test --release -p signalforge-controller --bin signalforge-controller 選車道對照 -- --ignored --nocapture`
+#[test]
+#[ignore = "印表用，不是檢查"]
+fn 選車道對照() {
+    for scenario in [Scenario::PeakAsymmetric, Scenario::OffPeakBalanced] {
+        for layout in [Layout::Before, Layout::After] {
+            let mut acc = [[0.0f64; 4]; 2];
+            for k in 0..5u64 {
+                let req = ExperimentRequest {
+                    scenario,
+                    seed: 20261222 + k,
+                    duration_s: 600,
+                    ambulance_every_s: 120,
+                    layout,
+                };
+                let r = run_batch(&req, &TimingConfig::default(), &SimConfig::default()).unwrap();
+                for (i, run) in r.modes().into_iter().enumerate() {
+                    let m = compute_metrics(run);
+                    let n = run.ticks.len().max(1) as f64;
+                    let q: f64 = run
+                        .ticks
+                        .iter()
+                        .map(|t| f64::from(t.queue.w + t.queue.e))
+                        .sum::<f64>()
+                        / n;
+                    acc[i][0] += m.avg_wait_s.unwrap_or(0.0);
+                    acc[i][1] += f64::from(m.ramp_overflow_s.w + m.ramp_overflow_s.e);
+                    acc[i][2] += q;
+                    acc[i][3] += f64::from(m.link_full_s.eastbound + m.link_full_s.westbound);
+                }
+            }
+            eprintln!(
+                "LANE {scenario:?} {layout:?} | 平均等待 {:5.1}/{:5.1} | 匝道回堵秒 {:6.1}/{:6.1} | 平均排隊 {:5.1}/{:5.1} | 連接段滿載秒 {:6.1}/{:6.1}   （固定/智慧，5 種子平均）",
+                acc[0][0] / 5.0,
+                acc[1][0] / 5.0,
+                acc[0][1] / 5.0,
+                acc[1][1] / 5.0,
+                acc[0][2] / 5.0,
+                acc[1][2] / 5.0,
+                acc[0][3] / 5.0,
+                acc[1][3] / 5.0,
+            );
         }
     }
 }

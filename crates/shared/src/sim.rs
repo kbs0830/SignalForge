@@ -999,7 +999,20 @@ impl Interchange {
             let mut crossed = ArmSet::EMPTY;
             let released_arms = sig.release.arms();
             for arm in Arm::ALL {
-                for li in 0..lane_count(j, arm) {
+                // 放行順序：排隊差 3 台以上的，長的先放；差不多長的依秒數輪流（起點每秒換一條車道）。
+                // 連接段快滿時剩下的名額只夠一條車道放，永遠讓編號小的先放，編號大的車道就餓死、越排越長，
+                // 而新到的車又都挑「比較短」的小編號車道（實測一條 11 台、另兩條 0 台）。
+                // 只輪流不夠均衡（實測最大差 4）；純粹長的先放最均衡，但過載恢復實驗會變差
+                // （現況智慧 2 小時後佇列升到峰值的 95%），所以兩個混合。
+                let n_lanes = lane_count(j, arm);
+                let mut order: Vec<usize> = (0..n_lanes).collect();
+                order.sort_by_key(|&l| {
+                    (
+                        std::cmp::Reverse(self.junctions[ji].lanes[arm.index()][l].queue.len() / 3),
+                        (l + t as usize) % n_lanes.max(1),
+                    )
+                });
+                for li in order {
                     let lane = &mut self.junctions[ji].lanes[arm.index()][li];
                     // 這條車道有沒有任何一條動線在放行；沒有就歸零，下次亮起第一輛要等一個間隔
                     let open = lane_dests(j, arm)[li]
@@ -2810,5 +2823,60 @@ mod tests {
         assert!((p[0].1 - 0.75).abs() < 1e-12);
         assert!((p[1].1 - 0.05).abs() < 1e-12);
         assert!((p[2].1 - 0.20).abs() < 1e-12);
+    }
+
+    /// 同一去向可用車道（車道的去向清單相同）之間的排隊差（各車道總排隊數）：各路口、來向、去向分組，取每秒最大差。
+    fn dest_gap(s: &Interchange) -> (u32, String) {
+        let (mut worst, mut who) = (0u32, String::new());
+        for j in Junction::ALL {
+            for arm in Arm::ALL {
+                let tbl = lane_dests(j, arm);
+                for dest in [Dest::East, Dest::West, Dest::Surface, Dest::OnRamp] {
+                    let lanes: Vec<usize> =
+                        (0..tbl.len()).filter(|&l| tbl[l].contains(&dest)).collect();
+                    // 只比「清單完全相同」的車道：混合車道（含別的去向）的隊伍長短取決於別的去向的需求，
+                    // 不是選車道造成的
+                    if lanes.len() < 2 || lanes.iter().any(|&l| tbl[l] != tbl[lanes[0]]) {
+                        continue;
+                    }
+                    let n: Vec<u32> = lanes
+                        .iter()
+                        .map(|&l| s.junctions[j.index()].lanes[arm.index()][l].queue.len() as u32)
+                        .collect();
+                    let d = n.iter().max().unwrap_or(&0) - n.iter().min().unwrap_or(&0);
+                    if d > worst {
+                        worst = d;
+                        who = format!("{j:?}/{arm:?}/{dest:?} 車道{lanes:?} 車道排隊{n:?}");
+                    }
+                }
+            }
+        }
+        (worst, who)
+    }
+
+    /// 同一去向可以走好幾條（去向清單相同的）車道時，各車道排隊數最多差 3 台。
+    /// （門檻 3 而不是 2：實測 5 個種子、現況／改善後、尖峰／突發壅塞，最大差 2～3；修好之前 7～11。）
+    /// 修好之前：連接段快滿時剩下的名額永遠先給編號小的車道，編號大的車道餓死、排到 11 台，
+    /// 新到的車又都挑「比較短」的小編號車道（一條 11 台、另兩條 0 台）。
+    #[test]
+    fn 同去向車道排隊差不超過三台() {
+        for layout in [Layout::Before, Layout::After] {
+            for scenario in [Scenario::PeakAsymmetric, Scenario::Surge] {
+                let (mut worst, mut who) = (0, String::new());
+                for seed in 20_261_222u64..20_261_227 {
+                    let mut s = Interchange::new(cfg_layout(layout), seed, scenario);
+                    for t in 0..600u32 {
+                        s.tick(&program(t, layout));
+                        let (d, w) = dest_gap(&s);
+                        if d > worst {
+                            worst = d;
+                            who = w;
+                        }
+                    }
+                }
+                eprintln!("GAP {layout:?} {scenario:?} 最大差{worst} {who}");
+                assert!(worst <= 3, "{layout:?} {scenario:?} 最大差 {worst}：{who}");
+            }
+        }
     }
 }
