@@ -117,6 +117,13 @@ a{color:var(--blue);text-underline-offset:3px}
 #auditTbl td.d{overflow-wrap:anywhere}
 #auditTbl tr.denied td:nth-child(2){color:var(--red);font-weight:700}
 .wide-row{grid-column:1/-1;margin:0}
+/* 紀錄分頁：一排按鈕，手機會換行；選中的分頁用標線黃底線 */
+.tabs{display:flex;flex-wrap:wrap;gap:6px 8px;margin:12px 0 0}
+.tab{min-height:44px;padding:.2rem .9rem;border-radius:4px;border:1px solid var(--kerb);background:var(--paint);color:var(--asphalt);cursor:pointer;font-size:15px;display:inline-flex;align-items:center;gap:.45rem}
+.tab:hover{border-color:var(--asphalt)}
+.tab.on{border-color:var(--asphalt);border-bottom:4px solid var(--yellow);font-weight:700}
+.tab .n{font-family:var(--num);font-weight:700;font-size:14px;color:var(--asphalt2)}
+.tab.on .n{color:var(--asphalt)}
 #acctTbl th,#acctTbl td{text-align:left;padding-left:0;padding-right:.9rem}
 #acctTbl td{font-family:var(--sans);font-size:14px;overflow-wrap:anywhere}
 #acctBody .btn{min-height:36px;padding:.1rem .9rem;font-size:14px}
@@ -219,14 +226,21 @@ a{color:var(--blue);text-underline-offset:3px}
   </section>
 
   <section class="card wide" aria-labelledby="audH">
-    <h2 id="audH">登入與操作紀錄 <span class="tag">最新 50 筆，每 10 秒更新</span></h2>
+    <h2 id="audH">登入與操作紀錄 <span class="tag">每個分頁最新 50 筆，每 10 秒更新</span></h2>
+    <div class="tabs" id="auditTabs" role="tablist" aria-label="紀錄分類">
+      <button class="tab on" type="button" role="tab" aria-selected="true" data-cat="all">全部<span class="n" data-n="all">0</span></button>
+      <button class="tab" type="button" role="tab" aria-selected="false" data-cat="login">登入<span class="n" data-n="login">0</span></button>
+      <button class="tab" type="button" role="tab" aria-selected="false" data-cat="live">即時路況操作<span class="n" data-n="live">0</span></button>
+      <button class="tab" type="button" role="tab" aria-selected="false" data-cat="admin">後台操作<span class="n" data-n="admin">0</span></button>
+      <button class="tab" type="button" role="tab" aria-selected="false" data-cat="lab">實驗室操作<span class="n" data-n="lab">0</span></button>
+    </div>
     <div class="tablewrap">
       <table id="auditTbl">
         <thead><tr><th>時間</th><th>類型</th><th>帳號</th><th>角色</th><th>來源</th><th>內容</th></tr></thead>
         <tbody id="auditBody"></tbody>
       </table>
     </div>
-    <p class="note">紀錄存在這台主機的資料目錄，只有登入後台的人看得到；來源位址只留前段。時間為台灣時間（UTC+8）。</p>
+    <p class="note">分頁數字是各類紀錄的總筆數。登入＝登入與登出；即時路況操作＝前台的號誌、速度、車流、道路、救護車、行人、重置車輛；後台操作＝鎖定、實驗室開關、配時、模擬斷線、重置展示、執行實驗、停用或啟用帳號；實驗室操作＝路口實驗室的操作（訪客的操作另存、只留最近 2000 筆）。紀錄存在這台主機的資料目錄，只有登入後台的人看得到；來源位址只留前段。時間為台灣時間（UTC+8）。</p>
   </section>
 </main>
 
@@ -735,12 +749,36 @@ function renderAudit(list) {
     body.appendChild(tr);
   }
 }
+let auditCat = "all";
+function renderCounts(c) {
+  if (!c) return;
+  for (const k of ["all", "login", "live", "admin", "lab"]) {
+    const n = document.querySelector(`#auditTabs [data-n="${k}"]`);
+    if (n) n.textContent = c[k] == null ? "0" : String(c[k]);
+  }
+}
 async function loadAudit() {
+  const cat = auditCat;
   try {
-    const res = await fetch("/api/admin/audit?limit=50", { cache: "no-store", credentials: "same-origin" });
-    if (res.ok) renderAudit((await res.json()).records || []);
+    const res = await fetch(`/api/admin/audit?limit=50&category=${cat}`, { cache: "no-store", credentials: "same-origin" });
+    if (!res.ok) return;
+    const j = await res.json();
+    renderCounts(j.counts);
+    if (cat === auditCat) renderAudit(j.records || []);
   } catch (_) { /* 下次再試 */ }
 }
+/* 分頁：只改選中狀態（classList／aria），不覆蓋 className；唯讀的操作員也能切（只是看紀錄，不在 demo-lock 裡） */
+$("auditTabs").addEventListener("click", (ev) => {
+  const b = ev.target instanceof Element ? ev.target.closest(".tab") : null;
+  if (!b || b.dataset.cat === auditCat) return;
+  auditCat = b.dataset.cat;
+  for (const t of document.querySelectorAll("#auditTabs .tab")) {
+    const on = t === b;
+    t.classList.toggle("on", on);
+    t.setAttribute("aria-selected", on ? "true" : "false");
+  }
+  loadAudit();
+});
 
 initOwner();
 poll();

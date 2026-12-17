@@ -25,6 +25,7 @@ mod engine;
 mod experiment;
 mod host_metrics;
 mod http;
+mod lab_log;
 mod machine;
 mod telemetry;
 

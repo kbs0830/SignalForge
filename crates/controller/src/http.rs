@@ -16,7 +16,7 @@ use std::time::Duration;
 
 use axum::body::{Body, Bytes};
 use axum::extract::rejection::{JsonRejection, PathRejection, QueryRejection};
-use axum::extract::{ConnectInfo, Path, Query, Request, State};
+use axum::extract::{ConnectInfo, DefaultBodyLimit, Path, Query, Request, State};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::sse::{Event, KeepAlive, Sse};
@@ -100,6 +100,14 @@ pub fn router(
     // 後台：頁面與 /api/admin/*。一律先過 Cloudflare Access 的 JWT 驗證，驗不過回 404（不透露有後台）；
     // 沒有每 IP 限流與冷卻，但每個操作有 2 秒防連點
     let audit = Arc::new(crate::audit::Audit::open(experiments.data_dir()));
+    let audit_for_lab = audit.clone();
+    // 實驗室操作紀錄（訪客用、不經後台驗證）：只寫紀錄；每個來源位址另有自己的一份限流額度
+    let lab_limiter = Arc::new(Limiter::new(&LimitsConfig {
+        per_ip_per_minute: crate::lab_log::VISITOR_PER_MINUTE,
+        per_ip_burst: crate::lab_log::VISITOR_BURST,
+        ..cfg.limits.clone()
+    }));
+    tokio::spawn(lab_limiter.clone().cleanup_loop());
     let admin_routes = admin::router(Arc::new(admin::AdminState::new(
         engine.clone(),
         experiments.clone(),
@@ -117,6 +125,14 @@ pub fn router(
         ),
         admin_auth::require_admin,
     ));
+
+    let lab_log_route = Router::new()
+        .route(
+            "/api/lab/log",
+            post(lab_log_public).layer(DefaultBodyLimit::max(crate::lab_log::MAX_BODY)),
+        )
+        .route_layer(middleware::from_fn_with_state(lab_limiter, rate_limit))
+        .with_state(audit_for_lab);
 
     // 匯出要讀檔並傳出整個檔案：公開唯讀，但同樣走每 IP 限流，避免被連續下載拖慢本機
     let export = Router::new()
@@ -139,6 +155,7 @@ pub fn router(
         .merge(export)
         .merge(run)
         .merge(admin_routes)
+        .merge(lab_log_route)
         .nest("/api/control", control)
         .fallback_service(ServeDir::new(&cfg.server.static_dir))
         // 壓縮傳輸（WASM、JS、CSS、JSON）；預設不壓 SSE，不會造成推播被緩衝
@@ -538,6 +555,52 @@ async fn export_experiment(
         Body::from_stream(stream),
     )
         .into_response()
+}
+
+// ---------- 實驗室操作紀錄（訪客） ----------
+
+/// 訪客的實驗室操作紀錄。沒有驗證，所以：只收白名單內容、本文上限 512 位元組、每個來源位址限流、
+/// 要帶自訂標頭（擋跨站表單）、訪客紀錄另存一個檔只留最近 2000 筆；回應不含任何紀錄內容或帳號。
+async fn lab_log_public(
+    State(audit): State<Arc<crate::audit::Audit>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    body: Result<Json<crate::lab_log::LabLogRequest>, JsonRejection>,
+) -> Response {
+    let marked = headers
+        .get(crate::lab_log::PUBLIC_CSRF_HEADER)
+        .is_some_and(|v| v == "1");
+    let same_site = headers
+        .get("sec-fetch-site")
+        .is_none_or(|v| v == "same-origin");
+    if !(marked && same_site) {
+        return api_error(
+            StatusCode::FORBIDDEN,
+            "csrf",
+            "請從網站頁面操作".to_owned(),
+            None,
+        );
+    }
+    let Json(req) = match body {
+        Ok(b) => b,
+        Err(e) => return bad_body("需要 action，可選 topic、value（白名單）", &e),
+    };
+    let detail = match req.detail() {
+        Ok(d) => d,
+        Err(why) => {
+            return api_error(
+                StatusCode::BAD_REQUEST,
+                "invalid_request",
+                why.to_owned(),
+                None,
+            );
+        }
+    };
+    let source = crate::audit::mask_ip(&client_ip(peer, &headers).to_string());
+    let audit = audit.clone();
+    // 寫檔是同步 I/O：丟到 blocking 執行緒，不卡住事件迴圈
+    let _ = tokio::task::spawn_blocking(move || audit.visitor_lab(&source, &detail)).await;
+    no_store(Json(serde_json::json!({ "ok": true })))
 }
 
 // ---------- 每 IP 限流 ----------
@@ -2129,5 +2192,124 @@ mod tests {
         let (_, _, body) = send(&app, get_with("/api/geometry", "127.0.0.1:1", None)).await;
         let geo: GeometryResponse = serde_json::from_slice(&body).unwrap();
         assert_eq!(geo.layout, signalforge_shared::geo::Layout::Before);
+    }
+
+    // ---------- 訪客的實驗室操作紀錄 ----------
+
+    fn lab_req(body: &str, csrf: bool, peer: &str) -> Request {
+        let mut b = axum::http::Request::builder()
+            .method("POST")
+            .uri("/api/lab/log")
+            .header(header::CONTENT_TYPE, "application/json");
+        if csrf {
+            b = b.header("x-signalforge-lab", "1");
+        }
+        let mut r = b.body(Body::from(body.to_owned())).unwrap();
+        r.extensions_mut()
+            .insert(ConnectInfo(peer.parse::<SocketAddr>().unwrap()));
+        r
+    }
+
+    fn visitor_lines(app: &TestApp) -> usize {
+        std::fs::read_to_string(app.dir.join(crate::audit::VISITOR_FILE))
+            .map(|t| t.lines().count())
+            .unwrap_or(0)
+    }
+
+    #[tokio::test]
+    async fn 訪客實驗室紀錄_合法內容寫進訪客檔_回應不含內容或帳號() {
+        let app = test_app(None).await;
+        for body in [
+            r#"{"action":"topic","topic":"curb_bay"}"#,
+            r#"{"action":"flow_peak"}"#,
+            r#"{"action":"flow_pct","value":120}"#,
+            r#"{"action":"speed","value":32}"#,
+            r#"{"action":"pause"}"#,
+        ] {
+            let (st, _, bytes) = send(&app, lab_req(body, true, "203.0.113.7:4000")).await;
+            assert_eq!(st, StatusCode::OK, "{body}");
+            assert_eq!(bytes.as_ref(), br#"{"ok":true}"#, "回應只有 ok");
+        }
+        let text = std::fs::read_to_string(app.dir.join(crate::audit::VISITOR_FILE)).unwrap();
+        assert!(text.contains("實驗室：選題目 路邊臨停"), "{text}");
+        assert!(text.contains("實驗室：速度 32×"), "{text}");
+        assert!(text.contains("訪客"));
+        assert!(!text.contains("203.0.113.7"), "來源位址要遮罩");
+        assert!(text.contains("203.0.x.x"));
+        // 公開端點不改系統狀態：實驗室紀錄之外沒有別的檔案變動
+        assert!(!app.dir.join("admin-audit.jsonl").exists());
+    }
+
+    #[tokio::test]
+    async fn 訪客實驗室紀錄_不合規的內容一律拒絕_不寫入() {
+        let app = test_app(None).await;
+        let big = format!(r#"{{"action":"topic","topic":"{}"}}"#, "a".repeat(600));
+        let cases: Vec<(&str, String, bool)> = vec![
+            ("缺 CSRF 標頭", r#"{"action":"pause"}"#.into(), false),
+            ("未知動作", r#"{"action":"format_disk"}"#.into(), true),
+            ("未知欄位", r#"{"action":"pause","note":"x"}"#.into(), true),
+            (
+                "自由文字當題目",
+                r#"{"action":"topic","topic":"<script>"}"#.into(),
+                true,
+            ),
+            (
+                "流量超出範圍",
+                r#"{"action":"flow_pct","value":5000}"#.into(),
+                true,
+            ),
+            (
+                "速度超出範圍",
+                r#"{"action":"speed","value":1e9}"#.into(),
+                true,
+            ),
+            ("缺數值", r#"{"action":"speed"}"#.into(), true),
+            ("超過 512 位元組", big, true),
+            ("不是 JSON", "hello".into(), true),
+        ];
+        for (name, body, csrf) in cases {
+            let (st, _, _) = send(&app, lab_req(&body, csrf, "203.0.113.8:4000")).await;
+            assert!(st.is_client_error(), "{name}：{st}");
+        }
+        assert_eq!(visitor_lines(&app), 0, "被拒的請求不可留下紀錄");
+        // 跨站請求（瀏覽器標了 cross-site）也擋
+        let mut r = lab_req(r#"{"action":"pause"}"#, true, "203.0.113.8:4000");
+        r.headers_mut()
+            .insert("sec-fetch-site", "cross-site".parse().unwrap());
+        let (st, _, _) = send(&app, r).await;
+        assert_eq!(st, StatusCode::FORBIDDEN);
+        assert_eq!(visitor_lines(&app), 0);
+    }
+
+    #[tokio::test]
+    async fn 訪客實驗室紀錄_同一來源超過上限回_429_紀錄不暴增() {
+        let app = test_app(None).await;
+        let mut ok = 0;
+        let mut limited = 0;
+        for _ in 0..80 {
+            let (st, _, _) = send(
+                &app,
+                lab_req(r#"{"action":"pause"}"#, true, "198.51.100.9:4000"),
+            )
+            .await;
+            match st {
+                StatusCode::OK => ok += 1,
+                StatusCode::TOO_MANY_REQUESTS => limited += 1,
+                other => panic!("意外的狀態 {other}"),
+            }
+        }
+        assert!(limited > 0, "要有被限流的請求");
+        assert_eq!(ok, visitor_lines(&app), "只有放行的請求留下紀錄");
+        assert!(
+            ok <= crate::lab_log::VISITOR_BURST as usize + 3,
+            "放行 {ok} 筆"
+        );
+        // 別的來源不受影響
+        let (st, _, _) = send(
+            &app,
+            lab_req(r#"{"action":"pause"}"#, true, "198.51.100.10:4000"),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
     }
 }
