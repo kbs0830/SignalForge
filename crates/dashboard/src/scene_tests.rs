@@ -1840,7 +1840,9 @@ fn check_amb_overlap(direction: Direction) {
                 assert!(r.left, "救護車沒有開出畫面 {ctx}");
                 assert!(r.passed_s.is_some(), "救護車沒有開過停止線 {ctx}");
                 assert!(
-                    r.blocked_s < 25.0,
+                    // 含在停止線前等優先綠燈（約 5 秒）與等方框清空；方框裡的靜止另由卡死掃描鎖在 6 秒內。
+                    // 加了「救護車在方框時別的來向停在線前」後實測最長 25.5 秒（原本 < 25），上限放到 30
+                    r.blocked_s < 30.0,
                     "救護車停住太久（{:.1} 秒） {ctx}",
                     r.blocked_s
                 );
@@ -2167,4 +2169,422 @@ fn 闖紅燈診斷() {
             }
         }
     }
+}
+
+// ---------------------------------------------------------------- 救護車不會卡死（正式站回報：卡在方框中間、重置也清不掉）
+
+/// 救護車掃描的結果：任何一個情境都不可以讓救護車（或方框裡的車）永遠停在畫面上。
+#[derive(Default, Debug, Clone)]
+struct AmbStuckRun {
+    /// 救護車在路口方框裡連續靜止（速度 < 1）的最長秒數。
+    max_box_still_s: f64,
+    /// 後端已經沒有救護車、畫面上還留著救護車的連續最長秒數。
+    max_residual_s: f64,
+    /// 任何一台一般車在方框裡連續靜止的最長秒數。
+    max_car_box_still_s: f64,
+    /// 一共放了幾台救護車。
+    spawned: usize,
+    /// 後端重置之後，畫面上殘留的救護車數（含接近動畫、隊首標記）。
+    after_reset_ambs: usize,
+    /// 描述最糟的一刻，方便除錯。
+    worst: String,
+}
+
+fn in_world_box(c: &Car) -> bool {
+    Scene::in_any_box(c)
+}
+
+/// 不規則號誌時間表上再插入行人時相（整個路口全紅）：測救護車剛好遇到行人時相。
+fn with_ped_phases(mut tl: [Vec<SignalState>; 2], seed: u64) -> [Vec<SignalState>; 2] {
+    let mut x = seed.wrapping_mul(0x2545_F491_4F6C_DD1D) | 1;
+    for line in &mut tl {
+        let mut t = 20usize;
+        while t + 14 < line.len() {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            for r in 0..12usize {
+                line[t + r] = SignalState::Pedestrian {
+                    remaining: (12 - r) as u8,
+                };
+            }
+            t += 50 + (x % 40) as usize;
+        }
+    }
+    tl
+}
+
+struct AmbScan {
+    layout: Layout,
+    k: f64,
+    seed: u64,
+    warm_s: u32,
+    prio: bool,
+    erratic: bool,
+    /// 後端沒有救護車時，隔幾秒再放下一台（連續放，兩條路線輪流）。
+    chain_gap: u32,
+    total_s: u32,
+    scenario: Scenario,
+    volume: f64,
+    /// 故障注入：第一台救護車開進東側路口前，在方框裡放一台「永遠不動」的側向車。
+    inject: bool,
+    /// 在這一秒模擬後端重置（換一個全新的引擎、冷卻跳高），之後檢查畫面清乾淨。
+    reset_at: Option<u32>,
+}
+
+impl AmbScan {
+    fn base(seed: u64, layout: Layout, k: f64) -> Self {
+        Self {
+            layout,
+            k,
+            seed,
+            warm_s: 100 + (seed as u32 * 47) % 200,
+            prio: true,
+            erratic: false,
+            chain_gap: 2 + (seed as u32 % 4),
+            total_s: 300,
+            scenario: Scenario::PeakAsymmetric,
+            volume: 1.0,
+            inject: false,
+            reset_at: None,
+        }
+    }
+}
+
+/// 在東側路口方框裡放一台靜止的側向車，擋在救護車的路線上（本地座標找一條穿過救護車車道的軌跡）。
+/// 回傳這台車的編號與它的軌跡距離（之後每幀把它釘在原地）。
+fn inject_stuck_car(s: &mut Scene, amb: &Car) -> Option<(u64, f64)> {
+    let f = Frame { rot: true };
+    let (_, ly) = f.pt((amb.x, amb.y));
+    for arm in [Arm::Frontage, Arm::OffRamp] {
+        let own = f.arm(arm);
+        for lane in 0..lane_count(Junction::E, own) {
+            let dests = signalforge_shared::geo::lane_dests(Junction::E, own)
+                .get(lane)
+                .copied()
+                .unwrap_or(&[]);
+            for own_dest in dests {
+                let dest = f.dest(*own_dest);
+                let path = s.path_for(arm, lane, dest);
+                // 軌跡上穿過救護車那條線、而且在方框裡的第一個點
+                let hit = path.pts.iter().position(|p| {
+                    (p.1 - ly).abs() < 4.0 && p.0 > world::BOX_L && p.0 < world::BOX_R
+                });
+                let Some(idx) = hit else { continue };
+                let d: f64 = path
+                    .pts
+                    .windows(2)
+                    .take(idx)
+                    .map(|w| (w[1].0 - w[0].0).hypot(w[1].1 - w[0].1))
+                    .sum();
+                let mut car = s.new_car(dest, arm);
+                let id = car.id;
+                car.mode = Mode::Depart {
+                    dist: d,
+                    rot: true,
+                    link: false,
+                    path,
+                };
+                sync_pos(&mut car);
+                s.movers.push(car);
+                return Some((id, d));
+            }
+        }
+    }
+    None
+}
+
+fn amb_stuck_run(p: &AmbScan) -> AmbStuckRun {
+    let cfg = SimConfig {
+        layout: p.layout,
+        volume: p.volume,
+        ..SimConfig::default()
+    };
+    let mut be = Backend::with(p.seed, p.scenario, p.layout, p.prio);
+    be.sim = Interchange::new(cfg.clone(), p.seed, p.scenario);
+    if p.erratic {
+        be.timeline = Some(with_ped_phases(
+            erratic_timeline(p.seed, 8, 40, 2, p.total_s + p.warm_s + 10),
+            p.seed,
+        ));
+    }
+    let mut s = Scene::new();
+    s.approach_total_s = 8.0;
+    let mut out = AmbStuckRun::default();
+    let mut now = 0.0f64;
+    let (mut box_still, mut resid, mut car_still) = (0.0f64, 0.0f64, 0.0f64);
+    let mut none_for = 0u32;
+    let mut dir_flip = p.seed.is_multiple_of(2);
+    let mut pinned: Option<(u64, f64)> = None;
+    let mut injected = false;
+    for sec in 0..(p.warm_s + p.total_s) {
+        if p.reset_at == Some(sec) {
+            be.sim = Interchange::new(cfg.clone(), p.seed + 1000, p.scenario);
+        }
+        if sec >= p.warm_s && p.reset_at != Some(sec) {
+            let want = !be.sim.ambulance().is_some() && {
+                none_for += 1;
+                none_for > p.chain_gap
+            };
+            if want {
+                let d = if dir_flip {
+                    Direction::EastWest
+                } else {
+                    Direction::NorthSouth
+                };
+                dir_flip = !dir_flip;
+                if be.sim.spawn_ambulance(d).is_some() {
+                    out.spawned += 1;
+                }
+                none_for = 0;
+            }
+        }
+        let mut st = be.step();
+        if p.reset_at == Some(sec) {
+            st.cooldown.reset_vehicles_s = 20;
+        } else if p.reset_at.is_some_and(|r| sec > r) {
+            st.cooldown.reset_vehicles_s = 20u32.saturating_sub(sec - p.reset_at.unwrap_or(0));
+        }
+        let backend_has = st.ambulance.is_some();
+        s.on_state(&st, now * 1000.0, sec == 0);
+        if p.reset_at == Some(sec) {
+            out.after_reset_ambs = s.movers.iter().filter(|c| c.amb).count()
+                + usize::from(s.approach.is_some())
+                + s.lanes
+                    .iter()
+                    .flat_map(|l| l.cars.iter())
+                    .filter(|c| c.amb)
+                    .count();
+        }
+        let mut left = 1.0f64;
+        while left > 1e-9 {
+            let dt = (p.k / 60.0).min(left);
+            left -= dt;
+            s.advance(dt / p.k, p.k);
+            now += dt;
+            if let Some((id, d0)) = pinned {
+                // 故障：這台車被什麼東西釘住，永遠不動（直到淡出被收掉）
+                if let Some(c) = s.movers.iter_mut().find(|c| c.id == id)
+                    && c.fade == 0.0
+                {
+                    c.v = 0.0;
+                    if let Mode::Depart { dist, .. } = &mut c.mode {
+                        *dist = d0;
+                    }
+                    sync_pos(c);
+                }
+            }
+            if p.inject
+                && !injected
+                && let Some(a) = s
+                    .movers
+                    .iter()
+                    .find(|c| c.amb && matches!(c.mode, Mode::Transit { .. }) && c.x > world::CX)
+                    .cloned()
+            {
+                let (lx, _) = Frame { rot: true }.pt((a.x, a.y));
+                if lx - world::BOX_R > 20.0 && lx - world::BOX_R < 110.0 {
+                    pinned = inject_stuck_car(&mut s, &a);
+                    injected = pinned.is_some();
+                }
+            }
+            let ambs: Vec<&Car> = s
+                .approach
+                .as_ref()
+                .map(|a| &a.car)
+                .into_iter()
+                .chain(s.movers.iter().filter(|c| c.amb))
+                .collect();
+            if !ambs.is_empty() && !backend_has {
+                resid += dt;
+            } else {
+                resid = 0.0;
+            }
+            if resid > out.max_residual_s {
+                out.max_residual_s = resid;
+                out.worst = format!(
+                    "residual t={now:.0} amb={:?}",
+                    ambs.first().map(|a| (a.x as i32, a.y as i32, a.v as i32))
+                );
+            }
+            let amb_box_still = ambs.iter().any(|a| a.v < 1.0 && in_world_box(a));
+            box_still = if amb_box_still { box_still + dt } else { 0.0 };
+            if box_still > 30.0 && box_still < 30.0 + dt + 1e-6 && std::env::var("ADUMP").is_ok() {
+                for a in ambs.iter().filter(|a| a.v < 1.0) {
+                    eprintln!(
+                        "DUMP t={now:.1} amb ({:.0},{:.0}) {} still={:.1} no_amb={:.1}",
+                        a.x,
+                        a.y,
+                        mode_name(a),
+                        a.still_s,
+                        s.no_amb_s
+                    );
+                    let near = |c: &Car| (c.x - a.x).hypot(c.y - a.y) < 90.0 && c.id != a.id;
+                    for l in &s.lanes {
+                        for c in l.cars.iter().filter(|c| near(c)) {
+                            eprintln!(
+                                "   Q {:?}{:?}L{} ({:.0},{:.0}) s={:.0} lat={:.1} v={:.1}",
+                                l.j, l.own_arm, l.lane, c.x, c.y, c.s, c.lat, c.v
+                            );
+                        }
+                    }
+                    for c in s.movers.iter().filter(|c| near(c)) {
+                        eprintln!(
+                            "   M amb={} ({:.0},{:.0}) v={:.1} h={:.2} fade={:.1} {}",
+                            c.amb,
+                            c.x,
+                            c.y,
+                            c.v,
+                            c.heading,
+                            c.fade,
+                            mode_name(c)
+                        );
+                    }
+                }
+            }
+            if box_still > out.max_box_still_s {
+                out.max_box_still_s = box_still;
+                out.worst = format!(
+                    "box_still t={now:.0} amb={:?}",
+                    ambs.iter()
+                        .map(|a| (a.x as i32, a.y as i32, a.v as i32, mode_name(a)))
+                        .collect::<Vec<_>>()
+                );
+            }
+            // 故障注入的那台車本來就不動，不算在一般車的靜止秒數裡
+            let any_still = s.movers.iter().any(|c| {
+                !c.amb && c.v < 0.5 && in_world_box(c) && pinned.is_none_or(|(id, _)| id != c.id)
+            });
+            car_still = if any_still { car_still + dt } else { 0.0 };
+            out.max_car_box_still_s = out.max_car_box_still_s.max(car_still);
+        }
+    }
+    out
+}
+
+/// 掃描情境的上限（模擬秒）。正常通過時方框裡不會靜止，所以上限抓「卡住」等級：
+/// 方框裡靜止超過保險門檻（`AMB_FORCE_S`）加上一點餘裕；後端沒有救護車後留在畫面上的時間不超過
+/// 淡出門檻（`RESID_FADE_S`）加淡出時間。
+const SCAN_BOX_STILL_MAX_S: f64 = 6.0;
+const SCAN_RESIDUAL_MAX_S: f64 = 22.0;
+
+fn check_scan(p: &AmbScan, r: &AmbStuckRun, ctx: &str) {
+    assert!(
+        r.max_box_still_s <= SCAN_BOX_STILL_MAX_S,
+        "救護車在方框裡靜止 {:.1} 秒 {ctx} {} {r:?}",
+        r.max_box_still_s,
+        p.k
+    );
+    assert!(
+        r.max_residual_s <= SCAN_RESIDUAL_MAX_S,
+        "後端沒有救護車後畫面上還留了 {:.1} 秒 {ctx} {r:?}",
+        r.max_residual_s
+    );
+    assert!(r.spawned > 0, "沒有放出救護車 {ctx}");
+}
+
+#[test]
+fn 救護車不會卡死_掃描情境() {
+    // 現況與改善後、固定與不規則（智慧樣）號誌、含行人時相、1 與 32 倍速、尖峰與突發壅塞、連續派兩條路線
+    for layout in [Layout::Before, Layout::After] {
+        for (k, erratic, seed, scenario) in [
+            (1.0, false, 0u64, Scenario::PeakAsymmetric),
+            (1.0, true, 1, Scenario::Surge),
+            (32.0, true, 2, Scenario::PeakAsymmetric),
+            (32.0, false, 3, Scenario::Surge),
+        ] {
+            let p = AmbScan {
+                erratic,
+                scenario,
+                ..AmbScan::base(seed, layout, k)
+            };
+            let r = amb_stuck_run(&p);
+            check_scan(
+                &p,
+                &r,
+                &format!("{layout:?} k={k} erratic={erratic} seed={seed}"),
+            );
+        }
+    }
+}
+
+#[test]
+fn 救護車不會卡死_方框裡有一台永遠不動的側向車() {
+    // 故障注入：側向車被釘住不動。救護車最多停幾秒就要沿軌跡開走，那台車超過門檻也要被收掉
+    for layout in [Layout::Before, Layout::After] {
+        for (k, seed) in [(1.0, 5u64), (8.0, 6)] {
+            let p = AmbScan {
+                inject: true,
+                ..AmbScan::base(seed, layout, k)
+            };
+            let r = amb_stuck_run(&p);
+            check_scan(&p, &r, &format!("{layout:?} k={k} seed={seed} 釘住"));
+        }
+    }
+}
+
+#[test]
+fn 後端重置後畫面上的救護車與所有車都清乾淨() {
+    for layout in [Layout::Before, Layout::After] {
+        // 在救護車一路開的時候重置；換多個時間點，涵蓋接近中、在路口、在連接段
+        for (seed, reset_at) in [(7u64, 112u32), (8, 118), (9, 125), (10, 131)] {
+            let p = AmbScan {
+                warm_s: 100,
+                chain_gap: 0,
+                total_s: 80,
+                reset_at: Some(reset_at),
+                ..AmbScan::base(seed, layout, 1.0)
+            };
+            let r = amb_stuck_run(&p);
+            assert_eq!(
+                r.after_reset_ambs, 0,
+                "{layout:?} 種子 {seed} 在 {reset_at} 秒重置後畫面上還有救護車 {r:?}"
+            );
+        }
+    }
+}
+
+#[test]
+#[ignore]
+fn 救護車卡死寬掃描() {
+    let n: u64 = std::env::var("AN")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(6);
+    let ks: Vec<f64> = std::env::var("AK").map_or(vec![1.0, 32.0], |v| {
+        v.split(',').filter_map(|x| x.parse().ok()).collect()
+    });
+    let (mut bad, mut total) = (0, 0);
+    for layout in [Layout::Before, Layout::After] {
+        for &k in &ks {
+            for erratic in [false, true] {
+                for prio in [true, false] {
+                    for seed in 0..n {
+                        let p = AmbScan {
+                            erratic,
+                            prio,
+                            inject: seed % 3 == 0,
+                            scenario: [Scenario::PeakAsymmetric, Scenario::Surge]
+                                [(seed % 2) as usize],
+                            volume: 1.0 + (seed % 2) as f64 * 0.5,
+                            ..AmbScan::base(40 + seed, layout, k)
+                        };
+                        let r = amb_stuck_run(&p);
+                        total += 1;
+                        if r.max_box_still_s > SCAN_BOX_STILL_MAX_S
+                            || r.max_residual_s > SCAN_RESIDUAL_MAX_S
+                            || r.max_car_box_still_s > BOX_STILL_FADE_S + 3.0
+                        {
+                            bad += 1;
+                            eprintln!(
+                                "BAD {layout:?} k={k} erratic={erratic} prio={prio} seed={}: {r:?}",
+                                40 + seed
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+    eprintln!("scan total={total} bad={bad}");
 }

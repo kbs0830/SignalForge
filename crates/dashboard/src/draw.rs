@@ -1293,6 +1293,9 @@ fn paint_car(ctx: &CanvasRenderingContext2d, c: &Car, scene: &Scene) {
     let l = if c.amb { CAR_L + 3.0 } else { CAR_L };
     let w = if c.amb { CAR_W + 1.5 } else { CAR_W };
     ctx.save();
+    if c.fade > 0.0 {
+        ctx.set_global_alpha((1.0 - c.fade).clamp(0.0, 1.0));
+    }
     let _ = ctx.translate(c.x, c.y);
     let _ = ctx.rotate(c.heading);
     let color = if c.amb {
