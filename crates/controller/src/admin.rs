@@ -385,6 +385,7 @@ struct LabRequest {
 async fn set_lab(
     State(st): State<Arc<AdminState>>,
     Extension(identity): Extension<AdminIdentity>,
+    headers: HeaderMap,
     body: Result<Json<LabRequest>, JsonRejection>,
 ) -> Response {
     let Json(req) = match body {
@@ -399,7 +400,16 @@ async fn set_lab(
         open = req.open,
         "後台：路口實驗室"
     );
-    control_result(st.engine.control_admin(Control::SetLabOpen(req.open)).await)
+    let resp = control_result(st.engine.control_admin(Control::SetLabOpen(req.open)).await);
+    if resp.status().is_success() {
+        let what = if req.open {
+            "開放路口實驗室"
+        } else {
+            "關閉路口實驗室"
+        };
+        st.audit.action(&identity, &headers, what);
+    }
+    resp
 }
 
 async fn set_timing(
@@ -653,6 +663,13 @@ mod tests {
         )
         .await;
         assert_eq!(s, StatusCode::OK);
+        // 路口實驗室開關
+        let (s, _) = send(
+            &app,
+            local("POST", "/api/admin/lab", Some(r#"{"open":false}"#)),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK);
         // 套用配時
         let (s, _) = send(
             &app,
@@ -689,6 +706,7 @@ mod tests {
             [
                 ("logout", "登出後台"),
                 ("action", "套用配時：固定 30／智慧最長 60／相位差 10"),
+                ("action", "關閉路口實驗室"),
                 ("action", "鎖定前台控制"),
                 ("login", "本機存取"),
             ]
