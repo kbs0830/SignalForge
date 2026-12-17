@@ -369,6 +369,14 @@ impl RScene {
                     ctx.set_fill_style_str("#4A4F57");
                     ctx.fill();
                 }
+                ZoneKind::CurbBay => {
+                    poly_path(ctx, &z.poly);
+                    ctx.set_fill_style_str(ROAD);
+                    ctx.fill();
+                    ctx.set_stroke_style_str(PAINT);
+                    ctx.set_line_width(0.15);
+                    ctx.stroke();
+                }
                 ZoneKind::Island | ZoneKind::CornerIsland | ZoneKind::CentralIsland => {
                     poly_path(ctx, &z.poly);
                     ctx.set_fill_style_str(GRASS);

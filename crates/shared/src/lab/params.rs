@@ -163,3 +163,28 @@ pub const GRIDLOCK_S_AGAIN: f64 = 15.0;
 pub const GRIDLOCK_WAIT_S_AGAIN: f64 = 10.0;
 /// 放行一輛之後，再等這麼久還沒有車通過才放下一輛（秒）。
 pub const GRIDLOCK_RETRY_S: f64 = 4.0;
+
+// ---- 路邊臨停與避車灣（見 LAB-MODEL.md §15；全部是本專題的假設，沒有出處）----
+/// 避車灣入口的漸變段長度（m）：臨停車到了停位上游這麼遠、而且避車灣前方沒有車擋著，就開始往旁邊移；
+/// 完全移出車道（橫向 `BAY_W`）以後才不影響後車。50 km/h 約 2.3 秒走完這段橫移，所以取 30 m。
+pub const BAY_TAPER_M: f64 = 30.0;
+/// 避車灣寬度（m），同車道寬。
+pub const BAY_W: f64 = LANE_W;
+/// 避車灣直線段的長度：車長加前後各留一些（m）。
+pub const BAY_FRONT_M: f64 = 1.5;
+pub const BAY_BACK_M: f64 = 2.5;
+/// 避車灣出口的漸變段長度（m）。
+pub const BAY_EXIT_TAPER_M: f64 = 10.0;
+/// 從避車灣匯回車道：車道上最近的後車，車頭離臨停車車尾至少 `BAY_MERGE_MIN_M` 加上 `BAY_MERGE_T_S` 秒的車程；
+/// 前方在車長範圍內也不能有車。
+pub const BAY_MERGE_MIN_M: f64 = 8.0;
+pub const BAY_MERGE_T_S: f64 = 1.5;
+/// 被臨停車擋住的車換到旁邊車道繞過：前方車與自己車頭的距離至少 `LANE_CHANGE_AHEAD_M`（再加相對速度 1 秒），
+/// 後車車頭離自己車尾至少 `LANE_CHANGE_BEHIND_M` 加後車 1 秒的車程。
+pub const LANE_CHANGE_AHEAD_M: f64 = 6.0;
+pub const LANE_CHANGE_BEHIND_M: f64 = 6.0;
+/// 排隊中的車（速度低於這個值、離前車不到 `STOP_CHAIN_GAP_M`）算「被臨停車擋住」連鎖的一員。
+pub const STOP_CHAIN_V: f64 = 3.0;
+pub const STOP_CHAIN_GAP_M: f64 = 20.0;
+/// 畫面：換車道或匯回車道時，橫向位置回到車道中心的速度（m/s，純顯示）。
+pub const LANE_SHIFT_MPS: f64 = 1.5;

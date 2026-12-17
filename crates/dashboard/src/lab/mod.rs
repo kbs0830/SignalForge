@@ -9,6 +9,7 @@
 mod charts;
 mod compare_ui;
 mod conclusion;
+mod curb;
 mod fields;
 mod form;
 mod form_ui;

@@ -143,6 +143,13 @@ pub const PRESETS: &[Preset] = &[
         why_flat: "",
     },
     Preset {
+        id: super::curb::PRESET_ID,
+        label: "路邊臨停：直接停在車道上 對 停進避車灣",
+        blurb: "幹道每個方向兩條直行車道加一條左轉專用道、通過一個紅綠燈路口；其中一個進口的路邊有個臨停點，計程車、公車、送貨車會停下來上下客。左邊：直接停在外側車道上，後面的車等它走、或換到旁邊車道繞過去；右邊：停進避車灣，不占車道，但離開時要等車道上有夠大的空檔才匯得回去。臨停的頻率（每小時 60 次）與停留秒數（20 秒）是本專題的假設、沒有出處；被擋住的車換車道的條件也是本專題的簡化，畫面只是示意。",
+        focus: Focus::All,
+        why_flat: "",
+    },
+    Preset {
         id: "left_lane",
         label: "左轉車道：直左共用 對 左轉專用道",
         blurb: "左轉車和直行車擠在同一條車道，對比另外畫出左轉專用道。看每輛車平均要等多久。",
@@ -350,6 +357,7 @@ pub fn build_preset(id: &str) -> Result<(Side, Side), String> {
         )),
         super::wide::PRESET_ID => super::wide::sides(),
         super::ring::PRESET_ID => super::ring::sides(),
+        super::curb::PRESET_ID => super::curb::sides(),
         super::six::PRESET_ID => super::six::sides(),
         _ => Err(format!("沒有這個比較組：{id}")),
     }

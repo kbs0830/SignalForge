@@ -19,7 +19,12 @@ pub struct Topic {
     pub claim: fn(&[ScenarioResult]) -> Option<Claim>,
 }
 
-pub const TOPICS: &[Topic] = &[super::ring::TOPIC, super::six::TOPIC, super::wide::TOPIC];
+pub const TOPICS: &[Topic] = &[
+    super::curb::TOPIC,
+    super::ring::TOPIC,
+    super::six::TOPIC,
+    super::wide::TOPIC,
+];
 
 // ---------------------------------------------------------------- 「甲 對 乙」型題目共用的結論
 

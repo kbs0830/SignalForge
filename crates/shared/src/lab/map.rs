@@ -199,6 +199,23 @@ pub struct Facility {
     /// 「讓」只對已經駛入路口、或正在動的左轉車；還停在停止線等對向空檔的左轉車不算，免得右轉車被它卡住。
     /// 預設 `false`（先到先走，既有題目都是這樣）；八車道題目（`MapSpec::wide_arterial`）打開它。
     pub merge_rule_tw102: bool,
+    /// 路邊臨停（避車灣題目）：某個進口的路段中途，一部分車會停下來一段時間再走。`None`＝沒有。
+    pub curb_stop: Option<CurbStop>,
+}
+
+/// 路邊臨停：計程車、公車、送貨車在進口路段中途停一下。頻率與停留秒數是本專題的假設（見 LAB-MODEL.md §15）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CurbStop {
+    /// 臨停發生在哪個來向的進口。
+    pub arm: usize,
+    /// 臨停位置離停止線的距離（公尺，車頭停的位置）。
+    pub from_line_m: f64,
+    /// 每小時臨停的次數（與車流量無關）。
+    pub per_hour: f64,
+    /// 每次停留秒數。
+    pub dwell_s: f64,
+    /// `true`＝停進避車灣（不占車道，停好後要等空檔匯回）；`false`＝直接停在外側車道上。
+    pub bay: bool,
 }
 
 /// 路口管制方式。
@@ -353,6 +370,26 @@ impl LabMap {
                             ));
                         }
                     }
+                }
+            }
+            if let Some(c) = &n.facility.curb_stop {
+                let Some(a) = n.arms.get(c.arm) else {
+                    return err(format!("路口「{}」臨停指向不存在的來向", n.label));
+                };
+                if !matches!(n.control, Control::Signal(_)) {
+                    return err(format!("路口「{}」路邊臨停只支援號誌路口", n.label));
+                }
+                if a.in_lanes.is_empty() {
+                    return err(format!("路口「{}」臨停的來向沒有進口", n.label));
+                }
+                if !(5.0..=a.length_m - 10.0).contains(&c.from_line_m)
+                    || !(0.0..=3600.0).contains(&c.per_hour)
+                    || !(1.0..=300.0).contains(&c.dwell_s)
+                {
+                    return err(format!(
+                        "路口「{}」臨停的位置、頻率或停留秒數不合理",
+                        n.label
+                    ));
                 }
             }
             if !(0.0..=6.0).contains(&n.facility.advance_stop_m) {

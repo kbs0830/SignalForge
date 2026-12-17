@@ -17,6 +17,7 @@
 
 pub mod compare;
 pub mod control;
+pub mod curb;
 pub(crate) mod geom;
 pub mod layout;
 pub mod map;

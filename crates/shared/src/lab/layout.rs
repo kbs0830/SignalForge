@@ -219,6 +219,8 @@ pub enum ZoneKind {
     CornerIsland,
     /// 圓環中心島。
     CentralIsland,
+    /// 路邊避車灣（避車灣題目）：進口外側車道旁讓出的停車空間。
+    CurbBay,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -503,6 +505,33 @@ pub(crate) fn build(map: &LabMap, net: &Net, phases: Vec<Vec<PhaseInfo>>) -> Lab
                     poly: fv(&poly),
                 });
             }
+            // 路邊避車灣：在外側車道旁讓出一格停車空間，入口與出口各有漸變段
+            if let Some(cs) = &n.facility.curb_stop
+                && cs.arm == ai
+                && cs.bay
+                && ga.n_in > 0
+            {
+                use super::params::{
+                    BAY_BACK_M, BAY_EXIT_TAPER_M, BAY_FRONT_M, BAY_TAPER_M, BAY_W,
+                };
+                let ext = ga.in_ext;
+                let s_front = (cs.from_line_m - BAY_FRONT_M).max(0.0);
+                let s_back = cs.from_line_m + 4.5 + BAY_BACK_M;
+                let s_in = s_back + BAY_TAPER_M - 4.5 - BAY_BACK_M;
+                let s_out = (s_front - BAY_EXIT_TAPER_M).max(0.0);
+                let poly = vec![
+                    pt(s_out, ext),
+                    pt(s_front, ext + BAY_W),
+                    pt(s_back, ext + BAY_W),
+                    pt(s_in, ext),
+                ];
+                zones.push(LayoutZone {
+                    kind: ZoneKind::CurbBay,
+                    node: ni,
+                    arm: ai,
+                    poly: fv(&poly),
+                });
+            }
             // 停止線
             if ga.n_in > 0 {
                 let lo = ga
@@ -713,12 +742,23 @@ pub(crate) fn build(map: &LabMap, net: &Net, phases: Vec<Vec<PhaseInfo>>) -> Lab
         f64::NEG_INFINITY,
         f64::NEG_INFINITY,
     ];
-    for g in &net.geo {
+    for (n, g) in map.nodes.iter().zip(&net.geo) {
         let c = fx(g.center);
         f[0] = f[0].min(c[0] - FOCUS_R_M);
         f[1] = f[1].min(c[1] - FOCUS_R_M);
         f[2] = f[2].max(c[0] + FOCUS_R_M);
         f[3] = f[3].max(c[1] + FOCUS_R_M);
+        // 路邊臨停：臨停點與避車灣的入口要在視野內（臨停點離停止線有 `from_line_m`，避車灣入口再往上游一段漸變）
+        if let Some(cs) = &n.facility.curb_stop
+            && let Some(ga) = g.arms.get(cs.arm)
+        {
+            let far = ga.d_stop + cs.from_line_m + super::params::BAY_TAPER_M + 6.0;
+            let p = fx(ga.axis_pt(g.center, far));
+            f[0] = f[0].min(p[0] - 8.0);
+            f[1] = f[1].min(p[1] - 8.0);
+            f[2] = f[2].max(p[0] + 8.0);
+            f[3] = f[3].max(p[1] + 8.0);
+        }
     }
 
     LabLayout {
