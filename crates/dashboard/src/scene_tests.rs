@@ -6,7 +6,7 @@
 use std::collections::HashMap;
 
 use signalforge_shared::api::{AmbulanceView, ArmDeparture, LiveState};
-use signalforge_shared::geo::{Arm, Dest, Junction, Layout, Link, MoveSet, lane_count};
+use signalforge_shared::geo::{Arm, Dest, Junction, Layout, Link, lane_count};
 use signalforge_shared::sim::{Interchange, ReleaseSignal, SimConfig};
 use signalforge_shared::types::{Scenario, SignalState};
 
@@ -16,6 +16,11 @@ use super::*;
 /// 後端的替身：真正的模擬引擎，加上固定的號誌時制（主線 → 平面側車道 → 下匝道，兩路口錯開）。
 struct Backend {
     sim: Interchange,
+    layout: Layout,
+    /// 救護車優先：救護車排到隊首的路口，那一秒改給救護車的時相（`SignalState::Ambulance`）。
+    prio: bool,
+    /// 各路口救護車排到隊首的那一秒（優先要先過黃燈與全紅才給它綠燈，和真的控制器一樣）。
+    amb_since: [Option<u32>; 2],
     seq: u32,
     /// 累計回報過的放行台數（每筆只算一次）。
     reported: u64,
@@ -29,8 +34,69 @@ impl Backend {
         };
         Self {
             sim: Interchange::new(cfg, seed, scenario),
+            layout: Layout::After,
+            prio: false,
+            amb_since: [None; 2],
             seq: 0,
             reported: 0,
+        }
+    }
+
+    /// 指定車道配置與是否做救護車優先（號誌表同一份，只是時相編號依配置不同）。
+    fn with(seed: u64, scenario: Scenario, layout: Layout, prio: bool) -> Self {
+        let cfg = SimConfig {
+            layout,
+            ..SimConfig::default()
+        };
+        Self {
+            sim: Interchange::new(cfg, seed, scenario),
+            layout,
+            prio,
+            amb_since: [None; 2],
+            seq: 0,
+            reported: 0,
+        }
+    }
+
+    /// 這一秒的號誌（含救護車優先）：救護車到了停止線後，先走 3 秒黃燈與 2 秒全紅，再給它的時相綠燈
+    /// （原本就是它的時相綠燈就直接給）。
+    fn signal_now(&mut self, t: u32, j: Junction) -> SignalState {
+        let base = Self::signal(t, j);
+        let at_line = self
+            .sim
+            .ambulance()
+            .filter(|a| a.approach_s == 0 && a.junction == Some(j));
+        let Some(a) = at_line.filter(|_| self.prio) else {
+            self.amb_since[j.index()] = None;
+            return base;
+        };
+        let (arm, dest) = match a.direction {
+            Direction::NorthSouth => (Arm::OffRamp, Dest::Surface),
+            Direction::EastWest => (Arm::Eb, Dest::East),
+        };
+        let phase = signalforge_shared::geo::phase_of_move(j, self.layout, arm, dest) as u8;
+        let since = *self.amb_since[j.index()].get_or_insert(t);
+        let k = t - since;
+        let on_phase = matches!(base, SignalState::Green { phase: p, .. } if p == phase);
+        if on_phase && k == 0 {
+            self.amb_since[j.index()] = Some(t.saturating_sub(5));
+            return SignalState::Ambulance {
+                phase,
+                remaining: 5,
+            };
+        }
+        match (k, base) {
+            (0..3, SignalState::Green { phase: p, .. }) if p != phase => SignalState::Yellow {
+                phase: p,
+                remaining: (3 - k) as u8,
+            },
+            (0..5, _) if !on_phase => SignalState::AllRed {
+                remaining: (5 - k) as u8,
+            },
+            _ => SignalState::Ambulance {
+                phase,
+                remaining: 5,
+            },
         }
     }
 
@@ -50,26 +116,30 @@ impl Backend {
         SignalState::AllRed { remaining: 1 }
     }
 
-    /// 這一秒各路口放行的動線（由號誌算，與畫面用同一個函式）。
-    fn release(t: u32, j: Junction) -> MoveSet {
-        release_moves(j, Layout::After, &Self::signal(t, j))
-    }
-
     /// 推進一秒，回傳那一秒的 `LiveState`（排隊、去向、放行、連接段）。
     fn step(&mut self) -> LiveState {
         let t = self.sim.now_s();
+        let sigs = Junction::ALL.map(|j| self.signal_now(t, j));
         let signals = Junction::ALL.map(|j| ReleaseSignal {
-            release: Self::release(t, j),
+            release: release_moves(j, self.layout, &sigs[j.index()]),
             ped_hold: false,
         });
         let out = self.sim.tick(&signals);
         self.seq += 1;
         let mut st = live(self.seq, 0, vec![]);
         for j in Junction::ALL {
-            st.layout = Layout::After;
-            st.intersections[j.index()].signal = Self::signal(t, j);
-            st.intersections[j.index()].release = Self::release(t, j).arms();
+            st.layout = self.layout;
+            st.intersections[j.index()].signal = sigs[j.index()];
+            st.intersections[j.index()].release =
+                release_moves(j, self.layout, &sigs[j.index()]).arms();
         }
+        st.ambulance = self.sim.ambulance().map(|a| AmbulanceView {
+            direction: a.direction,
+            prioritized: self.prio,
+            waited_s: a.elapsed_s,
+            junction: a.junction,
+            approach_s: a.approach_s,
+        });
         st.server_ms = u64::from(self.seq) * 1000;
         for j in Junction::ALL {
             let queues = self.sim.lane_queues(j);
@@ -1502,13 +1572,16 @@ fn 行人時相結束時人已經走完_不會在車開動後還在斑馬線上(
 }
 
 #[test]
-fn 改善後右轉暫停的行人走在西側斑馬線上_結束時走完() {
+fn 改善後右轉暫停的行人走完整條西側斑馬線_結束時走完() {
+    // 改善後的時相：0 主線、1 左轉專用、2 平面側車道、3 下匝道；平面側車道綠燈時中正一路全紅，放得了人
     let (s, peak, left) = ped_run(12, 0.6, |st, rem| {
+        st.layout = Layout::After;
         st.intersections[0].ped_hold_s = rem;
+        st.intersections[0].signal = SignalState::green(2, rem);
     });
-    assert!(peak >= 3, "暫停中要有人在走（{peak}）");
+    assert!(peak >= 2, "暫停中要有人在走（{peak}）");
     assert_eq!(left, 0, "結束 0.6 秒後還有 {left} 人");
-    // 路線落在西側斑馬線範圍內（x 在 BOX_L − 12 到 BOX_L − 2，y 不超出方框上緣到中央分隔島）
+    // 路線從北邊人行道走到南邊人行道，兩端都在路面（方框上緣到下緣）之外
     let lines = ped_lines(false);
     assert_eq!(lines.len(), 1);
     let (a, b) = lines[0];
@@ -1516,8 +1589,231 @@ fn 改善後右轉暫停的行人走在西側斑馬線上_結束時走完() {
         a.0 > world::BOX_L - world::XWALK && a.0 < world::BOX_L - 2.0,
         "{a:?}"
     );
-    for y in [a.1, b.1] {
-        assert!(y >= world::BOX_T && y <= world::ROAD_Y, "y={y}");
-    }
+    assert!((a.0 - b.0).abs() < 1e-9, "斑馬線是直的");
+    assert!(a.1 < world::BOX_T, "起點要在北邊人行道 {a:?}");
+    assert!(b.1 > world::BOX_B, "終點要在南邊人行道 {b:?}");
     drop(s);
+}
+
+#[test]
+fn 中正一路還在放行時_右轉暫停不放行人上路() {
+    // 主線直行綠燈：東行進路口與往西駛離的車都在跑，西側斑馬線上不能有人
+    let (_, peak, _) = ped_run(12, 0.6, |st, rem| {
+        st.layout = Layout::After;
+        st.intersections[0].ped_hold_s = rem;
+        st.intersections[0].signal = SignalState::green(0, rem);
+    });
+    assert_eq!(peak, 0, "中正一路放行中不該有行人（{peak}）");
+}
+
+#[test]
+fn 現況行人時相每條斑馬線都從人行道走到對面人行道() {
+    let lines = ped_lines(true);
+    assert_eq!(lines.len(), 4);
+    let (x0, x1, y0, y1) = (world::BOX_L, world::BOX_R, world::BOX_T, world::BOX_B);
+    for (a, b) in &lines {
+        let vertical = (a.0 - b.0).abs() < 1e-9;
+        if vertical {
+            // 西、東斑馬線：橫跨整條中正一路，兩端在路面外（北、南人行道）
+            let (lo, hi) = (a.1.min(b.1), a.1.max(b.1));
+            assert!(lo < y0 && hi > y1, "{a:?} → {b:?}");
+            assert!(a.0 < x0 || a.0 > x1);
+        } else {
+            // 北、南斑馬線：橫跨平面側車道與下匝道，兩端在路面外（西、東人行道）
+            let (lo, hi) = (a.0.min(b.0), a.0.max(b.0));
+            let (xl, xr) = (
+                world::XW - world::GAP / 2.0 - 3.0 * world::LW,
+                world::XW + world::GAP / 2.0 + 3.0 * world::LW,
+            );
+            assert!(lo < xl && hi > xr, "{a:?} → {b:?}");
+            assert!(a.1 < y0 || a.1 > y1);
+        }
+    }
+}
+
+// ---------------------------------------------------------------- 救護車不穿過任何車
+
+/// 一次「後端引擎＋救護車優先」的整趟實測結果。
+#[derive(Default, Debug)]
+struct AmbOverlapRun {
+    frames: usize,
+    /// 救護車與其他車外框重疊的幀數（每幀只算一次）。
+    overlap_frames: usize,
+    first_overlap: String,
+    /// 救護車單幀位移超過 `4k + 2` px（瞬移）的次數。
+    teleports: usize,
+    /// 沿前進方向倒退的次數。
+    backwards: usize,
+    /// 救護車開出畫面、被收掉了。
+    left: bool,
+    /// 開過了停止線（救護車真的有通過路口，不是卡住）。
+    passed_s: Option<f64>,
+    /// 救護車速度低於 1 px/s 的模擬秒數（被前車擋住等放行）。
+    blocked_s: f64,
+    /// 單幀最大的倒退量（px）。
+    max_back: f64,
+}
+
+/// 照後端引擎跑：先暖機讓車道排起隊，再放一台救護車，跑到它開走。
+fn amb_overlap_run(
+    direction: Direction,
+    layout: Layout,
+    k: f64,
+    seed: u64,
+    warm_s: u32,
+) -> AmbOverlapRun {
+    let mut be = Backend::with(seed, Scenario::PeakAsymmetric, layout, true);
+    let mut s = Scene::new();
+    s.approach_total_s = 8.0;
+    let mut out = AmbOverlapRun::default();
+    let mut now = 0.0f64;
+    let mut prev: Option<(f64, f64)> = None;
+    let mut spawned = false;
+    let mut seen_amb = false;
+    for sec in 0..(warm_s + 160) {
+        if sec == warm_s {
+            be.sim.spawn_ambulance(direction).expect("放得下救護車");
+            spawned = true;
+        }
+        let st = be.step();
+        s.on_state(&st, now * 1000.0, sec == 0);
+        let mut left = 1.0f64;
+        while left > 1e-9 {
+            let dt = (k / 60.0).min(left);
+            left -= dt;
+            s.advance(dt / k, k);
+            now += dt;
+            if !spawned {
+                continue;
+            }
+            out.frames += 1;
+            let ambs: Vec<&Car> = s
+                .approach
+                .as_ref()
+                .map(|a| &a.car)
+                .into_iter()
+                .chain(all_cars(&s).into_iter().filter(|c| c.amb))
+                .collect();
+            let others: Vec<&Car> = all_cars(&s).into_iter().filter(|c| !c.amb).collect();
+            if ambs.is_empty() {
+                if seen_amb {
+                    out.left = true;
+                }
+                prev = None;
+            } else {
+                seen_amb = true;
+                let a = ambs[0];
+                for o in &others {
+                    if overlap(a, o) {
+                        out.overlap_frames += 1;
+                        if out.first_overlap.is_empty() {
+                            let lane_of = s
+                                .lanes
+                                .iter()
+                                .find(|l| l.cars.iter().any(|x| x.id == o.id))
+                                .map(|l| {
+                                    format!("{:?}L{} s={:.0} lat={:.1}", l.arm, l.lane, o.s, o.lat)
+                                })
+                                .unwrap_or_default();
+                            out.first_overlap = format!(
+                                "t={now:.1} 救護車({:.0},{:.0}) s={:.0} lat={:.1} h={:.2} {} 與 #{} ({:.0},{:.0}) h={:.2} {} {}",
+                                a.x,
+                                a.y,
+                                a.s,
+                                a.lat,
+                                a.heading,
+                                mode_name(a),
+                                o.id,
+                                o.x,
+                                o.y,
+                                o.heading,
+                                mode_name(o),
+                                lane_of
+                            );
+                        }
+                        break;
+                    }
+                }
+                if let Some((px, py)) = prev {
+                    let (dx, dy) = (a.x - px, a.y - py);
+                    if dx.hypot(dy) > 4.0 * k + 2.0 {
+                        out.teleports += 1;
+                    }
+                    let back = dx * a.heading.cos() + dy * a.heading.sin();
+                    if back < -0.05 {
+                        out.backwards += 1;
+                        out.max_back = out.max_back.max(-back);
+                    }
+                    if a.v < 1.0 {
+                        out.blocked_s += dt;
+                    }
+                }
+                prev = Some((a.x, a.y));
+                if out.passed_s.is_none() && s.approach.is_none() && s.movers.iter().any(|c| c.amb)
+                {
+                    out.passed_s = Some(now);
+                }
+            }
+        }
+    }
+    out
+}
+
+fn check_amb_overlap(direction: Direction) {
+    for layout in [Layout::Before, Layout::After] {
+        for k in [1.0, 8.0, 32.0] {
+            for (seed, warm) in [(11, 150), (12, 233), (13, 311)] {
+                let r = amb_overlap_run(direction, layout, k, seed, warm);
+                let ctx = format!("{layout:?} {direction:?} 倍速 {k} 種子 {seed}：{r:?}");
+                assert_eq!(r.overlap_frames, 0, "救護車與別的車外框重疊 {ctx}");
+                assert_eq!(r.teleports, 0, "救護車瞬移 {ctx}");
+                assert_eq!(r.backwards, 0, "救護車倒退 {ctx}");
+                assert!(r.left, "救護車沒有開出畫面 {ctx}");
+                assert!(r.passed_s.is_some(), "救護車沒有開過停止線 {ctx}");
+                assert!(
+                    r.blocked_s < 25.0,
+                    "救護車停住太久（{:.1} 秒） {ctx}",
+                    r.blocked_s
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn 救護車不穿過任何車_下匝道_現況與改善後_各倍速() {
+    check_amb_overlap(Direction::NorthSouth);
+}
+
+#[test]
+fn 救護車不穿過任何車_中正一路_現況與改善後_各倍速() {
+    check_amb_overlap(Direction::EastWest);
+}
+
+#[test]
+#[ignore]
+fn wide_amb_sweep() {
+    let mut bad = 0;
+    for direction in [Direction::NorthSouth, Direction::EastWest] {
+        for layout in [Layout::Before, Layout::After] {
+            for k in [1.0, 32.0] {
+                for seed in 20..32u64 {
+                    let warm = 120 + (seed as u32 * 37) % 300;
+                    let r = amb_overlap_run(direction, layout, k, seed, warm);
+                    if r.overlap_frames > 0
+                        || r.teleports > 0
+                        || r.backwards > 0
+                        || !r.left
+                        || r.blocked_s > 25.0
+                    {
+                        bad += 1;
+                        eprintln!(
+                            "BAD {direction:?} {layout:?} k={k} seed={seed} warm={warm}: {r:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+    eprintln!("bad={bad}");
 }
