@@ -27,6 +27,7 @@ description: 重產 SignalForge 的期末報告（Word／PDF）、參考版簡�
 | **公開版全套**（期末報告無學號欄、使用說明無後台與錄影章節、`guide.html`，並複製 PDF 到網站下載區） | `python3 tools/report/build_all.py --public` |
 | 只產使用說明公開版 docx＋pdf／網頁 | `python3 tools/report/build_guide.py --public`／`--html`（`--html` 從 `docs/USER-GUIDE.md` 產 `crates/dashboard/guide.html`，要提交） |
 | 只把已產好的公開版 PDF 複製到 `crates/dashboard/downloads/` 並寫 `manifest.json` | `python3 tools/report/publish_downloads.py` |
+| 公開版 PDF 的圖片文字辨識隱私掃描（複製進下載區前自動跑） | `python3 tools/report/ocr_scan.py <pdf>...`（有命中結束碼 1；只印頁碼與種類） |
 | 五張流程圖 | `python3 tools/report/build_flowcharts.py`（`build_all.py` 產簡報前會先跑） |
 | 自動截圖（只送 GET，不按控制鈕） | `NODE_PATH=<含 playwright-core 的 node_modules> node tools/report/capture_shots.js --out <資料夾>` |
 

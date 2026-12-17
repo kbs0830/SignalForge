@@ -7,6 +7,8 @@ import sys
 
 import pymupdf
 
+import ocr_scan
+
 from common import PUBLIC, ROOT
 
 DEST = ROOT / "crates" / "dashboard" / "downloads"
@@ -17,6 +19,11 @@ FILES = [  # (manifest 鍵, 來源檔名, 下載檔名)
 
 
 def main():
+    # 複製前先對來源 PDF 做圖片文字辨識的隱私掃描：有命中（或辨識失敗）就不複製
+    srcs = [PUBLIC / f[1] for f in FILES if (PUBLIC / f[1]).exists()]
+    if srcs and ocr_scan.main([str(x) for x in srcs]) != 0:
+        print("圖片文字掃描有命中或失敗，沒有複製任何 PDF")
+        sys.exit(1)
     DEST.mkdir(parents=True, exist_ok=True)
     manifest, missing = {}, []
     for key, src_name, dst_name in FILES:
