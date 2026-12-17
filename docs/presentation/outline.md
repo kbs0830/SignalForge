@@ -45,7 +45,7 @@
   - 課程三層：感知層是 Raspberry Pi，網路層是三段通訊，應用層是號誌邏輯加儀表板
   - 這次報告以網路層為主軸
   - 八項特色：Rust 全棧、三層分工、CoAP over DTLS 1.3 加 CBOR、HTTP/3 加 QUIC、SSE、動態配時（含匝道保護）、救護車優先、實驗可重現
-  - 禁用 WebSocket 與 MQTT，規格明定；DTLS 不降級
+  - 不用 WebSocket 與 MQTT；DTLS 不降級
   - 前台操作要登入（限高科大帳號），每次操作記錄帳號
 - 評分：三層整合、兩種通訊方式、口頭報告
 
