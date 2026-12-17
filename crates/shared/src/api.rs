@@ -47,6 +47,9 @@ pub struct Cooldowns {
     pub outage_s: u32,
     #[serde(default)]
     pub reset_s: u32,
+    /// 首頁「重置車輛」（公開控制）自己的冷卻。
+    #[serde(default)]
+    pub reset_vehicles_s: u32,
 }
 
 /// 一條車道的即時狀態（給儀表板畫車用）。
@@ -153,7 +156,8 @@ pub struct LiveState {
     /// 依 [`Junction::ALL`] 順序：W、E。
     pub intersections: [IntersectionState; 2],
     pub link: LinkState,
-    /// 累計交織衝突次數（兩個路口加總）。
+    /// 目前這組設定（車道配置＋車流情境）下的累計交織衝突次數（兩個路口加總）：
+    /// controller 以「感知層累計值 − 基準」算出，配置或情境一變、或重置時從 0 重新累計，所有觀眾看到的一樣。
     pub weaving_conflicts: u64,
     pub pedestrian_pending: bool,
     pub ambulance: Option<AmbulanceView>,
@@ -178,10 +182,17 @@ pub struct LiveState {
     /// 後台鎖定了公開控制（展示中）：控制端點回 423，前台顯示「展示中，控制已鎖定」。
     #[serde(default)]
     pub controls_locked: bool,
+    /// 路口實驗室是否開放（後台可關）；預設開放，舊版沒有這個欄位也當開放。
+    #[serde(default = "default_true")]
+    pub lab_open: bool,
     /// 目前的倍速（1、2、4、8）。每一步仍是模擬的 1 秒，只是現實時間每 1000/k 毫秒走一步；
     /// 燈號秒數、排隊、等待時間都是模擬秒，儀表板的動畫與「每秒」字樣要自己乘上這個倍數。
     #[serde(default = "crate::types::default_speed")]
     pub speed: u8,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 impl LiveState {
@@ -713,6 +724,7 @@ mod tests {
             timing: TimingSetting::default(),
             outage_left_s: 0,
             controls_locked: false,
+            lab_open: true,
             speed: 1,
         }
     }
