@@ -427,7 +427,7 @@
         <li>Canvas 2D 自己畫</li>
         <li>兩次更新之間內插</li>
         <li>桌機、手機都能用</li>
-        <li>倍速 1×～8×：Pi 實機 8× 量到 7.97 步／秒</li>
+        <li>倍速 1×～32×：Pi 實機 8× 量到 7.97 步／秒，本機 32× 量到 32.00 步／秒</li>
       </ul>
     </div>
     <p class="xs">2026-12-16 實測（Chrome 159 無頭模式、1440×900、速度 4×）：每筆上報 195 B、推播延遲 152 ms、畫面 167 fps</p>
@@ -513,7 +513,7 @@
   </div>
 </div><div class="src">資料：專案進度紀錄第 10 節與 2026-12-17 補記</div></div>
   <div class="ft"><span>SignalForge 訊號鍛造場</span><span class="spk">講者 游騰毅<span class="pg"></span></span></div>
-  <aside class="notes"><ul><li>前台操作改成登入後才能用：限高科大帳號（Cloudflare Access 的 Google 登入），controller 再驗一次 JWT；外部沒登入的控制請求回 401，舊的 /api/control/* 只剩本機可用，登入後走 /api/admin/control/*，每次操作記錄帳號，後台看得到登入與操作紀錄</li><li>兩種角色：站長可以全部管理（重置展示、鎖定前台、開關實驗室、配時、模擬斷線、執行實驗、停用帳號）；操作員唯讀，看得到站長區塊但按了沒反應，後端也會擋（回 403 並記被拒）</li><li>12-17 使用者用 Google 帳號實際登入後台成功。Pi 數值在 Windows 讀不到，Pi 欄位與 OTLP 匯出沒在實機上跑過</li><li>OpenTelemetry：程式接線完成並用 in-memory exporter 測過跨裝置 trace，實機 OTLP 匯出沒跑</li><li>GitHub Actions：workflow 在 repo 裡（fmt、clippy、test、aarch64 musl 交叉編譯、WASM），12-17 查最近四次都成功；CI 產物在 Pi 上實際執行沒有紀錄，不能講成已驗證</li></ul></aside>
+  <aside class="notes"><ul><li>前台操作改成登入後才能用：限高科大帳號（Cloudflare Access 的 Google 登入），controller 再驗一次 JWT；外部沒登入的控制請求回 401，舊的 /api/control/* 只剩本機可用，登入後走 /api/admin/control/*，每次操作記錄帳號，後台看得到登入與操作紀錄，分登入、即時路況操作、後台操作、實驗室操作四類（訪客的實驗室操作記「訪客」）</li><li>兩種角色：站長可以全部管理（重置展示、鎖定前台、開關實驗室、配時、模擬斷線、執行實驗、停用帳號）；操作員唯讀，看得到站長區塊但按了沒反應，後端也會擋（回 403 並記被拒）</li><li>12-17 使用者用 Google 帳號實際登入後台成功。Pi 數值在 Windows 讀不到，Pi 欄位與 OTLP 匯出沒在實機上跑過</li><li>OpenTelemetry：程式接線完成並用 in-memory exporter 測過跨裝置 trace，實機 OTLP 匯出沒跑</li><li>GitHub Actions：workflow 在 repo 裡（fmt、clippy、test、aarch64 musl 交叉編譯、WASM），12-17 查最近四次都成功；CI 產物在 Pi 上實際執行沒有紀錄，不能講成已驗證</li></ul></aside>
 </section>
 <section class="slide L-app">
   <div class="hd"><div class="chip"><i class="s"></i><i class="n"></i><i class="a on"></i><b>應用層</b></div><h1>結論：車道配置解回堵，燈號控制換等待</h1></div>
