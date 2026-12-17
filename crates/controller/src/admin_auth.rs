@@ -32,6 +32,7 @@ use serde_json::Value;
 use tokio::sync::Mutex;
 
 use crate::audit::{self, Audit};
+use crate::config::LocalRole;
 
 /// 允許登入的學校網域（完整比對）。
 const NKUST_DOMAIN: &str = "nkust.edu.tw";
@@ -180,6 +181,8 @@ pub struct AdminAuth {
     jwks: Mutex<JwksState>,
     /// 登入與被拒的紀錄（可選；測試與沒有資料目錄時為 `None`）。
     audit: Option<Arc<Audit>>,
+    /// 本機存取被當成什麼身分（只降不升）。
+    local_role: LocalRole,
 }
 
 /// 驗證 JWT 時順便記下、給紀錄用的資訊（不含 JWT 本身）。
@@ -213,7 +216,14 @@ impl AdminAuth {
             clock,
             jwks: Mutex::new(JwksState::default()),
             audit: None,
+            local_role: LocalRole::Owner,
         }
+    }
+
+    /// 本機存取當成哪種身分（`admin.local_role`）。
+    pub fn with_local_role(mut self, role: LocalRole) -> Self {
+        self.local_role = role;
+        self
     }
 
     /// 站長信箱（`ADMIN_EMAIL`）；沒設定驗證時為 `None`。
@@ -234,11 +244,18 @@ impl AdminAuth {
         headers: &HeaderMap,
         peer: Option<SocketAddr>,
     ) -> Option<AdminIdentity> {
-        if is_local_request(headers, peer) {
+        if is_local_request(headers, peer) && self.local_role != LocalRole::Anonymous {
             if let Some(a) = &self.audit {
                 a.local_access();
             }
-            return Some(AdminIdentity::Local);
+            return Some(if self.local_role == LocalRole::Operator {
+                // 測試用：本機當操作員。帳號不是信箱，不會出現在帳號清單
+                AdminIdentity::Nkust {
+                    email: "local-operator".to_owned(),
+                }
+            } else {
+                AdminIdentity::Local
+            });
         }
         // 沒帶 JWT 的外部請求（掃描器）不記錄，避免被灌爆
         let token = headers.get(JWT_HEADER)?.to_str().ok()?;
@@ -435,6 +452,30 @@ pub fn is_local_request(headers: &HeaderMap, peer: Option<SocketAddr>) -> bool {
         host.strip_prefix(prefix)
             .is_some_and(|port| !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()))
     })
+}
+
+/// 前台控制端點（`/api/control/*`）的登入檢查：只有本機存取放行（開發、測試站、離線備援都靠它），
+/// 外部請求（含經 Tunnel 的）一律 401 `login_required`。本機是否算數沿用 [`is_local_request`]；
+/// `admin.local_role = anonymous` 時本機也當成沒登入。
+pub async fn require_local_or_login(
+    State(role): State<LocalRole>,
+    req: Request,
+    next: Next,
+) -> Response {
+    let peer = req
+        .extensions()
+        .get::<ConnectInfo<SocketAddr>>()
+        .map(|c| c.0);
+    if role != LocalRole::Anonymous && is_local_request(req.headers(), peer) {
+        next.run(req).await
+    } else {
+        crate::http::api_error(
+            StatusCode::UNAUTHORIZED,
+            "login_required",
+            "請先登入（限高科大帳號）".to_owned(),
+            None,
+        )
+    }
 }
 
 /// axum middleware：驗不過回 404（不透露有後台），通過就把 [`AdminIdentity`] 放進 request extensions。

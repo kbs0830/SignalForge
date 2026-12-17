@@ -143,6 +143,8 @@ a{color:var(--blue);text-underline-offset:3px}
     <p class="st" title="與 controller 的連線" role="status"><span class="dot" id="connDot"></span><span id="connTxt">連線中…</span></p>
   </div>
   <span class="spacer"></span>
+  <button class="demo-lock" id="lockBtn" type="button" aria-pressed="false" disabled><span class="dot" id="lockDot"></span><span id="lockTxt">讀取中…</span></button>
+  <button class="demo-lock" id="labBtn" type="button" aria-pressed="false" disabled><span class="dot" id="labDot"></span><span id="labTxt">讀取中…</span></button>
 </header>
 
 <main>
@@ -166,33 +168,8 @@ a{color:var(--blue);text-underline-offset:3px}
     <dl class="rows" id="ctlRows"></dl>
   </section>
 
-  <section class="card wide" id="resetCard" aria-labelledby="rstH">
-    <h2 id="rstH">重置展示 <span class="tag" id="rstTag"></span></h2>
-    <div class="actions">
-      <button class="btn danger" id="resetBtn" type="button">重置展示</button>
-      <span class="msg" id="opMsg" role="status"></span>
-    </div>
-  </section>
-
-  <section class="card wide" aria-labelledby="audH">
-    <h2 id="audH">登入與操作紀錄 <span class="tag">最新 50 筆，每 10 秒更新</span></h2>
-    <div class="tablewrap">
-      <table id="auditTbl">
-        <thead><tr><th>時間</th><th>類型</th><th>帳號</th><th>角色</th><th>來源</th><th>內容</th></tr></thead>
-        <tbody id="auditBody"></tbody>
-      </table>
-    </div>
-    <p class="note">紀錄存在這台主機的資料目錄，只有登入後台的人看得到；來源位址只留前段。時間為台灣時間（UTC+8）。</p>
-  </section>
-</main>
-
-<template id="tplHead">
-  <button id="lockBtn" type="button" aria-pressed="false" disabled><span class="dot" id="lockDot"></span><span id="lockTxt">讀取中…</span></button>
-  <button id="labBtn" type="button" aria-pressed="false" disabled><span class="dot" id="labDot"></span><span id="labTxt">讀取中…</span></button>
-</template>
-<template id="tplOwner">
-  <section class="card wide" aria-labelledby="actH">
-    <h2 id="actH">站長後台 <span class="tag">後台操作不受 20 秒冷卻，同一種操作 2 秒內不重複</span></h2>
+  <section class="card wide demo-lock" id="ownerSection" aria-labelledby="actH">
+    <h2 id="actH">站長後台 <span class="tag" id="demoTag">後台操作不受 20 秒冷卻，同一種操作 2 秒內不重複</span></h2>
 
     <div class="sub first">配時參數（從下一個時相開始生效）</div>
     <form class="grid" id="timingForm" autocomplete="off">
@@ -206,9 +183,10 @@ a{color:var(--blue);text-underline-offset:3px}
       <span class="msg" id="timingMsg" role="status"></span>
     </div>
 
-    <div class="sub">模擬斷線</div>
+    <div class="sub">模擬與重置</div>
     <div class="actions">
       <button class="btn caution" id="outageBtn" type="button">模擬感知層斷線</button>
+      <button class="btn danger" id="resetBtn" type="button">重置展示</button>
       <span class="msg" id="outMsg" role="status"></span>
     </div>
 
@@ -225,11 +203,7 @@ a{color:var(--blue);text-underline-offset:3px}
     </div>
     <div id="expResult"></div>
 
-    <div class="sub">操作員（高科大帳號）</div>
-    <div class="actions">
-      <button class="btn" id="pauseBtn" type="button">讀取中…</button>
-      <span class="msg" id="pauseMsg" role="status"></span>
-    </div>
+    <div class="sub">操作員（高科大帳號）：停用後該帳號不能用前台操作，仍可看後台</div>
     <div class="tablewrap">
       <table id="acctTbl">
         <thead><tr><th>帳號</th><th>角色</th><th>最後出現</th><th>最近一次操作</th><th>狀態</th><th>管理</th></tr></thead>
@@ -242,7 +216,19 @@ a{color:var(--blue);text-underline-offset:3px}
       <span class="msg" id="acctMsg" role="status"></span>
     </div>
   </section>
-</template>
+
+  <section class="card wide" aria-labelledby="audH">
+    <h2 id="audH">登入與操作紀錄 <span class="tag">最新 50 筆，每 10 秒更新</span></h2>
+    <div class="tablewrap">
+      <table id="auditTbl">
+        <thead><tr><th>時間</th><th>類型</th><th>帳號</th><th>角色</th><th>來源</th><th>內容</th></tr></thead>
+        <tbody id="auditBody"></tbody>
+      </table>
+    </div>
+    <p class="note">紀錄存在這台主機的資料目錄，只有登入後台的人看得到；來源位址只留前段。時間為台灣時間（UTC+8）。</p>
+  </section>
+</main>
+
 
 <script>
 "use strict";
@@ -463,17 +449,13 @@ function fillTiming(t) {
   $("tOffset").value = String(t.fixed_offset_s);
 }
 
-/* 操作員被停用或被全部暫停：頁面最上面提示，重置鈕停用（後端也會擋） */
-let canOperate = true;
+/* 被停用的帳號：頁面最上面提示（前台操作會被擋，後台仍可看） */
 function applyAccess(o) {
   const id = o.identity, box = $("accessBanner");
-  const op = id.role === "operator";
-  canOperate = !(op && (id.blocked || id.operators_paused));
+  const blocked = id.role === "operator" && id.blocked;
   box.replaceChildren();
-  if (op && id.blocked) box.appendChild(el("p", "banner bad", "這個帳號已被站長停用操作：你還是可以看數據與紀錄，但不能執行任何操作。"));
-  else if (op && id.operators_paused) box.appendChild(el("p", "banner bad", "站長暫時停止了操作員的操作：目前只能看數據與紀錄。"));
-  box.hidden = canOperate;
-  if (resetTimer == null) $("resetBtn").disabled = !canOperate;
+  if (blocked) box.appendChild(el("p", "banner bad", "這個帳號已被站長停用操作：你還是可以看數據與紀錄，但不能使用前台的操作按鈕。"));
+  box.hidden = !blocked;
 }
 
 function render(o) {
@@ -482,11 +464,12 @@ function render(o) {
   $("logoutBtn").hidden = o.identity.kind === "local"; // 本機沒有登入，沒東西可以登出
   $("who").title = o.identity.kind === "owner" ? "站長" : o.identity.kind === "nkust" ? "學校帳號" : "本機直接連線";
   const isOwner = o.identity.role === "owner";
+  readOnly = !isOwner;
   $("roleTag").textContent = o.identity.kind === "local" ? "" : isOwner ? "（站長）" : "（操作員）";
-  if (isOwner) initOwner();
+  $("demoTag").textContent = isOwner ? "後台操作不受 20 秒冷卻，同一種操作 2 秒內不重複" : "展示：這些只有站長能操作";
   applyAccess(o);
   renderHost(o); renderPi(o); renderController(o);
-  if (ownerReady) { renderLock(o); renderLab(o); renderTimingForm(o); renderAccessState(o); }
+  renderLock(o); renderLab(o); renderTimingForm(o);
   push(hist.cpu, o.host.cpu_usage_pct);
   const t = o.pi.data && o.pi.data.temp_c10 != null ? o.pi.data.temp_c10 / 10 : null;
   push(hist.temp, t);
@@ -536,18 +519,18 @@ $("resetBtn").addEventListener("click", async () => {
   if (resetTimer == null) {
     $("resetBtn").classList.add("armed");
     $("resetBtn").textContent = "再按一次確認重置";
-    say("opMsg", "重置會讓號誌與模擬從種子重來，車流、配置與配時都回到預設。", "warn");
-    resetTimer = setTimeout(() => { disarmReset(); say("opMsg", ""); }, 4000);
+    say("outMsg", "重置會讓號誌與模擬從種子重來，車流、配置與配時都回到預設。", "warn");
+    resetTimer = setTimeout(() => { disarmReset(); say("outMsg", ""); }, 4000);
     return;
   }
   disarmReset();
   $("resetBtn").disabled = true;
   try {
     const r = await post("/api/admin/reset");
-    say("opMsg", r.ok ? r.data.message : errText(r), r.ok ? "ok" : "bad");
+    say("outMsg", r.ok ? r.data.message : errText(r), r.ok ? "ok" : "bad");
     if (r.ok) timingTouched = false;
-  } catch (_) { say("opMsg", "送出失敗，請檢查連線", "bad"); }
-  $("resetBtn").disabled = !canOperate;
+  } catch (_) { say("outMsg", "送出失敗，請檢查連線", "bad"); }
+  $("resetBtn").disabled = false;
   poll();
 });
 
@@ -591,8 +574,6 @@ let ownerReady = false;
 function initOwner() {
   if (ownerReady) return;
   ownerReady = true;
-  document.querySelector("header.top").appendChild(document.getElementById("tplHead").content.cloneNode(true));
-  document.querySelector("main").insertBefore(document.getElementById("tplOwner").content.cloneNode(true), $("resetCard"));
   $("lockBtn").addEventListener("click", async () => {
     if (!lastOverview || busy.lock) return;
     busy.lock = true; $("lockBtn").disabled = true;
@@ -665,16 +646,6 @@ function initOwner() {
   });
 
 
-  $("pauseBtn").addEventListener("click", async () => {
-    const want = !(lastOverview && lastOverview.identity.operators_paused);
-    $("pauseBtn").disabled = true;
-    try {
-      const r = await post("/api/admin/access/operators", { paused: want });
-      say("pauseMsg", r.ok ? r.data.message : errText(r), r.ok ? "ok" : "bad");
-    } catch (_) { say("pauseMsg", "送出失敗，請檢查連線", "bad"); }
-    $("pauseBtn").disabled = false;
-    await poll(); loadAccounts();
-  });
   $("blockBtn").addEventListener("click", () => setBlocked($("blockEmail").value, true, () => { $("blockEmail").value = ""; }));
   loadAccounts();
 }
@@ -716,11 +687,18 @@ async function loadAccounts() {
     if (res.ok) renderAccounts((await res.json()).accounts || []);
   } catch (_) { /* 下次再試 */ }
 }
-function renderAccessState(o) {
-  const paused = o.identity.operators_paused;
-  const b = $("pauseBtn");
-  if (b) b.textContent = paused ? "恢復所有操作員（目前已暫停）" : "暫停所有操作員";
+/* 操作員看得到站長區塊（展示），但按任何東西都沒有反應：在最外層攔掉所有互動事件，連請求都不送。
+   這只是畫面行為；後端對操作員的站長專用操作一律回 403 並記錄。 */
+let readOnly = true; // 拿到身分前先當唯讀
+for (const type of ["mousedown", "mouseup", "click", "dblclick", "keydown", "keypress", "keyup", "input", "beforeinput", "change", "paste", "cut", "submit", "touchstart"]) {
+  document.addEventListener(type, (ev) => {
+    if (!readOnly || !(ev.target instanceof Element) || !ev.target.closest(".demo-lock")) return;
+    if (type.startsWith("key") && (ev.key === "Tab" || ev.key === "Shift")) return;
+    ev.preventDefault();
+    ev.stopImmediatePropagation();
+  }, true);
 }
+
 /* ---------- 登出 ---------- */
 /* 先記一筆登出，不管成不成功都前往 Cloudflare Access 的登出網址（清掉登入 cookie） */
 $("logoutBtn").addEventListener("click", async () => {
@@ -762,6 +740,7 @@ async function loadAudit() {
   } catch (_) { /* 下次再試 */ }
 }
 
+initOwner();
 poll();
 loadAudit();
 setInterval(poll, POLL_MS);

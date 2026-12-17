@@ -1,27 +1,26 @@
-//! 後台權限：站長與操作員兩層，加上站長可以停用的帳號名單與「暫停所有操作員」旗標。
+//! 後台權限：站長與操作員兩層，加上站長可以停用的帳號名單，以及前台操作的每帳號限流。
 //!
 //! - 站長：本機存取，或 Access JWT 的信箱就是 `ADMIN_EMAIL`（[`AdminIdentity::Owner`]）。
 //! - 操作員：JWT 驗過、只因為學校網域而通過（[`AdminIdentity::Nkust`]）。
-//! - 停用名單與暫停旗標存在資料目錄的 `admin-access.json`，重啟後仍有效；
-//!   檔案不存在或壞掉時當成「沒有人被停用、沒有暫停」（壞掉會記警告），不影響後台開啟。
+//! - 停用名單存在資料目錄的 `admin-access.json`，重啟後仍有效；
+//!   檔案不存在或壞掉時當成「沒有人被停用」（壞掉會記警告），不影響後台開啟。
 //!
 //! 權限在後端強制（見 `admin.rs` 的 `AdminState::gate`），頁面只是跟著隱藏。
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::BTreeSet;
+use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
-use std::time::{Duration, Instant};
 
+use governor::clock::{Clock, DefaultClock};
+use governor::{DefaultKeyedRateLimiter, Quota, RateLimiter};
 use serde::{Deserialize, Serialize};
 
 use crate::admin_auth::AdminIdentity;
+use crate::config::LimitsConfig;
 
 /// 存檔檔名（放在資料目錄）。
 pub const FILE_NAME: &str = "admin-access.json";
-/// 全體操作員合計，重置展示的最短間隔。
-pub const OPERATOR_RESET_EVERY: Duration = Duration::from_secs(60);
-/// 暫停期間，同一個帳號的被拒紀錄最多每這麼久記一筆。
-const PAUSED_LOG_EVERY: Duration = Duration::from_secs(60);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -52,15 +51,11 @@ impl Role {
 struct Saved {
     #[serde(default)]
     blocked: BTreeSet<String>,
-    #[serde(default)]
-    operators_paused: bool,
 }
 
 #[derive(Default)]
 struct Mem {
     saved: Saved,
-    last_operator_reset: Option<Instant>,
-    paused_logged: HashMap<String, Instant>,
 }
 
 pub struct AccessControl {
@@ -103,10 +98,7 @@ impl AccessControl {
         Self {
             path,
             owner_email: owner_email.and_then(normalize_email),
-            mem: Mutex::new(Mem {
-                saved,
-                ..Mem::default()
-            }),
+            mem: Mutex::new(Mem { saved }),
         }
     }
 
@@ -125,10 +117,6 @@ impl AccessControl {
 
     pub fn is_blocked(&self, email: &str) -> bool {
         self.lock().saved.blocked.contains(&email.to_lowercase())
-    }
-
-    pub fn operators_paused(&self) -> bool {
-        self.lock().saved.operators_paused
     }
 
     pub fn blocked_list(&self) -> Vec<String> {
@@ -153,45 +141,29 @@ impl AccessControl {
             self.persist(&m.saved);
         }
     }
+}
 
-    pub fn set_operators_paused(&self, paused: bool) {
-        let mut m = self.lock();
-        if m.saved.operators_paused != paused {
-            m.saved.operators_paused = paused;
-            self.persist(&m.saved);
+/// 前台操作的每帳號限流（額度沿用 `[limits]` 的每 IP 設定）。
+/// 教室同一個 Wi-Fi 的來源 IP 都一樣，所以登入後的操作改以帳號計。
+pub struct AccountLimiter {
+    inner: DefaultKeyedRateLimiter<String>,
+}
+
+impl AccountLimiter {
+    pub fn new(cfg: &LimitsConfig) -> Self {
+        let per_minute = NonZeroU32::new(cfg.per_ip_per_minute).unwrap_or(NonZeroU32::MIN);
+        let burst = NonZeroU32::new(cfg.per_ip_burst).unwrap_or(NonZeroU32::MIN);
+        Self {
+            inner: RateLimiter::keyed(Quota::per_minute(per_minute).allow_burst(burst)),
         }
     }
 
-    /// 全體操作員合計每 60 秒一次重置。通過回 `Ok`（並記下時間），否則回還要等幾秒。
-    pub fn operator_reset(&self) -> Result<(), u32> {
-        let mut m = self.lock();
-        let now = Instant::now();
-        if let Some(prev) = m.last_operator_reset {
-            let since = now.saturating_duration_since(prev);
-            if since < OPERATOR_RESET_EVERY {
-                let wait = (OPERATOR_RESET_EVERY - since).as_secs_f64().ceil() as u32;
-                return Err(wait.max(1));
-            }
-        }
-        m.last_operator_reset = Some(now);
-        Ok(())
-    }
-
-    /// 暫停期間的被拒紀錄：同一帳號每分鐘只記一筆。該記回 `true`。
-    pub fn should_log_paused(&self, account: &str) -> bool {
-        let mut m = self.lock();
-        let now = Instant::now();
-        if m.paused_logged.len() > 200 {
-            m.paused_logged
-                .retain(|_, t| now.saturating_duration_since(*t) < PAUSED_LOG_EVERY);
-        }
-        match m.paused_logged.get(account) {
-            Some(t) if now.saturating_duration_since(*t) < PAUSED_LOG_EVERY => false,
-            _ => {
-                m.paused_logged.insert(account.to_owned(), now);
-                true
-            }
-        }
+    /// 通過回 `Ok`，否則回還要等幾秒。
+    pub fn check(&self, account: &str) -> Result<(), u32> {
+        self.inner.check_key(&account.to_lowercase()).map_err(|nu| {
+            let wait = nu.wait_time_from(DefaultClock::default().now());
+            (wait.as_secs_f64().ceil() as u32).max(1)
+        })
     }
 }
 
@@ -238,26 +210,31 @@ mod tests {
     fn 存檔重啟後還在_壞檔照常啟動() {
         let dir = temp_dir("access");
         let a = AccessControl::open(&dir, Some("Owner@Example.com"));
-        assert!(!a.is_blocked("x@example.com") && !a.operators_paused());
+        assert!(!a.is_blocked("x@example.com"));
         a.set_blocked("X@Example.com", true);
-        a.set_operators_paused(true);
         assert!(a.is_owner_email("owner@example.com"));
         let b = AccessControl::open(&dir, None);
-        assert!(b.is_blocked("x@example.com") && b.operators_paused());
+        assert!(b.is_blocked("x@example.com"));
         b.set_blocked("x@example.com", false);
         assert!(!AccessControl::open(&dir, None).is_blocked("x@example.com"));
         // 壞檔
         std::fs::write(dir.join(FILE_NAME), "{ not json").unwrap();
         let c = AccessControl::open(&dir, None);
-        assert!(c.blocked_list().is_empty() && !c.operators_paused());
+        assert!(c.blocked_list().is_empty());
     }
 
     #[test]
-    fn 操作員重置全體合計六十秒一次() {
-        let dir = temp_dir("access-reset");
-        let a = AccessControl::open(&dir, None);
-        assert!(a.operator_reset().is_ok());
-        let wait = a.operator_reset().unwrap_err();
-        assert!((1..=60).contains(&wait));
+    fn 每帳號各自限流() {
+        let cfg = LimitsConfig {
+            per_ip_per_minute: 6,
+            per_ip_burst: 2,
+            ..LimitsConfig::default()
+        };
+        let l = AccountLimiter::new(&cfg);
+        assert!(l.check("a@example.com").is_ok());
+        assert!(l.check("A@example.com").is_ok());
+        assert!(l.check("a@example.com").unwrap_err() >= 1);
+        // 另一個帳號不受影響
+        assert!(l.check("b@example.com").is_ok());
     }
 }

@@ -84,7 +84,12 @@ pub fn router(
         .route("/traffic", post(set_traffic))
         .route("/speed", post(set_speed))
         .route("/reset-vehicles", post(reset_vehicles))
-        .route_layer(middleware::from_fn_with_state(limiter.clone(), rate_limit));
+        .route_layer(middleware::from_fn_with_state(limiter.clone(), rate_limit))
+        // 外層：外部請求要先登入（走 /api/admin/control/*），只有本機放行
+        .route_layer(middleware::from_fn_with_state(
+            cfg.admin.local_role,
+            admin_auth::require_local_or_login,
+        ));
 
     // 執行實驗：先過每 IP 限流（外層），再驗管理 token（內層），最後才解析 body
     let run = Router::new()
@@ -105,7 +110,11 @@ pub fn router(
         access.owner_email().map(str::to_owned),
     )))
     .route_layer(middleware::from_fn_with_state(
-        Arc::new(access.with_audit(audit)),
+        Arc::new(
+            access
+                .with_audit(audit)
+                .with_local_role(cfg.admin.local_role),
+        ),
         admin_auth::require_admin,
     ));
 
@@ -1395,7 +1404,8 @@ mod tests {
         uri: &str,
         body: Option<&str>,
     ) -> (StatusCode, HeaderMap, Bytes) {
-        send(app, req("POST", uri, None, body)).await
+        // 公開控制端點只放行本機（外部要走 /api/admin/control/*），測試一律用本機請求
+        send(app, local_req("POST", uri, body)).await
     }
 
     async fn live_state(app: &TestApp) -> signalforge_shared::api::LiveState {
