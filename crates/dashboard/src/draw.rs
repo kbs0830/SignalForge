@@ -1,7 +1,7 @@
 //! 交流道場景的繪製（Canvas 2D）。
 //!
 //! 分三層：靜態底圖（道路、標線、分隔島、導引線；快取成離螢幕畫布）、動態層（燈號、車、行人、
-//! 連接段占用、衝突閃光，每幀重畫）、前景（高架橋，快取，疊在車上讓車看起來在橋下）。
+//! 連接段占用、下匝道停等區末端，每幀重畫）、前景（高架橋，快取，疊在車上讓車看起來在橋下）。
 //! 路口 W 用本地座標畫，E 是整張圖繞中心轉 180 度（見 `world`）。
 
 use std::f64::consts::PI;
@@ -19,13 +19,14 @@ use crate::gfx::{
     AMB_BLUE, AMB_RED, Ctx2dExt, Fit, GREEN, PAL, RED, Rgb, YELLOW, context_2d, fit_canvas,
     make_canvas, rgba,
 };
-use crate::scene::{CAR_KINDS, Car, EarlyCut, Mode, Scene, countdown_is_cap};
+use crate::scene::{CAR_KINDS, Car, EarlyCut, Mode, Scene, countdown_is_cap, countdown_prefix};
 use crate::state::View;
 use crate::viewctl::UserView;
+use crate::world::RAMP_AXIS_X;
 use crate::world::{
     self, BOX_B, BOX_L, BOX_R, BOX_T, CAR_L, CAR_W, CX, CY, EB_STOP, Frame, GAP, LW, MED, N_STOP,
     ROAD_Y, WB_STOP, WORLD_BOTTOM, WORLD_H, WORLD_TOP, WORLD_W, XW, XWALK, arm_heading, build_path,
-    guide_rgb, lane_lat, merge_len, merge_taper_start_x, y_eb, y_wb,
+    guide_rgb, lane_lat, merge_len, merge_taper_start_x, queue_xy, ramp_storage_end_s, y_eb, y_wb,
 };
 
 // 配色集中在 `gfx::PAL`（路面、標線、文字）與 `gfx::{RED, YELLOW, GREEN}`（燈號）；
@@ -48,7 +49,8 @@ const CAR_OUTLINE: &str = "rgba(24,27,31,0.75)";
 pub fn view_rect(v: View) -> (f64, f64, f64, f64) {
     match v {
         View::Full => (0.0, WORLD_TOP, WORLD_W, WORLD_H),
-        View::West => (0.0, 170.0, 620.0, 600.0),
+        // 上緣對齊世界頂端（下匝道從橋面底下露出來的地方，停等區末端與接近中的救護車都在那裡）
+        View::West => (0.0, WORLD_TOP, 620.0, 600.0),
         View::East => (580.0, 270.0, 620.0, 600.0),
     }
 }
@@ -164,7 +166,14 @@ impl SceneRenderer {
             let _ = ctx.draw_image_with_html_canvas_element(&f.canvas, 0.0, 0.0);
         }
         apply_cam(&ctx, fit, cam);
-        paint_overlay(&ctx, scene, now_ms, cam.scale);
+        // 目前看得到的世界座標範圍（x0, y0, x1, y1）：文字牌夾在裡面，不被畫面邊緣裁掉
+        let vis = (
+            -cam.tx / cam.scale,
+            -cam.ty / cam.scale,
+            (fit.css_w - cam.tx) / cam.scale,
+            (fit.css_h - cam.ty) / cam.scale,
+        );
+        paint_overlay(&ctx, scene, now_ms, cam.scale, vis);
         ctx.xform(fit.dpr, 0.0, 0.0, fit.dpr, 0.0, 0.0);
         paint_hud(&ctx, scene, fit, cam);
     }
@@ -178,7 +187,9 @@ impl SceneRenderer {
         };
         if let Some(ctx) = context_2d(&bc) {
             apply_cam(&ctx, fit, cam);
-            paint_base(&ctx, key.after, cam.scale);
+            // 目前畫面看得到的世界座標 x 範圍：路名牌不要被畫面邊緣裁掉
+            let vis = (-cam.tx / cam.scale, (fit.css_w - cam.tx) / cam.scale);
+            paint_base(&ctx, key.after, cam.scale, vis);
         }
         if let Some(ctx) = context_2d(&fc) {
             apply_cam(&ctx, fit, cam);
@@ -269,7 +280,7 @@ fn hatch(ctx: &CanvasRenderingContext2d, pts: &[(f64, f64)], color: &str) {
 
 // ---------------------------------------------------------------- 靜態底圖
 
-fn paint_base(ctx: &CanvasRenderingContext2d, after: bool, scale: f64) {
+fn paint_base(ctx: &CanvasRenderingContext2d, after: bool, scale: f64, vis: (f64, f64)) {
     ctx.fill_rect_c(
         PAL.ground,
         -40.0,
@@ -286,7 +297,7 @@ fn paint_base(ctx: &CanvasRenderingContext2d, after: bool, scale: f64) {
     for rot in [false, true] {
         with_frame(ctx, rot, || paint_markings(ctx, after));
     }
-    paint_labels(ctx, scale);
+    paint_labels(ctx, scale, vis);
 }
 
 fn paint_blocks(ctx: &CanvasRenderingContext2d) {
@@ -415,46 +426,19 @@ fn paint_markings(ctx: &CanvasRenderingContext2d, after: bool) {
     }
     no_dash(ctx);
 
-    // 平面側車道與下匝道之間：現況是漆出來的槽化區，改善後是實體分隔島
+    // 平面側車道與下匝道之間：漆出來的槽化區（兩種配置一樣；改善後不是靠分隔島）
     let (gx0, gx1) = (XW - GAP / 2.0, XW + GAP / 2.0);
-    if after {
-        let pts = [
-            (gx0, N_STOP + 1.0),
-            (gx1, N_STOP + 1.0),
-            (gx1 - 2.0, N_STOP - 60.0),
-            (XW, N_STOP - 130.0),
-            (gx0 + 2.0, N_STOP - 60.0),
-        ];
-        path_poly(ctx, &pts);
-        ctx.fill_c("#9FB58F");
-        ctx.fill();
-        ctx.stroke_c(PAL.curb, 1.6);
-        ctx.stroke();
-        ctx.fill_c("rgba(255,255,255,0.28)");
-        path_poly(
-            ctx,
-            &[
-                (gx0 + 4.0, N_STOP - 4.0),
-                (gx1 - 4.0, N_STOP - 4.0),
-                (XW, N_STOP - 100.0),
-            ],
-        );
-        ctx.fill();
-        // 南側出口端的分隔
-        ctx.fill_rect_c("#9FB58F", gx0 + 3.0, BOX_B + 2.0, GAP - 6.0, 48.0);
-    } else {
-        let pts = [
-            (gx0, N_STOP),
-            (gx1, N_STOP),
-            (gx1, N_STOP - 66.0),
-            (XW, N_STOP - 96.0),
-            (gx0, N_STOP - 66.0),
-        ];
-        hatch(ctx, &pts, "rgba(245,245,240,0.8)");
-        path_poly(ctx, &pts);
-        ctx.stroke_c(PAL.line_white, 1.4);
-        ctx.stroke();
-    }
+    let pts = [
+        (gx0, N_STOP),
+        (gx1, N_STOP),
+        (gx1, N_STOP - 66.0),
+        (XW, N_STOP - 96.0),
+        (gx0, N_STOP - 66.0),
+    ];
+    hatch(ctx, &pts, "rgba(245,245,240,0.8)");
+    path_poly(ctx, &pts);
+    ctx.stroke_c(PAL.line_white, 1.4);
+    ctx.stroke();
 
     // 停止線：粗白實線，垂直於車道、緊貼斑馬線
     for arm in Arm::ALL {
@@ -532,29 +516,6 @@ fn paint_markings(ctx: &CanvasRenderingContext2d, after: bool) {
             474.0,
         );
         no_dash(ctx);
-        // 行人庇護島＋斜坡道（西北角）
-        path_poly(
-            ctx,
-            &[
-                (252.0, BOX_T - 14.0),
-                (226.0, BOX_T - 14.0),
-                (252.0, BOX_T + 3.0),
-            ],
-        );
-        ctx.fill_c("#C9CEC6");
-        ctx.fill();
-        ctx.stroke_c(PAL.line_white, 1.4);
-        ctx.stroke();
-        hatch(
-            ctx,
-            &[
-                (226.0, BOX_T - 26.0),
-                (244.0, BOX_T - 26.0),
-                (244.0, BOX_T - 16.0),
-                (226.0, BOX_T - 16.0),
-            ],
-            "rgba(245,245,240,0.8)",
-        );
     }
     // 行人觸動按鈕的桿子（西北角）
     ctx.fill_circle(PAL.deck_edge, 262.0, BOX_T - 22.0, 2.4);
@@ -681,19 +642,35 @@ fn paint_lane_arrows(ctx: &CanvasRenderingContext2d, arm: Arm) {
     }
 }
 
-fn paint_labels(ctx: &CanvasRenderingContext2d, scale: f64) {
+fn paint_labels(ctx: &CanvasRenderingContext2d, scale: f64, vis: (f64, f64)) {
     // 路名用螢幕像素定字級（≥13px），縮小時世界座標的字會跟著放大
     let fs = (MIN_PX + 1.0) / scale.max(0.1);
     let fs = fs.clamp(MIN_PX, 26.0);
-    let t = |s: &str, x: f64, y: f64| ctx.text_halo(s, x, y, fs, "700", PAL.text, "center");
+    // 字的水平位置夾在目前看得到的範圍內（手機全景左右各裁掉一段，靠邊的路名會被切掉）
+    let t = |s: &str, x: f64, y: f64, align: &str| {
+        let w = ctx.text_width(s, fs, "700");
+        let (lo, hi) = (vis.0 + 6.0, vis.1 - 6.0);
+        let (left, shift) = match align {
+            "right" => (x - w, 0.0),
+            "left" => (x, 0.0),
+            _ => (x - w / 2.0, w / 2.0),
+        };
+        let left = left.clamp(lo, (hi - w).max(lo));
+        let ax = match align {
+            "right" => left + w,
+            "left" => left,
+            _ => left + shift,
+        };
+        ctx.text_halo(s, ax, y, fs, "700", PAL.text, align);
+    };
     // 路名放在路面外側的街廓上，避開號誌燈箱（EB/WB 燈箱在停止線外 8px 處）與倒數數字
-    t("中正一路", 130.0, 618.0);
-    t("中正一路", 1070.0, 422.0);
+    t("中正一路", 130.0, 618.0, "center");
+    t("中正一路", 1070.0, 422.0, "center");
     // 兩個路口對稱，路名只標一次（西側路口的那一組）
-    ctx.text_halo("平面側車道", 266.0, 268.0, fs, "700", PAL.text, "right");
-    t("下匝道", 420.0, 290.0);
-    t("武營路・三多路", 300.0, 812.0);
-    t("上匝道", 452.0, 752.0);
+    t("平面側車道", 266.0, 268.0, "right");
+    t("下匝道", 420.0, 290.0, "center");
+    t("武營路・三多路", 300.0, 812.0, "center");
+    t("上匝道", 452.0, 752.0, "center");
 }
 
 fn paint_viaduct(ctx: &CanvasRenderingContext2d, scale: f64) {
@@ -739,20 +716,23 @@ fn paint_viaduct(ctx: &CanvasRenderingContext2d, scale: f64) {
             ctx.fill();
         }
     }
-    // 橋名只標一次
+    // 橋名只標一次：直排在橋面上，下緣要留在西行連接段牌子（y≈452，高度隨字級放大）的上面；
+    // 放不下（手機全景字放大很多）就改短的橋名，不跟連接段牌子疊在一起
     let fs = ((MIN_PX + 1.0) / scale.max(0.1)).clamp(MIN_PX, 26.0);
+    let chip_top = 452.0 - 11.0 * (MIN_PX / scale.max(0.1)).clamp(MIN_PX, 32.0) / MIN_PX;
+    let room = chip_top - 8.0 - (WORLD_TOP + 8.0);
+    let mut name = "中山高速公路（高架）";
+    if ctx.text_width(name, fs, "700") > room {
+        name = "中山高速";
+    }
+    let tw = ctx.text_width(name, fs, "700");
+    let cy = 330.0_f64
+        .min(chip_top - 8.0 - tw / 2.0)
+        .max(WORLD_TOP + 8.0 + tw / 2.0);
     ctx.save();
-    let _ = ctx.translate(600.0, 330.0);
+    let _ = ctx.translate(600.0, cy);
     let _ = ctx.rotate(-PI / 2.0);
-    ctx.text_halo(
-        "中山高速公路（高架）",
-        0.0,
-        0.0,
-        fs,
-        "700",
-        PAL.text,
-        "center",
-    );
+    ctx.text_halo(name, 0.0, 0.0, fs, "700", PAL.text, "center");
     ctx.restore();
 }
 
@@ -838,12 +818,21 @@ fn paint_dynamic(ctx: &CanvasRenderingContext2d, scene: &Scene, now_ms: f64, sca
     let Some(st) = &scene.live else {
         return;
     };
-    paint_link(ctx, st, scene.time, scale);
+    paint_link(ctx, st, scene.time);
     for j in Junction::ALL {
         paint_signals(ctx, scene, st, j, now_ms, scale);
     }
     for l in &scene.lanes {
-        for c in &l.cars {
+        // 下匝道排隊超過停等區容量的車：車下墊紅框，一眼看出是回堵到國道的那幾台
+        let over_from = if l.own_arm == Arm::OffRamp {
+            st.intersection(l.j).ramp_capacity_per_lane as usize
+        } else {
+            usize::MAX
+        };
+        for (k, c) in l.cars.iter().enumerate() {
+            if k >= over_from && over_from > 0 {
+                paint_over_cap_mark(ctx, c);
+            }
             paint_car(ctx, c, scene);
         }
     }
@@ -852,36 +841,150 @@ fn paint_dynamic(ctx: &CanvasRenderingContext2d, scene: &Scene, now_ms: f64, sca
             paint_car(ctx, c, scene);
         }
     }
+    // 接近中的救護車畫在其他車之上
+    if let Some(ap) = &scene.approach {
+        paint_car(ctx, &ap.car, scene);
+    }
     paint_ped_zones(ctx, scene, st, scale);
     paint_peds(ctx, scene, st);
     paint_ambulance_mark(ctx, scene, scale);
-    for f in &scene.flashes {
-        let k = f.age / crate::scene::FLASH_S;
-        let r = 10.0 + k * 38.0;
-        ctx.stroke_c(&rgba((196, 22, 28), (1.0 - k) * 0.9), 2.5);
-        ctx.circle_path(f.x, f.y, r);
-        ctx.stroke();
-        ctx.glow(f.x, f.y, 34.0, RED, (1.0 - k) * 0.4);
-        if k < 0.75 {
-            let fs = (MIN_PX + 1.0) / scale.max(0.1);
-            ctx.text_halo(
-                "交織衝突",
-                f.x,
-                f.y - 26.0 - k * 10.0,
-                fs.clamp(MIN_PX + 1.0, 24.0),
-                "800",
-                &rgba((196, 22, 28), 1.0 - k),
-                "center",
-            );
+}
+
+// ---------------------------------------------------------------- 下匝道停等區末端
+
+/// 停等區末端標線的幾何（世界座標）：標線三個點（車道 0 側外緣、中心、車道 2 側外緣）、
+/// 中心點、朝「車道 0 那一側」的單位法向量。
+struct RampEnd {
+    c: (f64, f64),
+    n: (f64, f64),
+    pts: [(f64, f64); 3],
+}
+
+/// 路口 `j` 的下匝道停等區末端；`cap` 是每車道可停台數（0 ＝ 還不知道）。
+/// 每條車道各自量距離（彎道上內外側的路程不一樣長），所以標線是穿過三條車道同一個車位的折線。
+fn ramp_end(j: Junction, cap: u32) -> Option<RampEnd> {
+    if cap == 0 {
+        return None;
+    }
+    let f = Frame::of(j);
+    let s = ramp_storage_end_s(cap);
+    let at = |lat: f64| {
+        let (x, y, _) = queue_xy(Arm::OffRamp, lat, s);
+        f.pt((x, y))
+    };
+    let edge = 1.5 * LW + 3.0;
+    let (a, c, b) = (
+        at(RAMP_AXIS_X + edge),
+        at(RAMP_AXIS_X),
+        at(RAMP_AXIS_X - edge),
+    );
+    // 法向量用中心線的行駛方向算（標線兩端各自量距離，連線是斜的，不能拿來當法向）
+    let (_, _, h) = queue_xy(Arm::OffRamp, RAMP_AXIS_X, s);
+    let rot = if f.rot { -1.0 } else { 1.0 };
+    Some(RampEnd {
+        c,
+        n: (h.sin() * rot, -h.cos() * rot),
+        pts: [a, c, b],
+    })
+}
+
+/// 下匝道停等區末端的橫線（疊在高架橋與車之上，改善後的末端剛好在橋面邊緣）：平常是黃色虛線，回堵時改紅色實線。
+fn paint_ramp_end_lines(ctx: &CanvasRenderingContext2d, st: &LiveState) {
+    for j in Junction::ALL {
+        let inter = st.intersection(j);
+        let Some(e) = ramp_end(j, inter.ramp_capacity_per_lane) else {
+            continue;
+        };
+        let trace = |ctx: &CanvasRenderingContext2d| {
+            ctx.begin_path();
+            ctx.move_to(e.pts[0].0, e.pts[0].1);
+            ctx.line_to(e.pts[1].0, e.pts[1].1);
+            ctx.line_to(e.pts[2].0, e.pts[2].1);
+            ctx.stroke();
+        };
+        ctx.save();
+        if inter.ramp_overflow > 0 {
+            ctx.stroke_c(&rgba((196, 22, 28), 1.0), 3.2);
+            trace(ctx);
+        } else {
+            ctx.stroke_c(&rgba(YELLOW, 1.0), 3.2);
+            trace(ctx);
+            dash(ctx, 5.0, 4.0);
+            ctx.stroke_c(PAL.text, 1.0);
+            trace(ctx);
+            no_dash(ctx);
+        }
+        ctx.restore();
+    }
+}
+
+/// 超出停等區末端的那台車：車身外加一圈紅框與淡紅底。
+fn paint_over_cap_mark(ctx: &CanvasRenderingContext2d, c: &Car) {
+    ctx.save();
+    let _ = ctx.translate(c.x, c.y);
+    let _ = ctx.rotate(c.heading);
+    let (l, w) = (CAR_L + 5.0, CAR_W + 5.0);
+    ctx.fill_rect_c("rgba(196,22,28,0.28)", -l / 2.0, -w / 2.0, l, w);
+    ctx.stroke_c("rgba(196,22,28,0.95)", 1.6);
+    ctx.stroke_rect(-l / 2.0, -w / 2.0, l, w);
+    ctx.restore();
+}
+
+/// 停等區末端的文字牌（在高架橋之上）：平常寫「停等區末端」，回堵時改紅底寫「回堵到國道 N 輛」。
+/// 小畫布（手機全景）平常不寫字，只有回堵時才寫短的。
+fn paint_ramp_end_labels(
+    ctx: &CanvasRenderingContext2d,
+    st: &LiveState,
+    scale: f64,
+    vis: (f64, f64, f64, f64),
+) {
+    let small = scale < 0.55;
+    for j in Junction::ALL {
+        let inter = st.intersection(j);
+        let Some(e) = ramp_end(j, inter.ramp_capacity_per_lane) else {
+            continue;
+        };
+        let over = inter.ramp_overflow;
+        let text = match (over > 0, small) {
+            (true, false) => format!("回堵到國道 {over} 輛"),
+            (true, true) => format!("回堵 {over} 輛"),
+            (false, false) => "停等區末端".to_owned(),
+            (false, true) => continue,
+        };
+        let fs = (MIN_PX / scale.max(0.1)).clamp(MIN_PX, 32.0);
+        let (w, h) = (
+            ctx.text_width(&text, fs, "700") + 14.0 * fs / MIN_PX,
+            22.0 * fs / MIN_PX,
+        );
+        // 牌子貼在標線外側（車道 0 那一側）：南北向為主就放在標線旁，東西向為主就往下／上掛
+        let gap = 22.0 + 6.0;
+        let (mut x, mut y) = if e.n.0.abs() >= e.n.1.abs() {
+            (e.c.0 + e.n.0.signum() * (gap + w / 2.0), e.c.1)
+        } else {
+            (
+                e.c.0 - e.n.1.signum() * (w / 2.0 - 6.0),
+                e.c.1 + e.n.1.signum() * (gap + h / 2.0),
+            )
+        };
+        x = x.clamp(w / 2.0 + 2.0, WORLD_W - w / 2.0 - 2.0);
+        // 上緣讓出左上、右上的膠囊（44 螢幕像素）
+        let top = WORLD_TOP.max(vis.1 + 44.0 / scale);
+        y = y.clamp(top + h / 2.0 + 2.0, WORLD_BOTTOM - h / 2.0 - 2.0);
+        if over > 0 {
+            ctx.fill_rrect(PAL.alert, x - w / 2.0, y - h / 2.0, w, h, 2.0);
+            ctx.text_at(&text, x, y + 0.5, fs, "800", "#FFFFFF", "center");
+        } else {
+            ctx.fill_rrect(CARD_BG, x - w / 2.0, y - h / 2.0, w, h, 2.0);
+            ctx.stroke_c(CARD_EDGE, 1.0);
+            ctx.stroke_rect(x - w / 2.0, y - h / 2.0, w, h);
+            ctx.text_at(&text, x, y + 0.5, fs, "700", PAL.text, "center");
         }
     }
 }
 
-fn paint_link(ctx: &CanvasRenderingContext2d, st: &LiveState, time: f64, scale: f64) {
-    for (link, y0, label_x, label_y) in [
-        (Link::Westbound, 474.0, 562.0, 452.0),
-        (Link::Eastbound, 524.0, 676.0, 584.0),
-    ] {
+/// 連接段占用的底色（橋下的路面）：占用越高越黃，滿載時紅色閃動。
+fn paint_link(ctx: &CanvasRenderingContext2d, st: &LiveState, time: f64) {
+    for (link, y0) in [(Link::Westbound, 474.0), (Link::Eastbound, 524.0)] {
         let d = st.link.get(link);
         let ratio = if d.capacity > 0 {
             f64::from(d.occupancy) / f64::from(d.capacity)
@@ -903,40 +1006,45 @@ fn paint_link(ctx: &CanvasRenderingContext2d, st: &LiveState, time: f64, scale: 
                 42.0,
             );
         }
-        let arrow = if link == Link::Eastbound {
-            "→"
+    }
+}
+
+/// 連接段占用的文字牌（疊在高架橋之上，字才不會被橋面的黃線與橋墩劃過）。
+fn paint_link_chips(ctx: &CanvasRenderingContext2d, st: &LiveState, scale: f64) {
+    for (link, label_x, label_y) in [
+        (Link::Westbound, 562.0, 452.0),
+        (Link::Eastbound, 676.0, 584.0),
+    ] {
+        let d = st.link.get(link);
+        let ratio = if d.capacity > 0 {
+            f64::from(d.occupancy) / f64::from(d.capacity)
         } else {
-            "←"
+            0.0
         };
-        let text = format!(
-            "{} {} {}/{}{}",
-            arrow,
-            if link == Link::Eastbound {
-                "東行"
-            } else {
-                "西行"
-            },
-            d.occupancy,
-            d.capacity,
-            if full { " 滿載" } else { "" }
-        );
+        let full = d.capacity > 0 && d.occupancy >= d.capacity;
+        let dir = if link == Link::Eastbound {
+            "東行"
+        } else {
+            "西行"
+        };
         // 小畫布：字放大後牌子會壓到燈箱，改放橋下正中央並拿掉箭頭與「滿載」字樣
         let (text, label_x) = if scale < 0.55 {
+            (format!("{dir} {}/{}", d.occupancy, d.capacity), CX)
+        } else {
+            let arrow = if link == Link::Eastbound {
+                "→"
+            } else {
+                "←"
+            };
             (
                 format!(
-                    "{} {}/{}",
-                    if link == Link::Eastbound {
-                        "東行"
-                    } else {
-                        "西行"
-                    },
+                    "{arrow} {dir} {}/{}{}",
                     d.occupancy,
-                    d.capacity
+                    d.capacity,
+                    if full { " 滿載" } else { "" }
                 ),
-                CX,
+                label_x,
             )
-        } else {
-            (text, label_x)
         };
         chip(ctx, &text, label_x, label_y, full, ratio, scale);
     }
@@ -1257,6 +1365,10 @@ fn paint_overflow(ctx: &CanvasRenderingContext2d, scene: &Scene) {
         for own in Arm::ALL {
             let f = Frame::of(j);
             let local = f.arm(own);
+            // 下匝道的超額另有「回堵到國道 N 輛」牌（沿匝道排到橋面邊緣，畫得下的都畫出來）
+            if own == Arm::OffRamp {
+                continue;
+            }
             let sum: u32 = scene
                 .lanes
                 .iter()
@@ -1293,6 +1405,9 @@ fn paint_overflow(ctx: &CanvasRenderingContext2d, scene: &Scene) {
 
 // 世界座標下的救護車位置（排隊中或在路上）。
 fn ambulance_pos(scene: &Scene) -> Option<(f64, f64)> {
+    if let Some(ap) = &scene.approach {
+        return Some((ap.car.x, ap.car.y));
+    }
     scene
         .lanes
         .iter()
@@ -1318,8 +1433,30 @@ fn paint_ambulance_mark(ctx: &CanvasRenderingContext2d, scene: &Scene, scale: f6
     ctx.stroke_c(&rgba(rgb, 0.55 + 0.4 * pulse), 2.0 * k);
     ctx.circle_path(x, y, (15.0 + 6.0 * pulse) * k);
     ctx.stroke();
+}
+
+/// 救護車頭上的「救護車」牌（疊在高架橋之上、不被世界範圍裁掉）：
+/// 預設在車上方；上方放不下（車在畫面頂端，或會壓到左上、右上的膠囊）就改放車下方，左右也夾在看得到的範圍內。
+/// `vis` 是目前看得到的世界座標範圍（x0, y0, x1, y1）。
+fn paint_ambulance_label(
+    ctx: &CanvasRenderingContext2d,
+    scene: &Scene,
+    scale: f64,
+    vis: (f64, f64, f64, f64),
+) {
+    let Some((x, y)) = ambulance_pos(scene) else {
+        return;
+    };
+    let k = (1.0 / scale).max(1.0);
     let (w, h) = (60.0 * k, 20.0 * k);
-    let (cx, cy) = (x, y - 26.0 * k);
+    // 畫面上方 44 螢幕像素是左上、右上的膠囊
+    let top_clear = vis.1 + 44.0 / scale;
+    let mut cy = y - 26.0 * k;
+    if cy - h / 2.0 < top_clear {
+        cy = y + 26.0 * k;
+    }
+    let cy = cy.clamp(top_clear + h / 2.0, vis.3 - h / 2.0 - 4.0 / scale);
+    let cx = x.clamp(vis.0 + w / 2.0 + 4.0 / scale, vis.2 - w / 2.0 - 4.0 / scale);
     ctx.fill_rrect(PAL.alert, cx - w / 2.0, cy - h / 2.0, w, h, 8.0 * k);
     ctx.text_at(
         "救護車",
@@ -1433,7 +1570,13 @@ fn signal_text(
     s
 }
 
-fn paint_overlay(ctx: &CanvasRenderingContext2d, scene: &Scene, now_ms: f64, scale: f64) {
+fn paint_overlay(
+    ctx: &CanvasRenderingContext2d,
+    scene: &Scene,
+    now_ms: f64,
+    scale: f64,
+    vis: (f64, f64, f64, f64),
+) {
     for d in &scene.deco {
         ctx.save();
         let _ = ctx.translate(d.x, d.y);
@@ -1448,6 +1591,10 @@ fn paint_overlay(ctx: &CanvasRenderingContext2d, scene: &Scene, now_ms: f64, sca
         return;
     };
     paint_overflow(ctx, scene);
+    paint_link_chips(ctx, st, scale);
+    paint_ambulance_label(ctx, scene, scale, vis);
+    paint_ramp_end_lines(ctx, st);
+    paint_ramp_end_labels(ctx, st, scale, vis);
     let elapsed = if scene.recv_ms > 0.0 {
         ((now_ms - scene.recv_ms) / 1000.0).clamp(0.0, 1.0)
     } else {
@@ -1474,15 +1621,14 @@ fn paint_overlay(ctx: &CanvasRenderingContext2d, scene: &Scene, now_ms: f64, sca
                     SignalState::Yellow { .. } | SignalState::AllRed { .. }
                 );
             // 「最多」比數字小、同一條基線，寫在數字左邊；字以螢幕 13 px 為下限，所以數字放大一點
-            let (pre, pfs, nfs) = if cap {
-                ("最多 ", fs, fs * 1.2)
+            let long = countdown_prefix(&inter.signal, cap);
+            let (mut pre, pfs, nfs) = if cap {
+                (long, fs, fs * 1.2)
             } else {
                 ("", fs, fs)
             };
-            let (mw, pw) = (
-                ctx.text_width(&num, nfs, "700"),
-                ctx.text_width(pre, pfs, "700"),
-            );
+            let mw = ctx.text_width(&num, nfs, "700");
+            let mut pw = ctx.text_width(pre, pfs, "700");
             // 手機全景左右各裁掉 100 px，牌子在裁切線與高架橋面（x 540–660）之間：
             // 放不下就把「路口」兩個字拿掉（西側／東側），不壓到橋面
             let (m, deck_gap) = (104.0, 8.0);
@@ -1495,6 +1641,11 @@ fn paint_overlay(ctx: &CanvasRenderingContext2d, scene: &Scene, now_ms: f64, sca
             if nw + mw + pw + fs * 2.6 > avail {
                 name = short;
                 nw = ctx.text_width(name, fs, "700");
+            }
+            // 還是放不下：「綠燈最多再」縮成「最多再」（卡上其他字已經寫了現在是什麼燈）
+            if cap && nw + mw + pw + fs * 2.6 > avail {
+                pre = "最多再";
+                pw = ctx.text_width(pre, pfs, "700");
             }
             let w = nw + mw + pw + fs * 2.6;
             // 提早換燈多一行小字；牌子底邊不動、往上長，不往路口的車道上蓋
@@ -1523,7 +1674,7 @@ fn paint_overlay(ctx: &CanvasRenderingContext2d, scene: &Scene, now_ms: f64, sca
             }
             if cap {
                 ctx.text_at(
-                    pre.trim_end(),
+                    pre,
                     x + w - fs * 0.5 - mw - fs * 0.25,
                     cy,
                     pfs,
@@ -1562,11 +1713,11 @@ fn paint_overlay(ctx: &CanvasRenderingContext2d, scene: &Scene, now_ms: f64, sca
         let nfs = 17.0 * kf;
         ctx.text_num(&num, x + w - 10.0, ry, nfs, "700", PAL.text, "right");
         if cap {
-            // 「最多」比數字小、同一條基線，貼在數字左邊（牌子寬度夠：路名在左，最長的「西側路口」）
+            // 「綠燈最多再」比數字小、同一條基線，貼在數字左邊（路名在左，最長的「西側路口」）
             ctx.set_font(&format!("700 {nfs:.1}px {}", crate::gfx::FONT_NUM));
             let nw = ctx.measure_text(&num).map_or(nfs * 3.0, |m| m.width());
             ctx.text_at(
-                "最多",
+                countdown_prefix(&inter.signal, cap),
                 x + w - 10.0 - nw - 4.0,
                 ry,
                 fs,
@@ -1704,16 +1855,25 @@ fn paint_hud(ctx: &CanvasRenderingContext2d, scene: &Scene, fit: Fit, cam: Cam) 
     );
     // 右上：匝道回堵（與首頁 KPI 同一個來源 epoch::ramp_secs）；正在溢出時多寫現在幾輛並反白
     let overflow = crate::epoch::ramp_overflow_now(st);
-    let text = if overflow > 0 {
-        format!(
-            "匝道回堵 {} 秒，現在溢出 {overflow} 輛",
-            crate::epoch::ramp_secs(st)
-        )
+    let secs = crate::epoch::ramp_secs(st);
+    // 窄畫面放不下就改短一點的寫法，不要壓到左上角的配置標籤
+    let room = fit.css_w - 2.0 * pad - w - 8.0;
+    let candidates = if overflow > 0 {
+        vec![
+            format!("匝道回堵 {secs} 秒，現在溢出 {overflow} 輛"),
+            format!("回堵 {secs} 秒・溢出 {overflow} 輛"),
+            format!("溢出 {overflow} 輛"),
+        ]
     } else {
-        format!("匝道回堵 {} 秒", crate::epoch::ramp_secs(st))
+        vec![format!("匝道回堵 {secs} 秒"), format!("回堵 {secs} 秒")]
     };
+    let text = candidates
+        .iter()
+        .find(|t| ctx.text_width(t, MIN_PX, "700") + 22.0 <= room)
+        .unwrap_or(&candidates[candidates.len() - 1])
+        .clone();
     let tw = ctx.text_width(&text, MIN_PX, "700") + 22.0;
-    let hot = overflow > 0 || scene.flashes.iter().any(|f| f.age < 0.6);
+    let hot = overflow > 0;
     ctx.fill_rrect(
         if hot { PAL.alert } else { CARD_BG },
         fit.css_w - pad - tw,
@@ -1810,7 +1970,9 @@ fn paint_ambulance_edge(ctx: &CanvasRenderingContext2d, scene: &Scene, fit: Fit,
         f64::INFINITY
     };
     let k = kx.min(ky).min(1.0);
-    let (px, py) = (cx + dx * k, cy + dy * k);
+    // 上緣讓出左上、右上的膠囊（高 34 螢幕像素），箭頭與牌子不放進去
+    let top = 46.0;
+    let (px, py) = (cx + dx * k, (cy + dy * k).max(top));
     let ang = dy.atan2(dx);
     let pulse = 0.5 + 0.5 * (scene.time * 6.0).sin();
     ctx.save();
@@ -1830,7 +1992,7 @@ fn paint_ambulance_edge(ctx: &CanvasRenderingContext2d, scene: &Scene, fit: Fit,
     let (lx, ly) = (px - ang.cos() * 38.0, py - ang.sin() * 24.0);
     let (lx, ly) = (
         lx.clamp(34.0, fit.css_w - 34.0),
-        ly.clamp(16.0, fit.css_h - 16.0),
+        ly.clamp(top, fit.css_h - 16.0),
     );
     ctx.fill_rrect(PAL.alert, lx - 28.0, ly - 11.0, 56.0, 22.0, 11.0);
     ctx.text_at("救護車", lx, ly + 0.5, MIN_PX, "700", "#FFFFFF", "center");

@@ -1079,7 +1079,7 @@ fn 救護車優先綠燈的倒數是上限() {
 
 #[test]
 fn 倒數文字() {
-    assert_eq!(countdown_text(7, true), "最多 7 秒");
+    assert_eq!(countdown_text(7, true), "最多再 7 秒");
     assert_eq!(countdown_text(7, false), "7 秒");
 }
 
