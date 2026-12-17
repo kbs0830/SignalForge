@@ -557,7 +557,7 @@ const GOLDEN_TEMPLATES: &[(&str, u64)] = &[
     ("jp_scramble", 7686740256937800798),
     ("nl_turbo_roundabout", 10988589027747944643),
     ("chongzheng", 12467175513941968954),
-    ("chongzheng_split", 12411630422784091061),
+    ("chongzheng_split", 14311616988217731125),
 ];
 
 /// 預設情境 A／B／C（種子 2、200 秒）加入車種之前的結果。
@@ -2612,6 +2612,47 @@ fn zz_cz_zero() {
                     r.overlaps,
                     zero.join(" | ")
                 );
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "診斷用：印出中正路現況 200% 的重疊事件"]
+fn zz_cz_overlap() {
+    let p = LabMap::template("chongzheng").unwrap();
+    for seed in 1..=3u64 {
+        let mut s = LabSim::new(&p.map, &p.demand.scaled(2.0), seed).unwrap();
+        let mut seen = std::collections::HashSet::new();
+        while s.time() < 3600.0 {
+            s.step(0.1);
+            s.bucket();
+            for (si, l) in s.by_seg.iter().enumerate() {
+                for c in 0..2 {
+                    let list: Vec<usize> = l
+                        .iter()
+                        .copied()
+                        .filter(|&i| usize::from(s.veh[i].lateral()) == c)
+                        .collect();
+                    for w in list.windows(2) {
+                        let (a, b) = (&s.veh[w[0]], &s.veh[w[1]]);
+                        if a.pos - a.len - b.pos < -0.05 && seen.insert(b.id) {
+                            let info = |x: &super::micro::Veh| {
+                                format!(
+                                    "id{} pos{:.1} len{:.1} v{:.1} ri{} route{:?} kind{:?}",
+                                    x.id, x.pos, x.len, x.v, x.ri, x.route, x.kind
+                                )
+                            };
+                            println!(
+                                "OV s{seed} t={:.1} seg{si} {:?}\n  A {}\n  B {}",
+                                s.time(),
+                                s.net.segs[si].kind,
+                                info(a),
+                                info(b)
+                            );
+                        }
+                    }
+                }
             }
         }
     }

@@ -1748,9 +1748,21 @@ impl LabSim {
             && mv != NONE
             && self.net.moves[mv].turn == Turn::Left;
         // 不堵路口：出口段入口處沒有空間就不進去
+        // 路口淨空（號誌路口、飢餓救濟開著時）：已經在路口方框裡、要去同一條出口車道的車也要算進去，
+        // 出口段（含連接段）剩下的空間容不下它們加上我，綠燈也不進方框，停在停止線後
         let box_full = v.route.get(v.ri + 2).is_some_and(|&(es, _)| {
             self.by_seg[es].last().is_some_and(|&ui| {
-                self.veh[ui].pos - self.veh[ui].len < v.len + 1.0 && self.veh[ui].v < 2.0
+                let reserved = if matches!(nn.control, Control::Signal(_)) && self.relief(node) {
+                    nn.moves
+                        .iter()
+                        .filter(|&&m| self.net.moves[m].seg_out == es)
+                        .map(|&m| self.on_move[m].len())
+                        .sum::<usize>() as f64
+                } else {
+                    0.0
+                };
+                self.veh[ui].pos - self.veh[ui].len < v.len + 1.0 + reserved * (v.len + 1.5)
+                    && self.veh[ui].v < 2.0
             })
         });
         let closed = |min_gap: f64| Gate {

@@ -640,7 +640,7 @@ mod tests {
                     let (wm, ws) = r.worst_stall();
                     let min_p = r.passes.iter().copied().min().unwrap_or(0);
                     println!(
-                        "ST {id} [{}] 種子{seed}: 通過 {} 重疊 {} 紅燈進入 {} 路口內久停 {:.0}s 最長沒人通過 {:.0}s(動線{wm}) 週期上限 {:.0}s 通過最少 {} 放行 {} 紅燈連續最久 {:.0}s 零通過動線 {}",
+                        "ST {id} [{}] 種子{seed}: 通過 {} 重疊 {} 紅燈進入 {} 路口內久停 {:.0}s 最長沒人通過 {:.0}s(動線{wm}) 週期上限 {:.0}s 通過最少 {} 放行 {} 紅燈連續最久 {:.0}s 零通過動線 {} 號誌放行 {}",
                         s.label,
                         r.finished,
                         r.overlaps,
@@ -651,7 +651,8 @@ mod tests {
                         min_p,
                         r.forced,
                         r.max_red_wait_s.iter().copied().fold(0.0, f64::max),
-                        r.passes.iter().filter(|p| **p == 0).count()
+                        r.passes.iter().filter(|p| **p == 0).count(),
+                        r.stuck
                     );
                 }
             }
