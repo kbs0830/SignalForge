@@ -21,6 +21,8 @@ pub struct StressReport {
     pub max_in_cross_s: f64,
     /// 各動線「有車在等、卻沒人通過」的最長秒數。
     pub max_stall_s: Vec<f64>,
+    /// 各動線「有車在等、而且這個動線一直是紅燈」的最長秒數（有號誌時才有意義）：放行機會的間隔，不受前面排隊車數影響。
+    pub max_red_wait_s: Vec<f64>,
     pub passes: Vec<u32>,
     pub finished: f64,
     pub forced: u32,
@@ -44,18 +46,18 @@ pub fn stress(map: &LabMap, demand: &Demand, seed: u64, dur: f64) -> StressRepor
     let nm = s.net.moves.len();
     let mut out = StressReport {
         max_stall_s: vec![0.0; nm],
+        max_red_wait_s: vec![0.0; nm],
         ..StressReport::default()
     };
     for c in s.ctl.iter().flatten() {
-        let cap = if c.timing == Timing::Actuated {
-            c.max_green
-        } else {
-            0.0
-        };
+        let actuated = c.timing == Timing::Actuated;
         let cycle: f64 = c
             .phases
             .iter()
-            .map(|p| p.fixed_green.max(cap) + p.yellow + p.all_red)
+            .map(|p| {
+                let g = if actuated { p.max_green } else { p.fixed_green };
+                g + p.yellow + p.all_red
+            })
             .sum();
         out.worst_cycle_s = out.worst_cycle_s.max(cycle);
     }
@@ -63,6 +65,8 @@ pub fn stress(map: &LabMap, demand: &Demand, seed: u64, dur: f64) -> StressRepor
     let mut passes = vec![0u32; nm];
     let mut red_since = vec![0.0f64; nm];
     let mut was_red = vec![false; nm];
+    let mut was_waiting = vec![false; nm];
+    let mut wait_since = vec![0.0f64; nm];
     let mut in_cross: HashMap<u32, f64> = HashMap::new();
     let mut seen_cross: HashMap<u32, usize> = HashMap::new();
     let mut reported_overlap = HashSet::new();
@@ -131,8 +135,18 @@ pub fn stress(map: &LabMap, demand: &Demand, seed: u64, dur: f64) -> StressRepor
         }
         in_cross.retain(|id, _| now_cross.contains(id));
         for m in 0..nm {
+            let was_w = was_waiting[m];
+            was_waiting[m] = waiting[m];
             if waiting[m] {
                 out.max_stall_s[m] = out.max_stall_s[m].max(t - last_pass[m]);
+                if !was_w {
+                    wait_since[m] = t;
+                }
+                if was_red[m] {
+                    // 從「紅燈開始」與「有車開始等」較晚的那個算起
+                    out.max_red_wait_s[m] =
+                        out.max_red_wait_s[m].max(t - red_since[m].max(wait_since[m]));
+                }
             } else {
                 last_pass[m] = t;
             }

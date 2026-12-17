@@ -40,6 +40,8 @@ pub(crate) struct Phase {
     pub ped: bool,
     /// 左轉專用時相：綠燈只放行左轉動線（保護式左轉的左轉時相）。
     pub left_only: bool,
+    /// 感應式：這個時相的最大綠燈（秒）。
+    pub max_green: f64,
 }
 
 /// 路口一個時相的對外描述（畫面用）。
@@ -62,7 +64,6 @@ pub(crate) struct SigCtl {
     pub gap_timer: f64,
     pub timing: Timing,
     pub min_green: f64,
-    pub max_green: f64,
     pub gap_s: f64,
     /// 時相 0 綠燈開始的時間，用來量實際週期。
     pub cycle_starts: Vec<f64>,
@@ -333,6 +334,7 @@ impl SigCtl {
                 fixed_green: 0.0,
                 ped: false,
                 left_only,
+                max_green: cfg.max_green_s,
             });
         }
         // ---- 固定配時：Webster ----
@@ -370,6 +372,13 @@ impl SigCtl {
             let share = if y_sum > 1e-9 { y / y_sum } else { 1.0 / n };
             p.fixed_green = (g_total * share).max(MIN_GREEN_FIXED);
         }
+        if let Some(list) = &cfg.phase_max_green_s
+            && list.len() == phases.len()
+        {
+            for (p, g) in phases.iter_mut().zip(list) {
+                p.max_green = *g;
+            }
+        }
         if let Some(ped) = cfg.pedestrian_s {
             phases.push(Phase {
                 green: vec![false; n_moves],
@@ -380,6 +389,7 @@ impl SigCtl {
                 fixed_green: ped,
                 ped: true,
                 left_only: false,
+                max_green: ped,
             });
         }
         SigCtl {
@@ -390,7 +400,6 @@ impl SigCtl {
             gap_timer: 0.0,
             timing: cfg.timing,
             min_green: cfg.min_green_s,
-            max_green: cfg.max_green_s,
             gap_s: cfg.gap_s,
             cycle_starts: vec![0.0],
             left_skips: 0,
@@ -448,7 +457,7 @@ impl SigCtl {
                             (0..n).any(|p| p != self.cur && (pres.call[p] || self.phases[p].ped));
                         others
                             && self.t_in >= self.min_green
-                            && (self.gap_timer >= self.gap_s || self.t_in >= self.max_green)
+                            && (self.gap_timer >= self.gap_s || self.t_in >= ph.max_green)
                     }
                 };
                 if end && n > 1 {

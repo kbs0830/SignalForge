@@ -127,6 +127,7 @@ impl SpecForm {
             gap_s: parse("斷流空檔", &self.gap)?,
             phases: None,
             pedestrian_s: parse_opt("行人專用時相", &self.pedestrian)?,
+            phase_max_green_s: None,
         };
         Ok(MapSpec {
             kind: self.kind,
