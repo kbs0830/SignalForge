@@ -8,6 +8,10 @@
 //! - `POST /api/admin/lab`：開放或關閉路口實驗室頁面（`{"open": true|false}`，預設開放）。
 //! - `POST /api/admin/timing`、`/sensor-outage`、`/reset`：從公開端點搬過來的管理操作。
 //! - `POST /api/admin/experiments/run`：跑對照實驗（後台身分驗過就能跑，不需管理 token）。
+//! - `GET /api/admin/audit?limit=N`：最新 N 筆（預設 50、上限 200）登入與操作紀錄，新的在前。
+//! - `POST /api/admin/logout`：只記一筆登出（頁面接著導向 Cloudflare Access 的登出網址）。
+//!
+//! 每個會改變狀態的端點成功時要呼叫 [`crate::audit::Audit::action`] 記一筆（新增端點時照做）。
 //!
 //! 後台操作**不受 20 秒冷卻與控制鎖限制**（引擎收到 `admin` 標記），但每種操作有 2 秒防連點；
 //! 沒有每 IP 限流（身分已經驗過）。
@@ -24,18 +28,21 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use axum::extract::rejection::JsonRejection;
-use axum::extract::{Extension, Request, State};
-use axum::http::{HeaderName, Method, StatusCode, header};
+use axum::extract::{Extension, Query, Request, State};
+use axum::http::{HeaderMap, HeaderName, Method, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
+use signalforge_shared::Scenario;
 use signalforge_shared::api::ExperimentRequest;
+use signalforge_shared::geo::Layout;
 use signalforge_shared::pi::{PiHealth, ThrottleFlags};
 use signalforge_shared::traffic::TimingSetting;
 
 use crate::admin_auth::AdminIdentity;
+use crate::audit::{Audit, LIMIT_DEFAULT};
 use crate::config::Config;
 use crate::engine::{Control, EngineHandle, EngineStats, now_ms};
 use crate::experiment::ExperimentService;
@@ -64,6 +71,7 @@ pub struct AdminState {
     limiter: Arc<Limiter>,
     data_dir: PathBuf,
     limits: LimitsView,
+    audit: Arc<Audit>,
     /// 各操作上一次通過防連點的時間。
     last_action: Mutex<HashMap<&'static str, Instant>>,
 }
@@ -75,6 +83,7 @@ impl AdminState {
         host: Arc<HostMetrics>,
         limiter: Arc<Limiter>,
         cfg: &Config,
+        audit: Arc<Audit>,
     ) -> Self {
         Self {
             engine,
@@ -89,6 +98,7 @@ impl AdminState {
                 outage_s: cfg.limits.outage_s,
                 outage_cooldown_s: cfg.limits.outage_cooldown_s,
             },
+            audit,
             last_action: Mutex::new(HashMap::new()),
         }
     }
@@ -133,6 +143,8 @@ where
         .route("/api/admin/sensor-outage", post(sensor_outage))
         .route("/api/admin/reset", post(reset))
         .route("/api/admin/experiments/run", post(run_experiment))
+        .route("/api/admin/audit", get(audit_log))
+        .route("/api/admin/logout", post(logout))
         .with_state(state)
         .layer(middleware::from_fn(csrf_guard))
 }
@@ -333,6 +345,7 @@ struct LockRequest {
 async fn set_lock(
     State(st): State<Arc<AdminState>>,
     Extension(identity): Extension<AdminIdentity>,
+    headers: HeaderMap,
     body: Result<Json<LockRequest>, JsonRejection>,
 ) -> Response {
     let Json(req) = match body {
@@ -347,11 +360,20 @@ async fn set_lock(
         locked = req.locked,
         "後台：控制鎖"
     );
-    control_result(
+    let resp = control_result(
         st.engine
             .control_admin(Control::SetLocked(req.locked))
             .await,
-    )
+    );
+    if resp.status().is_success() {
+        let what = if req.locked {
+            "鎖定前台控制"
+        } else {
+            "解鎖前台控制"
+        };
+        st.audit.action(&identity, &headers, what);
+    }
+    resp
 }
 
 #[derive(Debug, Deserialize)]
@@ -363,6 +385,7 @@ struct LabRequest {
 async fn set_lab(
     State(st): State<Arc<AdminState>>,
     Extension(identity): Extension<AdminIdentity>,
+    headers: HeaderMap,
     body: Result<Json<LabRequest>, JsonRejection>,
 ) -> Response {
     let Json(req) = match body {
@@ -377,12 +400,22 @@ async fn set_lab(
         open = req.open,
         "後台：路口實驗室"
     );
-    control_result(st.engine.control_admin(Control::SetLabOpen(req.open)).await)
+    let resp = control_result(st.engine.control_admin(Control::SetLabOpen(req.open)).await);
+    if resp.status().is_success() {
+        let what = if req.open {
+            "開放路口實驗室"
+        } else {
+            "關閉路口實驗室"
+        };
+        st.audit.action(&identity, &headers, what);
+    }
+    resp
 }
 
 async fn set_timing(
     State(st): State<Arc<AdminState>>,
     Extension(identity): Extension<AdminIdentity>,
+    headers: HeaderMap,
     body: Result<Json<TimingSetting>, JsonRejection>,
 ) -> Response {
     let Json(t) = match body {
@@ -398,36 +431,55 @@ async fn set_timing(
         return r;
     }
     tracing::info!(who = identity_view(&identity).kind, "後台：配時設定");
-    control_result(st.engine.control_admin(Control::SetTiming(t)).await)
+    let resp = control_result(st.engine.control_admin(Control::SetTiming(t)).await);
+    if resp.status().is_success() {
+        let what = format!(
+            "套用配時：固定 {}／智慧最長 {}／相位差 {}",
+            t.fixed_green_s, t.smart_max_green_s, t.fixed_offset_s
+        );
+        st.audit.action(&identity, &headers, what);
+    }
+    resp
 }
 
 /// 模擬感知層斷線（沒有 body）。
 async fn sensor_outage(
     State(st): State<Arc<AdminState>>,
     Extension(identity): Extension<AdminIdentity>,
+    headers: HeaderMap,
 ) -> Response {
     if let Err(r) = st.debounce("sensor-outage") {
         return r;
     }
     tracing::info!(who = identity_view(&identity).kind, "後台：模擬斷線");
-    control_result(st.engine.control_admin(Control::SensorOutage).await)
+    let resp = control_result(st.engine.control_admin(Control::SensorOutage).await);
+    if resp.status().is_success() {
+        st.audit.action(&identity, &headers, "模擬感知層斷線");
+    }
+    resp
 }
 
 async fn reset(
     State(st): State<Arc<AdminState>>,
     Extension(identity): Extension<AdminIdentity>,
+    headers: HeaderMap,
 ) -> Response {
     if let Err(r) = st.debounce("reset") {
         return r;
     }
     tracing::info!(who = identity_view(&identity).kind, "後台：重置");
-    control_result(st.engine.control_admin(Control::Reset).await)
+    let resp = control_result(st.engine.control_admin(Control::Reset).await);
+    if resp.status().is_success() {
+        st.audit.action(&identity, &headers, "重置展示");
+    }
+    resp
 }
 
 /// 跑一次對照實驗。同步等它跑完才回應（時長越長越久）；同時只能跑一個（409）。
 async fn run_experiment(
     State(st): State<Arc<AdminState>>,
     Extension(identity): Extension<AdminIdentity>,
+    headers: HeaderMap,
     body: Result<Json<ExperimentRequest>, JsonRejection>,
 ) -> Response {
     let Json(req) = match body {
@@ -444,7 +496,231 @@ async fn run_experiment(
     }
     tracing::info!(who = identity_view(&identity).kind, scenario = ?req.scenario, seed = req.seed, "後台：跑對照實驗");
     match st.experiments.run(req).await {
-        Ok(summary) => no_store(Json(summary)),
+        Ok(summary) => {
+            let scenario = match req.scenario {
+                Scenario::PeakAsymmetric => "尖峰不對稱",
+                Scenario::OffPeakBalanced => "離峰均衡",
+                _ => "其他情境",
+            };
+            let layout = match req.layout {
+                Layout::Before => "現況",
+                Layout::After => "改善後",
+            };
+            let what = format!(
+                "執行實驗：情境 {scenario}、配置 {layout}、{} 秒、種子 {}",
+                req.duration_s, req.seed
+            );
+            st.audit.action(&identity, &headers, what);
+            no_store(Json(summary))
+        }
         Err(e) => experiment_error(e),
+    }
+}
+
+// ---------- 紀錄與登出 ----------
+
+#[derive(Debug, Deserialize)]
+struct AuditQuery {
+    limit: Option<usize>,
+}
+
+/// 最新的登入與操作紀錄（新的在前）。
+async fn audit_log(State(st): State<Arc<AdminState>>, Query(q): Query<AuditQuery>) -> Response {
+    let limit = q.limit.unwrap_or(LIMIT_DEFAULT);
+    let audit = st.audit.clone();
+    match tokio::task::spawn_blocking(move || audit.recent(limit)).await {
+        Ok(records) => no_store(Json(serde_json::json!({ "records": records }))),
+        Err(_) => api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "audit_read",
+            "讀取紀錄失敗".to_owned(),
+            None,
+        ),
+    }
+}
+
+/// 只記一筆登出。真正的登出（清掉 Access 的 cookie）由頁面接著前往 `/cdn-cgi/access/logout`。
+async fn logout(
+    State(st): State<Arc<AdminState>>,
+    Extension(identity): Extension<AdminIdentity>,
+    headers: HeaderMap,
+) -> Response {
+    st.audit.logout(&identity, &headers);
+    no_store(Json(
+        serde_json::json!({ "ok": true, "message": "已記錄登出" }),
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::net::SocketAddr;
+
+    use axum::body::{Body, to_bytes};
+    use axum::extract::ConnectInfo;
+    use axum::http::HeaderValue;
+    use tower::ServiceExt;
+
+    use super::*;
+    use crate::admin_auth::AdminAuth as AccessAuth;
+    use crate::engine::Engine;
+    use crate::experiment::test_support::{TempDir, temp_dir};
+    use crate::experiment::{ExperimentService, auth::AdminAuth};
+
+    struct App {
+        router: Router,
+        _dir: TempDir,
+    }
+
+    async fn app() -> App {
+        let cfg = Config::default();
+        let (engine, handle) = Engine::new(&cfg, "test");
+        tokio::spawn(engine.run());
+        let dir = temp_dir("admin-audit");
+        let experiments = ExperimentService::open(
+            dir.to_path_buf(),
+            cfg.machine_timing(),
+            cfg.sim.sim_config(),
+        )
+        .await
+        .unwrap();
+        let router = crate::http::router(
+            handle,
+            experiments,
+            AdminAuth::new(None),
+            AccessAuth::new(None),
+            HostMetrics::start(),
+            &cfg,
+        );
+        App { router, _dir: dir }
+    }
+
+    fn local(method: &str, uri: &str, body: Option<&str>) -> Request {
+        let mut b = axum::http::Request::builder()
+            .method(method)
+            .uri(uri)
+            .header(header::HOST, "127.0.0.1:28787")
+            .header(CSRF_HEADER, "1");
+        if body.is_some() {
+            b = b.header(header::CONTENT_TYPE, "application/json");
+        }
+        let mut r = b
+            .body(Body::from(body.unwrap_or_default().to_owned()))
+            .unwrap();
+        r.extensions_mut().insert(ConnectInfo(
+            "127.0.0.1:50000".parse::<SocketAddr>().unwrap(),
+        ));
+        r
+    }
+
+    async fn send(app: &App, r: Request) -> (StatusCode, serde_json::Value) {
+        let resp = app.router.clone().oneshot(r).await.unwrap();
+        let status = resp.status();
+        let bytes = to_bytes(resp.into_body(), 1 << 20).await.unwrap();
+        (
+            status,
+            serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null),
+        )
+    }
+
+    async fn records(app: &App) -> Vec<serde_json::Value> {
+        let (s, v) = send(app, local("GET", "/api/admin/audit?limit=200", None)).await;
+        assert_eq!(s, StatusCode::OK);
+        v["records"].as_array().unwrap().clone()
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn 紀錄與登出端點_外部無_jwt_是_404() {
+        let app = app().await;
+        for (method, uri) in [("GET", "/api/admin/audit"), ("POST", "/api/admin/logout")] {
+            // 非 loopback
+            let mut r = local(method, uri, None);
+            r.extensions_mut().insert(ConnectInfo(
+                "203.0.113.7:4000".parse::<SocketAddr>().unwrap(),
+            ));
+            assert_eq!(send(&app, r).await.0, StatusCode::NOT_FOUND, "{uri}");
+            // 經 Tunnel 但沒有 JWT
+            let mut r = local(method, uri, None);
+            r.headers_mut()
+                .insert("cf-connecting-ip", HeaderValue::from_static("203.0.113.9"));
+            assert_eq!(send(&app, r).await.0, StatusCode::NOT_FOUND, "{uri}");
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn 本機可讀紀錄_操作與登出都會記() {
+        let app = app().await;
+        // 本機第一次打後台：記一筆本機存取
+        let recs = records(&app).await;
+        assert_eq!(recs.len(), 1);
+        assert_eq!(recs[0]["kind"], "login");
+        assert_eq!(recs[0]["account"], "本機");
+        assert_eq!(recs[0]["detail"], "本機存取");
+
+        // 鎖定、解鎖
+        let (s, _) = send(
+            &app,
+            local("POST", "/api/admin/lock", Some(r#"{"locked":true}"#)),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK);
+        // 路口實驗室開關
+        let (s, _) = send(
+            &app,
+            local("POST", "/api/admin/lab", Some(r#"{"open":false}"#)),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK);
+        // 套用配時
+        let (s, _) = send(
+            &app,
+            local(
+                "POST",
+                "/api/admin/timing",
+                Some(r#"{"fixed_green_s":30,"smart_max_green_s":60,"fixed_offset_s":10}"#),
+            ),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK);
+        // 同一種操作 2 秒內再來被防連點擋下：不記
+        let (s, _) = send(
+            &app,
+            local("POST", "/api/admin/lock", Some(r#"{"locked":false}"#)),
+        )
+        .await;
+        assert_eq!(s, StatusCode::TOO_MANY_REQUESTS);
+        // 沒帶 CSRF 標頭：403，不記
+        let mut r = local("POST", "/api/admin/reset", None);
+        r.headers_mut().remove(CSRF_HEADER);
+        assert_eq!(send(&app, r).await.0, StatusCode::FORBIDDEN);
+        let (s, v) = send(&app, local("POST", "/api/admin/logout", None)).await;
+        assert_eq!(s, StatusCode::OK);
+        assert_eq!(v["ok"], true);
+
+        let recs = records(&app).await;
+        let texts: Vec<(&str, &str)> = recs
+            .iter()
+            .map(|r| (r["kind"].as_str().unwrap(), r["detail"].as_str().unwrap()))
+            .collect();
+        assert_eq!(
+            texts,
+            [
+                ("logout", "登出後台"),
+                ("action", "套用配時：固定 30／智慧最長 60／相位差 10"),
+                ("action", "關閉路口實驗室"),
+                ("action", "鎖定前台控制"),
+                ("login", "本機存取"),
+            ]
+        );
+        // limit 與公開端點
+        let (_, v) = send(&app, local("GET", "/api/admin/audit?limit=2", None)).await;
+        assert_eq!(v["records"].as_array().unwrap().len(), 2);
+        for uri in ["/api/state", "/api/health"] {
+            let mut r = local("GET", uri, None);
+            r.headers_mut().remove(CSRF_HEADER);
+            let resp = app.router.clone().oneshot(r).await.unwrap();
+            let bytes = to_bytes(resp.into_body(), 1 << 20).await.unwrap();
+            let text = String::from_utf8_lossy(&bytes);
+            assert!(!text.contains("本機存取") && !text.contains("admin-audit"));
+        }
     }
 }

@@ -94,15 +94,17 @@ pub fn router(
 
     // 後台：頁面與 /api/admin/*。一律先過 Cloudflare Access 的 JWT 驗證，驗不過回 404（不透露有後台）；
     // 沒有每 IP 限流與冷卻，但每個操作有 2 秒防連點
+    let audit = Arc::new(crate::audit::Audit::open(experiments.data_dir()));
     let admin_routes = admin::router(Arc::new(admin::AdminState::new(
         engine.clone(),
         experiments.clone(),
         host,
         limiter.clone(),
         cfg,
+        audit.clone(),
     )))
     .route_layer(middleware::from_fn_with_state(
-        Arc::new(access),
+        Arc::new(access.with_audit(audit)),
         admin_auth::require_admin,
     ));
 
