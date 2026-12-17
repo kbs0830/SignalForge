@@ -96,6 +96,12 @@ impl Side {
         })
     }
 
+    /// 所有號誌路口改智慧（感應）號誌，見 `LabMap::smart_signals`。
+    pub fn smart(mut self) -> Self {
+        self.map.smart_signals();
+        self
+    }
+
     /// 路口對齊（畫面用）：對向兩端同一條直線、直行車道正對；有左轉專用道的題目都開，不改車流規則。
     pub fn aligned(mut self) -> Self {
         for n in &mut self.map.nodes {
@@ -160,14 +166,14 @@ pub const PRESETS: &[Preset] = &[
     Preset {
         id: super::curb::PRESET_ID,
         label: "路邊臨停：直接停在車道上 對 停進避車灣",
-        blurb: "幹道每個方向只有一條直行車道，加一條偏心式左轉專用道、保護式左轉時相（左轉車有自己的綠燈），通過一個紅綠燈路口；其中一個進口的路邊有個臨停點，計程車、公車、送貨車會停下來上下客。左邊：直接停在車道上，後面的直行車繞不過去，只能等它走；右邊：停進有 3 格的避車灣，不占車道，離開時要等車道上有夠大的空檔才匯得回去。臨停的頻率（每小時 60 次）、停留秒數（20 秒）與避車灣格數都是本專題的假設、沒有出處；畫面上進出避車灣只是示意。",
+        blurb: "幹道每個方向只有一條直行車道，加一條偏心式左轉專用道、保護式左轉時相（左轉車有自己的綠燈），通過一個智慧（感應式）號誌路口；其中一個進口的路邊有個臨停點，計程車、公車、送貨車會停下來上下客。左邊：直接停在車道上，後面的直行車繞不過去，只能等它走；右邊：停進有 3 格的避車灣，不占車道，離開時要等車道上有夠大的空檔才匯得回去。臨停的頻率（每小時 60 次）、停留秒數（20 秒）與避車灣格數都是本專題的假設、沒有出處；畫面上進出避車灣只是示意。",
         focus: Focus::Curb,
         why_flat: "",
     },
     Preset {
         id: "left_lane",
         label: "左轉車道：直左共用 對 左轉專用道",
-        blurb: "左轉車和直行車擠在同一條車道（號誌是保護式：四個進口輪流放行），對比另外畫出左轉專用道（保護式左轉時相）。看每輛車平均要等多久。",
+        blurb: "左轉車和直行車擠在同一條車道（智慧號誌，保護式：四個進口輪流放行、沒車的進口跳過），對比另外畫出左轉專用道（智慧號誌，保護式左轉時相、左轉也感應）。看每輛車平均要等多久。",
         focus: Focus::All,
         why_flat: "",
     },
@@ -181,42 +187,42 @@ pub const PRESETS: &[Preset] = &[
     Preset {
         id: "phasing",
         label: "左轉時相：許可式 對 保護式",
-        blurb: "許可式：左轉車看空檔穿越對向直行車。保護式：左轉車有自己的綠燈。看等待與衝突各差多少。",
+        blurb: "兩邊都是智慧（感應式）號誌，只差左轉時相。許可式：左轉車看空檔穿越對向直行車。保護式：左轉車有自己的綠燈。看等待與衝突各差多少。",
         focus: Focus::All,
         why_flat: "",
     },
     Preset {
         id: "stop_signal",
-        label: "要不要號誌：兩向停車 對 號誌路口",
-        blurb: "沒有號誌、靠停車標誌讓行，對比裝上號誌（單車道、左轉與直行共用，許可式左轉）。看衝突少了多少、等待多了多少。",
+        label: "要不要號誌：兩向停車 對 智慧號誌路口",
+        blurb: "沒有號誌、靠停車標誌讓行，對比裝上智慧（感應式）號誌（單車道、左轉與直行共用，許可式左轉）。看衝突少了多少、等待多了多少。",
         focus: Focus::All,
         why_flat: "",
     },
     Preset {
         id: "moto",
         label: "機車左轉：兩段式待轉 對 直接左轉",
-        blurb: "機車要左轉，可以先騎進待轉區、等下一個綠燈再過（兩段式），也可以直接左轉（路口是保護式左轉時相，左轉有自己的綠燈）。這一組只看機車：機車的平均等待，和涉及機車的衝突。注意：模型沒有算「待轉區站滿、溢出去擋到車道」，機車在車道旁的次車道並行、不擋汽車，所以這一組量不到待轉區讓車道不順暢這件事。",
+        blurb: "機車要左轉，可以先騎進待轉區、等下一個綠燈再過（兩段式），也可以直接左轉（智慧號誌路口，保護式左轉時相，左轉有自己的綠燈）。這一組只看機車：機車的平均等待，和涉及機車的衝突。注意：模型沒有算「待轉區站滿、溢出去擋到車道」，機車在車道旁的次車道並行、不擋汽車，所以這一組量不到待轉區讓車道不順暢這件事。",
         focus: Focus::Moto,
-        why_flat: "模型的結果本來就是這樣：路口是保護式左轉時相，左轉車沒有對向穿越，兩邊涉及機車的衝突都是 0（docs/LAB-MODEL.md §18；§10 的許可式比較頁才有衝突次數），所以兩段式左轉看不出衝突改善，代價是機車多等約 3.6 秒（100% 流量、5 個種子平均）。模型假設機車在次車道並行、不被汽車擋住。",
+        why_flat: "模型的結果本來就是這樣：路口是保護式左轉時相，左轉車沒有對向穿越，兩邊涉及機車的衝突都是 0（docs/LAB-MODEL.md §18、§19；§10 的許可式比較頁才有衝突次數），所以兩段式左轉看不出衝突改善，代價是機車多等約 1.5 秒（智慧號誌下，100% 流量、5 個種子平均）。模型假設機車在次車道並行、不被汽車擋住。",
     },
     Preset {
         id: super::six::PRESET_ID,
-        label: "六岔路口：圓環 對 紅綠燈",
-        blurb: "六條路在同一個路口交會（每 60 度一條，每條路雙向各一車道），同一組車流：左邊是三時相的紅綠燈（每個時相放行正對面的一對路、許可式左轉），右邊是單環道圓環（進環讓環內車）。去向是本專題的假設：正對面 40%、與正對面相鄰的兩條各 20%、最近的兩條各 10%、不迴轉。",
+        label: "六岔路口：圓環 對 智慧號誌",
+        blurb: "六條路在同一個路口交會（每 60 度一條，每條路雙向各一車道），同一組車流：左邊是三時相的智慧（感應式）號誌（每個時相放行正對面的一對路、許可式左轉），右邊是單環道圓環（進環讓環內車）。去向是本專題的假設：正對面 40%、與正對面相鄰的兩條各 20%、最近的兩條各 10%、不迴轉。",
         focus: Focus::All,
         why_flat: "",
     },
     Preset {
         id: super::wide::PRESET_ID,
-        label: "八車道幹道：停車再開 對 紅綠燈",
-        blurb: "幹道雙向各四車道、支道各一車道的十字路口，同一組車流：支道只有停車再開標誌（幹道不管制），對比改裝固定配時的紅綠燈。看支道的車要等多久、幹道多等多少、衝突各幾次。對向的左轉車與右轉車要進入同一車道時，照道安規則第 102 條第 1 項第 8 款：右轉車讓左轉車先行。",
+        label: "八車道幹道：停車再開 對 智慧號誌",
+        blurb: "幹道雙向各四車道、支道各一車道的十字路口，同一組車流：支道只有停車再開標誌（幹道不管制），對比改裝智慧（感應式）號誌。看支道的車要等多久、幹道多等多少、衝突各幾次。對向的左轉車與右轉車要進入同一車道時，照道安規則第 102 條第 1 項第 8 款：右轉車讓左轉車先行。",
         focus: Focus::All,
         why_flat: "",
     },
     Preset {
         id: "chongzheng",
         label: "中正路交流道：現況 對 分流時相",
-        blurb: "中正路兩個相鄰的路口，現況的號誌時相，對比把車流分開放行的分流時相。",
+        blurb: "中正路兩個相鄰的路口，兩邊都是智慧（感應式）號誌：現況的時相，對比把車流分開放行的分流時相。",
         focus: Focus::All,
         why_flat: "",
     },
@@ -316,6 +322,18 @@ fn single_lane_base() -> MapSpec {
     }
 }
 
+/// 路口的號誌是哪一種：畫面上名牌旁邊的標示（智慧號誌要看得出來）。
+pub fn signal_tag(map: &LabMap) -> Option<&'static str> {
+    map.nodes.iter().find_map(|n| match &n.control {
+        signalforge_shared::lab::map::Control::Signal(c) => Some(if c.timing == Timing::Actuated {
+            "智慧號誌（感應式）"
+        } else {
+            "固定配時號誌"
+        }),
+        _ => None,
+    })
+}
+
 /// 模板在選單上的名字。
 pub fn template_label(id: &str) -> String {
     templates()
@@ -331,6 +349,16 @@ pub fn pick_side(id: &str) -> Result<Side, String> {
 
 /// 預設組 → 兩側。`custom` 要用 [`pick_side`]。
 pub fn build_preset(id: &str) -> Result<(Side, Side), String> {
+    let (a, b) = build_preset_raw(id)?;
+    // 每個題目的號誌路口都是智慧（感應）號誌；只有「智慧號誌」題目的 A 邊（固定配時）是對照組，維持固定
+    if id == "timing" {
+        Ok((a, b))
+    } else {
+        Ok((a.smart(), b.smart()))
+    }
+}
+
+fn build_preset_raw(id: &str) -> Result<(Side, Side), String> {
     match id {
         "moto" => Ok((
             Side::from_template("tw_moto_two_stage", "機車兩段式待轉")?.aligned(),
@@ -369,7 +397,7 @@ pub fn build_preset(id: &str) -> Result<(Side, Side), String> {
                 },
             )?,
             Side::from_spec(
-                "號誌路口",
+                "智慧號誌路口",
                 &MapSpec {
                     control: ControlKind::Signal,
                     ..single_lane_base()
@@ -614,12 +642,29 @@ mod tests {
     #[ignore]
     fn zz_p2_numbers() {
         for id in PRESETS.iter().map(|p| p.id).filter(|id| *id != "custom") {
-            let (a, b) = build_preset(id).unwrap();
+            let (mut a, mut b) = build_preset(id).unwrap();
+            // P2_OLD=1：把號誌改回固定配時（智慧號誌之前的舊行為，「智慧號誌」題目不動）
+            if std::env::var("P2_OLD").is_ok() && id != "timing" {
+                for s in [&mut a, &mut b] {
+                    for n in &mut s.map.nodes {
+                        if let signalforge_shared::lab::map::Control::Signal(c) = &mut n.control {
+                            c.timing = Timing::Fixed;
+                            c.max_green_factor = None;
+                        }
+                    }
+                }
+            }
+            let k = pct_factor(
+                std::env::var("P2_PCT")
+                    .ok()
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(100),
+            );
             for s in [&a, &b] {
                 let (mut d, mut f, mut q, mut c, mut md, mut mn, mut mq, mut mc) =
                     (0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
                 for seed in 1..=5 {
-                    let mut sim = LabSim::new(&s.map, &s.demand, seed).unwrap();
+                    let mut sim = LabSim::new(&s.map, &scale_demand(&s.demand, k), seed).unwrap();
                     sim.run(600.0);
                     let m = sim.metrics();
                     d += m.mean_delay_s / 5.0;

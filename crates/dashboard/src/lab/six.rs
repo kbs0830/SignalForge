@@ -1,4 +1,4 @@
-//! 「六岔路口：圓環 對 紅綠燈」：兩側、結論用的情境與結論文字。
+//! 「六岔路口：圓環 對 智慧號誌」：兩側、結論用的情境與結論文字。
 //!
 //! 路口規格與每個參數的出處在 `signalforge_shared::lab::six`：六條路每 60 度一條、雙向各 1 車道，
 //! 同一組車流，A 是三時相號誌（每個時相放行正對面的一對路），B 是單環道圓環。
@@ -16,18 +16,18 @@ pub const PRESET_ID: &str = "six_leg";
 
 pub const TOPIC: Topic = Topic {
     id: PRESET_ID,
-    heading: "這一題的結論：六岔路口，圓環 對 紅綠燈",
-    claim_title: "圓環 對 紅綠燈",
+    heading: "這一題的結論：六岔路口，圓環 對 智慧號誌",
+    claim_title: "圓環 對 智慧號誌",
     scenarios,
     claim,
 };
 
-pub const LABEL_SIGNAL: &str = "紅綠燈（六岔，三時相）";
+pub const LABEL_SIGNAL: &str = "智慧號誌（六岔，三時相）";
 pub const LABEL_RING: &str = "圓環（六岔）";
 
 const CFG: PairCfg = PairCfg {
     prefix: "six",
-    a: "紅綠燈",
+    a: "智慧號誌",
     b: "圓環",
     notes,
     level_extra: no_extra,
@@ -35,6 +35,7 @@ const CFG: PairCfg = PairCfg {
 
 fn side(label: &str, control: SixControl) -> Side {
     let (mut map, demand) = six_leg(control);
+    map.smart_signals();
     map.name = label.to_string();
     Side {
         label: label.to_string(),
@@ -43,7 +44,7 @@ fn side(label: &str, control: SixControl) -> Side {
     }
 }
 
-/// 預設組的兩側：左邊紅綠燈、右邊圓環。
+/// 預設組的兩側：左邊智慧號誌、右邊圓環。
 pub fn sides() -> Result<(Side, Side), String> {
     Ok((
         side(LABEL_SIGNAL, SixControl::Signal),
@@ -51,7 +52,7 @@ pub fn sides() -> Result<(Side, Side), String> {
     ))
 }
 
-/// 結論要算的情境：每個流量檔兩個（紅綠燈、圓環）。
+/// 結論要算的情境：每個流量檔兩個（智慧號誌、圓環）。
 pub fn scenarios() -> Vec<Scenario> {
     let (a, b) = (
         side(LABEL_SIGNAL, SixControl::Signal),
@@ -64,14 +65,14 @@ fn notes(a: &ScenarioResult, b: &ScenarioResult) -> Vec<String> {
     vec![
         // 圓環沒有號誌保護，進環時接受的小空檔會比較多：安全替代指標照實列出
         format!(
-            "平常流量下的安全替代指標（次／10 分鐘）：衝突 紅綠燈 {}、圓環 {}；接受小於 3 秒的空檔 紅綠燈 {}、圓環 {}。圓環沒有號誌保護，進環時接受較短空檔的次數比較多，這不是事故數。",
+            "平常流量下的安全替代指標（次／10 分鐘）：衝突 智慧號誌 {}、圓環 {}；接受小於 3 秒的空檔 智慧號誌 {}、圓環 {}。圓環沒有號誌保護，進環時接受較短空檔的次數比較多，這不是事故數。",
             f1(a.mean.conflicts),
             f1(b.mean.conflicts),
             f1(a.mean.risky_gaps),
             f1(b.mean.risky_gaps),
         ),
         format!(
-            "平常流量下紅綠燈各動線的平均等待：左轉 {}、直行 {}、右轉 {} 秒。每條路只有一條車道、左轉與直行共用，許可式左轉車要等對向的空檔，會擋住後面的直行車。",
+            "平常流量下智慧號誌各動線的平均等待：左轉 {}、直行 {}、右轉 {} 秒。每條路只有一條車道、左轉與直行共用，許可式左轉車要等對向的空檔，會擋住後面的直行車。",
             f1(a.mean.delay_left_s),
             f1(a.mean.delay_through_s),
             f1(a.mean.delay_right_s),
@@ -79,7 +80,7 @@ fn notes(a: &ScenarioResult, b: &ScenarioResult) -> Vec<String> {
         format!(
             "車流量與去向是本專題的假設，不是實測：六條路進入流量相同，平常（100%）每條路 {SIX_BASE_VPH:.0} veh/h，是把號誌路口的流量加大、量出它最多每條路通過約 165 veh/h 之後，取約八成；去向：正對面 40%、與正對面相鄰的兩條各 20%、最近的兩條各 10%、不迴轉。",
         ),
-        "紅綠燈是三時相（每個時相放行正對面的一對路）、許可式左轉、Webster 自動配時；沒有行人時相、沒有左轉專用道。圓環是單環道，外緣半徑 27 公尺，進環讓環內車。這個模型沒有算行人。".to_string(),
+        "智慧（感應式）號誌：三時相（每個時相放行正對面的一對路）、許可式左轉、最小綠＋空檔延長、沒有呼叫的時相跳過、每個時相最大綠燈＝當下流量 Webster 綠燈 ×1.5。因為每條路只有一條共用車道，改成保護式只能六個進口輪流放行，就算感應式會跳過沒車的時相，100% 的平均等待仍由 24.9 秒變 51.8 秒，所以維持許可式（docs/LAB-MODEL.md §19）；沒有行人時相、沒有左轉專用道。圓環是單環道，外緣半徑 27 公尺，進環讓環內車。這個模型沒有算行人。".to_string(),
     ]
 }
 
@@ -174,18 +175,18 @@ mod tests {
         let c = claim(&rs).unwrap();
         assert!(c.text.starts_with("平常"), "{}", c.text);
         assert!(
-            c.text.contains("圓環比紅綠燈每輛車平均少等 20.0 秒"),
+            c.text.contains("圓環比智慧號誌每輛車平均少等 20.0 秒"),
             "{}",
             c.text
         );
         let all = c.details.concat();
-        // 離峰是紅綠燈比較快：不能硬說圓環比較好
+        // 離峰是智慧號誌比較快：不能硬說圓環比較好
         assert!(
-            all.contains("離峰（流量 50%）：紅綠燈反而比圓環每輛車平均少等 5.0 秒"),
+            all.contains("離峰（流量 50%）：智慧號誌反而比圓環每輛車平均少等 5.0 秒"),
             "{all}"
         );
         assert!(
-            all.contains("尖峰（流量 130%）：圓環比紅綠燈每輛車平均少等 25.0 秒"),
+            all.contains("尖峰（流量 130%）：圓環比智慧號誌每輛車平均少等 25.0 秒"),
             "{all}"
         );
         assert_eq!(c.rows.len(), 6);

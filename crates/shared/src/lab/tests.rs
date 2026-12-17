@@ -557,7 +557,7 @@ const GOLDEN_TEMPLATES: &[(&str, u64)] = &[
     ("jp_scramble", 7686740256937800798),
     ("nl_turbo_roundabout", 10988589027747944643),
     ("chongzheng", 12467175513941968954),
-    ("chongzheng_split", 14311616988217731125),
+    ("chongzheng_split", 13500851567165930603),
 ];
 
 /// 預設情境 A／B／C（種子 2、200 秒）加入車種之前的結果。
@@ -2585,8 +2585,9 @@ fn zz_timing_diag() {
 #[ignore]
 fn zz_cz_zero() {
     for id in ["chongzheng", "chongzheng_split"] {
-        let p = LabMap::template(id).unwrap();
-        for scale in [1.0, 2.0] {
+        let mut p = LabMap::template(id).unwrap();
+        p.map.smart_signals();
+        for scale in [2.0] {
             for seed in 1..=3u64 {
                 let r = super::stress::stress(&p.map, &p.demand.scaled(scale), seed, 3600.0);
                 let s = LabSim::new(&p.map, &p.demand.scaled(scale), seed).unwrap();

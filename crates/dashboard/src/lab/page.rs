@@ -531,6 +531,11 @@ fn SideView(ctl: SimCtl, idx: usize) -> impl IntoView {
                     {tag}
                 </span>
                 <h3 class="min-w-0 truncate text-lead font-bold">{name}</h3>
+                {move || {
+                    ctl.titles
+                        .with(|t| t.signal[idx])
+                        .map(|s| view! { <span class="note shrink-0 whitespace-nowrap font-bold">{s}</span> })
+                }}
             </div>
             <div class="lab-wrap">
                 <canvas

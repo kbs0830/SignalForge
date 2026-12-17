@@ -52,7 +52,11 @@ pub struct SpecForm {
 impl Default for SpecForm {
     fn default() -> Self {
         let d = MapSpec::default();
-        let s = SignalCfg::default();
+        // 號誌預設智慧（感應式）號誌（2026-12-17 使用者要求）；固定配時仍可選
+        let s = SignalCfg {
+            timing: Timing::Actuated,
+            ..SignalCfg::default()
+        };
         Self {
             kind: d.kind,
             control: d.control,
@@ -127,9 +131,10 @@ impl SpecForm {
             gap_s: parse("斷流空檔", &self.gap)?,
             phases: None,
             pedestrian_s: parse_opt("行人專用時相", &self.pedestrian)?,
-            // 表單永遠從預設值開始（不會載入預設題目），感應式一律共用「最長綠」；
-            // 「每個時相各自的最大綠燈」（`max_green_factor`）只用在智慧號誌題目。
-            max_green_factor: None,
+            // 智慧（感應式）號誌和所有題目同一套：每個時相各自的最大綠燈＝當下流量 Webster 綠燈 ×1.5（`max_green_factor`），
+            // 所以表單不再有「最長綠」欄位（`max_green` 只當預設值留著）。
+            max_green_factor: (self.timing == Timing::Actuated)
+                .then_some(signalforge_shared::lab::timing::MAX_GREEN_FACTOR),
             relief: true,
         };
         Ok(MapSpec {
@@ -183,7 +188,15 @@ mod tests {
         // 百分比來回換算可能差 1e-16，逐欄比
         let d = MapSpec::default();
         assert_eq!(spec.kind, d.kind);
-        assert_eq!(spec.signal, d.signal);
+        // 表單的號誌預設是智慧（感應式）號誌，其餘欄位與預設規格相同
+        assert_eq!(
+            spec.signal,
+            SignalCfg {
+                timing: Timing::Actuated,
+                max_green_factor: Some(signalforge_shared::lab::timing::MAX_GREEN_FACTOR),
+                ..d.signal.clone()
+            }
+        );
         assert_eq!(spec.major_vph, d.major_vph);
         assert!((spec.left_share - d.left_share).abs() < 1e-12);
         assert!((spec.right_share - d.right_share).abs() < 1e-12);
