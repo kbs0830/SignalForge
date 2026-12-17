@@ -67,6 +67,10 @@ pub fn App() -> impl IntoView {
     // 平常每秒一筆的狀態更新不會把實驗室頁面重掛。關閉時不掛 `LabPage`，它的模擬與動畫迴圈就不會啟動；
     // 已經在裡面的人，收到關閉狀態時 `LabPage` 被卸載（on_cleanup 停掉迴圈），換成說明。
     let lab_open = Memo::new(move |_| sig.live.with(|l| l.as_ref().map(|s| s.lab_open)));
+    // 實驗室是在瀏覽器裡算的，不靠控制器：等了 4 秒還沒有第一筆狀態（串流連不上）就照常開放，
+    // 不讓它卡在「確認中」。收到狀態後仍以後台的開關為準。
+    let lab_wait_over = RwSignal::new(false);
+    set_timeout(move || lab_wait_over.set(true), Duration::from_secs(4));
 
     view! {
         {move || {
@@ -74,7 +78,8 @@ pub fn App() -> impl IntoView {
                 .then(|| match lab_open.get() {
                     Some(true) => view! { <LabPage /> }.into_any(),
                     Some(false) => view! { <LabClosed checking=false /> }.into_any(),
-                    // 還沒收到第一筆狀態：不知道開不開，先不載入實驗室
+                    // 還沒收到第一筆狀態：先不載入實驗室；等太久就照常開放
+                    None if lab_wait_over.get() => view! { <LabPage /> }.into_any(),
                     None => view! { <LabClosed checking=true /> }.into_any(),
                 })
         }}
