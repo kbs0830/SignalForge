@@ -2375,20 +2375,18 @@ fn zz_timing_table() {
 #[test]
 #[ignore]
 fn zz_design_max_green() {
-    let v = super::timing::design_max_green();
-    let (map, demand) = super::timing::timing_junction(Timing::Fixed)
+    let (map, demand) = super::timing::timing_junction(Timing::Actuated)
         .build()
         .unwrap();
-    let sim = LabSim::new(&map, &demand, 1).unwrap();
-    for (p, g) in sim.ctl[0].as_ref().unwrap().phases.iter().zip(&v) {
-        println!(
-            "DMG {} 設計綠 {:.1} 最大綠 {:.1}",
-            p.label, p.fixed_green, g
-        );
-    }
     for pct in [0.5, 1.0, 1.3, 2.0] {
         let sim = LabSim::new(&map, &demand.scaled(pct), 1).unwrap();
         let c = sim.ctl[0].as_ref().unwrap();
+        let mg: Vec<String> = c
+            .phases
+            .iter()
+            .map(|p| format!("{:.1}", p.max_green))
+            .collect();
+        println!("DMG ×{pct} 感應最大綠 {}", mg.join("/"));
         let gs: Vec<String> = c
             .phases
             .iter()
@@ -2450,6 +2448,129 @@ fn zz_six_diff() {
                     ma.finished, mb.finished, d
                 );
                 break;
+            }
+        }
+    }
+}
+
+/// 智慧號誌題目：感應式每個時相的最大綠燈＝當下流量 Webster 綠燈 ×1.5（下限最小綠＋空檔），跟著流量檔重算；固定配時沒有這個欄位。
+#[test]
+fn 智慧號誌題目感應最大綠燈跟著流量檔重算() {
+    let (map, demand) = super::timing::timing_junction(Timing::Actuated)
+        .build()
+        .unwrap();
+    let mut last_major = 0.0;
+    for pct in [0.5, 1.0, 1.3, 2.0] {
+        let sim = LabSim::new(&map, &demand.scaled(pct), 1).unwrap();
+        let c = sim.ctl[0].as_ref().unwrap();
+        for p in &c.phases {
+            let want = (p.fixed_green * super::timing::MAX_GREEN_FACTOR).max(11.0);
+            assert!((p.max_green - want).abs() < 1e-9, "×{pct} {}", p.label);
+        }
+        assert!(
+            c.phases[0].max_green >= last_major,
+            "×{pct} 幹道直行最大綠應隨流量不減"
+        );
+        last_major = c.phases[0].max_green;
+    }
+    let (m100, _) = (LabSim::new(&map, &demand, 1).unwrap(), ());
+    let g: Vec<f64> = m100.ctl[0]
+        .as_ref()
+        .unwrap()
+        .phases
+        .iter()
+        .map(|p| p.max_green)
+        .collect();
+    assert!(
+        (g[0] - 31.2).abs() < 0.1
+            && (g[1] - 13.9).abs() < 0.1
+            && (g[2] - 14.6).abs() < 0.1
+            && (g[3] - 11.0).abs() < 1e-9,
+        "{g:?}"
+    );
+    // 固定配時那邊不套倍率
+    assert!(
+        super::timing::timing_junction(Timing::Fixed)
+            .signal
+            .max_green_factor
+            .is_none()
+    );
+}
+
+/// 診斷（ignored）：200% 時感應式每個時相的綠燈是用滿最大綠（max-out）還是空檔提早結束（gap-out）、實際週期、各時相綠燈占比。
+#[test]
+#[ignore]
+fn zz_timing_diag() {
+    use super::control::Stage;
+    for pct in [1.0, 2.0] {
+        for timing in [Timing::Fixed, Timing::Actuated] {
+            let (map, demand) = super::timing::timing_junction(timing).build().unwrap();
+            let mut tot = [0.0f64; 4];
+            let mut cnt = [0u32; 4];
+            let mut maxed = [0u32; 4];
+            let mut cycles = 0u32;
+            let mut total_t = 0.0;
+            for seed in 1..=3u64 {
+                let mut s = LabSim::new(&map, &demand.scaled(pct), seed).unwrap();
+                let mut last = (usize::MAX, Stage::AllRed);
+                let mut g0 = 0.0;
+                for _ in 0..36000 {
+                    s.step(0.1);
+                    let c = s.ctl[0].as_ref().unwrap();
+                    let now = (c.cur, c.stage);
+                    if now != last {
+                        if last.1 == Stage::Green {
+                            let g = s.time() - g0;
+                            let ph = &c.phases[last.0];
+                            let mx = if timing == Timing::Actuated {
+                                ph.max_green
+                            } else {
+                                ph.fixed_green
+                            };
+                            tot[last.0] += g;
+                            cnt[last.0] += 1;
+                            if g >= mx - 0.25 {
+                                maxed[last.0] += 1;
+                            }
+                            if last.0 == 0 {
+                                cycles += 1;
+                            }
+                        }
+                        if now.1 == Stage::Green {
+                            g0 = s.time();
+                        }
+                        last = now;
+                    }
+                }
+                total_t += 3600.0;
+            }
+            let sim = LabSim::new(&map, &demand.scaled(pct), 1).unwrap();
+            let c = sim.ctl[0].as_ref().unwrap();
+            let lost: f64 = c.phases.iter().map(|p| p.yellow + p.all_red).sum();
+            let sum_g: f64 = (0..4).map(|i| tot[i] / f64::from(cnt[i].max(1))).sum();
+            println!(
+                "DG ×{pct} {timing:?}: 平均週期 {:.1}s（綠燈合計 {:.1}＋損失 {:.1}） 週期數 {} 損失時間占比 {:.1}%",
+                total_t / f64::from(cycles.max(1)),
+                sum_g,
+                lost,
+                cycles,
+                100.0 * lost / (sum_g + lost)
+            );
+            for i in 0..4 {
+                println!(
+                    "DG   時相{i} {} 平均綠 {:.1}s 占綠燈 {:.0}% 用滿上限 {}/{}（{:.0}%）設定上限 {:.1}",
+                    c.phases[i].label,
+                    tot[i] / f64::from(cnt[i].max(1)),
+                    100.0 * tot[i] / f64::from(cnt[i].max(1)) / sum_g,
+                    maxed[i],
+                    cnt[i],
+                    100.0 * f64::from(maxed[i]) / f64::from(cnt[i].max(1)),
+                    if timing == Timing::Actuated {
+                        c.phases[i].max_green
+                    } else {
+                        c.phases[i].fixed_green
+                    }
+                );
             }
         }
     }

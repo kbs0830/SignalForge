@@ -372,11 +372,10 @@ impl SigCtl {
             let share = if y_sum > 1e-9 { y / y_sum } else { 1.0 / n };
             p.fixed_green = (g_total * share).max(MIN_GREEN_FIXED);
         }
-        if let Some(list) = &cfg.phase_max_green_s
-            && list.len() == phases.len()
-        {
-            for (p, g) in phases.iter_mut().zip(list) {
-                p.max_green = *g;
+        if let Some(k) = cfg.max_green_factor {
+            let floor = cfg.min_green_s + cfg.gap_s;
+            for p in &mut phases {
+                p.max_green = (p.fixed_green * k).max(floor);
             }
         }
         if let Some(ped) = cfg.pedestrian_s {

@@ -128,8 +128,8 @@ impl SpecForm {
             phases: None,
             pedestrian_s: parse_opt("行人專用時相", &self.pedestrian)?,
             // 表單永遠從預設值開始（不會載入預設題目），感應式一律共用「最長綠」；
-            // 「每個時相各自的最大綠燈」只用在智慧號誌題目（`lab::timing::design_max_green`）。
-            phase_max_green_s: None,
+            // 「每個時相各自的最大綠燈」（`max_green_factor`）只用在智慧號誌題目。
+            max_green_factor: None,
         };
         Ok(MapSpec {
             kind: self.kind,
