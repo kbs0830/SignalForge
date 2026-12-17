@@ -423,9 +423,13 @@ function renderController(o) {
     { label: "限流表記著的 IP", value: String(c.tracked_ips) },
     { label: "模擬斷線", value: e.outage_left_s ? `進行中，剩 ${e.outage_left_s} 秒` : "沒有", cls: e.outage_left_s ? "warn" : "" },
     { label: "救護車事件", value: e.ambulance_active ? "進行中" : "沒有" },
+    { label: "匝道回堵（累計秒數／現在溢出）", value: `${e.ramp_overflow_s ?? 0} 秒 ／ ${e.ramp_overflow_now ?? 0} 輛`, cls: e.ramp_overflow_now ? "warn" : "" },
     { label: "tick", value: String(e.tick) },
   ]);
 }
+// 舊紀錄（沒量過下匝道停等區）顯示「—」，不把「沒量」當 0
+function rampSecs(s, x) { return s.ramp_storage_per_lane == null || !x.ramp_overflow_s ? "—" : x.ramp_overflow_s.w + x.ramp_overflow_s.e; }
+function rampMax(s, x) { return s.ramp_storage_per_lane == null || !x.max_ramp_overflow ? "—" : `${x.max_ramp_overflow.w}／${x.max_ramp_overflow.e}`; }
 function scn(s) { return { peak_asymmetric: "尖峰不對稱", off_peak_balanced: "離峰均衡", surge: "突發壅塞" }[s] || s; }
 
 function renderLock(o) {
@@ -574,7 +578,8 @@ function renderExperiment(s) {
     ["最長等待（秒）", f.max_wait_s ?? "—", m.max_wait_s ?? "—"],
     ["救護車（通過／排入）", `${f.ambulances_passed}／${f.ambulances}`, `${m.ambulances_passed}／${m.ambulances}`],
     ["救護車平均（秒）", fmtWait(f.ambulance_avg_s), fmtWait(m.ambulance_avg_s)],
-    ["交織衝突", f.weaving_conflicts, m.weaving_conflicts],
+    ["匝道回堵（秒，兩路口合計）", rampSecs(s, f), rampSecs(s, m)],
+    ["匝道最大溢出（輛，西側／東側）", rampMax(s, f), rampMax(s, m)],
   ];
   for (const r of rows) { const tr = el("tr"); r.forEach((c) => tr.appendChild(el("td", null, String(c)))); tbl.appendChild(tr); }
   box.appendChild(tbl);

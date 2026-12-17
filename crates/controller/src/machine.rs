@@ -1765,16 +1765,9 @@ mod tests {
                         if cur.pedestrian_walk() {
                             assert!(geo::release_moves(junction, layout, &cur).is_empty());
                         }
-                        // 1b. 任何時刻放行集合裡的動線兩兩不衝突（現況 side 時相：下匝道與平面側車道
-                        // 同時放行本來就是現況的問題，交織與匯入衝突照舊存在，由交織衝突次數計）
+                        // 1b. 任何時刻放行集合裡的動線兩兩不衝突（現況也是平面側車道與下匝道分開放行，沒有例外）
                         let released = geo::release_moves(junction, layout, &cur);
-                        let in_before_side = layout == Layout::Before
-                            && cur.phase().is_some_and(|p| {
-                                geo::phases(junction, layout)[usize::from(p)].key == "side"
-                            });
-                        if !in_before_side {
-                            assert_eq!(geo::first_conflict(junction, released), None, "{ctx}");
-                        }
+                        assert_eq!(geo::first_conflict(junction, released), None, "{ctx}");
                         // 2. 綠燈不會直接變紅燈，中間一定有同時相的黃燈
                         if let Some(p) = prev.green_phase()
                             && cur.green_phase() != Some(p)
