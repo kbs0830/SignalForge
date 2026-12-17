@@ -75,8 +75,9 @@ pub fn live_sentence(name_a: &str, name_b: &str, a: &SideLive, b: &SideLive, t_s
             a.curb_blocked, b.curb_blocked
         )
     };
+    let note = super::gap::passed_note(name_a, name_b, a.passed, b.passed).unwrap_or_default();
     Gap {
-        text,
+        text: format!("{text}{note}"),
         flat: !blocked_diff && !delay_diff,
     }
 }

@@ -22,6 +22,18 @@ fn delay_noise(a: f64, b: f64) -> f64 {
 /// 衝突差距要到 2 次以上才算有差（次數小，差 1 次是雜訊）。
 const CONFLICT_NOISE: u32 = 1;
 
+/// 兩邊通過輛數差很多（差距超過較多那邊的 20%）時，補一句提醒：平均等待是「已通過的車＋還在場上與入口排隊的車（算到現在）」
+/// 的平均，兩邊處理的車數不同，只看平均等待會誤判；讀句子時要連通過輛數一起看。數字照實填。
+pub fn passed_note(name_a: &str, name_b: &str, a_passed: u32, b_passed: u32) -> Option<String> {
+    let (hi, lo) = (a_passed.max(b_passed), a_passed.min(b_passed));
+    if f64::from(hi - lo) <= f64::from(hi) * 0.2 {
+        return None;
+    }
+    Some(format!(
+        "注意兩邊已通過的車數差很多（{name_a} {a_passed} 輛、{name_b} {b_passed} 輛），平均等待要連通過輛數一起看。"
+    ))
+}
+
 /// 差距句：`flat` 表示資料夠了但看不出差別。
 #[derive(Debug, Clone, PartialEq)]
 pub struct Gap {
@@ -55,8 +67,9 @@ pub fn gap_sentence(
     let dc = i64::from(a.conflicts) - i64::from(b.conflicts); // 正：A 衝突比較多
     let conf_diff = dc.unsigned_abs() > u64::from(CONFLICT_NOISE);
     if !delay_diff && !conf_diff {
+        let note = passed_note(name_a, name_b, a.passed, b.passed).unwrap_or_default();
         return Gap {
-            text: format!("{prefix}到目前為止{}看不出差別。", about(subject)),
+            text: format!("{prefix}到目前為止{}看不出差別。{note}", about(subject)),
             flat: true,
         };
     }
@@ -94,8 +107,9 @@ pub fn gap_sentence(
             }
         ),
     };
+    let note = passed_note(name_a, name_b, a.passed, b.passed).unwrap_or_default();
     Gap {
-        text: format!("{prefix}{body}。"),
+        text: format!("{prefix}{body}。{note}"),
         flat: false,
     }
 }
@@ -153,6 +167,34 @@ mod tests {
             "{}",
             g.text
         );
+    }
+
+    #[test]
+    fn 通過輛數差很多時提醒要連輛數一起看() {
+        let g = gap_sentence(
+            "",
+            "號誌",
+            "圓環",
+            &t(221, 200.0, 0),
+            &t(339, 60.0, 0),
+            800.0,
+            true,
+        );
+        assert!(
+            g.text.contains("圓環少等") && g.text.contains("號誌 221 輛、圓環 339 輛"),
+            "{}",
+            g.text
+        );
+        let g = gap_sentence(
+            "",
+            "甲",
+            "乙",
+            &t(300, 30.0, 0),
+            &t(310, 20.0, 0),
+            800.0,
+            true,
+        );
+        assert!(!g.text.contains("注意"), "{}", g.text);
     }
 
     fn t(passed: u32, delay_s: f64, conflicts: u32) -> Tally {

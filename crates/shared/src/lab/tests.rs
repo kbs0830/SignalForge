@@ -2403,3 +2403,54 @@ fn zz_design_max_green() {
         );
     }
 }
+
+#[test]
+#[ignore]
+fn zz_six_bias() {
+    use super::six::{SixControl, six_leg};
+    for ctl in [SixControl::Signal, SixControl::Roundabout] {
+        let (map, demand) = six_leg(ctl);
+        for seed in 1..=6u64 {
+            let mut s = LabSim::new(&map, &demand.scaled(2.0), seed).unwrap();
+            for target in [600.0, 1200.0, 2400.0] {
+                while s.time() < target {
+                    s.step(0.1);
+                }
+                let m = s.metrics();
+                let inside = s.veh.len() as f64;
+                let pend = m.spawned - m.finished - inside;
+                println!(
+                    "SB 種子{seed} {ctl:?} t={target} 通過 {} 場上 {} 入口排隊 {:.0} 平均延滯 {:.1} p95 {:.1}",
+                    m.finished, inside, pend, m.mean_delay_s, m.p95_delay_s
+                );
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore]
+fn zz_six_diff() {
+    use super::six::{SixControl, six_leg};
+    for seed in 1..=4u64 {
+        let (m1, d1) = six_leg(SixControl::Signal);
+        let (m2, d2) = six_leg(SixControl::Roundabout);
+        let mut a = LabSim::new(&m1, &d1.scaled(2.0), seed).unwrap();
+        let mut b = LabSim::new(&m2, &d2.scaled(2.0), seed).unwrap();
+        let mut t = 0.0;
+        while t < 1500.0 {
+            t += 10.0;
+            a.step(10.0);
+            b.step(10.0);
+            let (ma, mb) = (a.metrics(), b.metrics());
+            let d = ma.mean_delay_s - mb.mean_delay_s;
+            if d >= 132.0 {
+                println!(
+                    "SD 種子{seed} t={t} 號誌通過 {} 圓環通過 {} 差 {:.1}",
+                    ma.finished, mb.finished, d
+                );
+                break;
+            }
+        }
+    }
+}

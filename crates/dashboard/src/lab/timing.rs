@@ -42,8 +42,9 @@ pub fn live_sentence(name_a: &str, name_b: &str, a: &SideLive, b: &SideLive, t_s
         )
     };
     let flat = (a.delay_s - b.delay_s).abs() <= (a.delay_s.max(b.delay_s) * 0.08).max(1.0);
+    let note = super::gap::passed_note(name_a, name_b, a.passed, b.passed).unwrap_or_default();
     Gap {
-        text: format!("到目前為止，{all}；{left}；{skip}。"),
+        text: format!("到目前為止，{all}；{left}；{skip}。{note}"),
         flat,
     }
 }
