@@ -5,7 +5,7 @@
 
 use std::collections::HashMap;
 
-use signalforge_shared::api::{ArmDeparture, LiveState};
+use signalforge_shared::api::{AmbulanceView, ArmDeparture, LiveState};
 use signalforge_shared::geo::{Arm, Dest, Junction, Layout, Link, MoveSet, lane_count};
 use signalforge_shared::sim::{Interchange, ReleaseSignal, SimConfig};
 use signalforge_shared::types::{Scenario, SignalState};
@@ -1332,4 +1332,192 @@ fn 併入起點離路口方框夠遠_方框中間的直行車不受右轉車影�
     b.key = 11001;
     let (ma, mb) = merge_start(&a, &b);
     assert!(ma < 200.0 && mb < 200.0, "{ma:.0} {mb:.0}");
+}
+
+// ---------------------------------------------------------------- 救護車一路開過去（位置單調、通過前不消失）
+
+/// 畫面上所有救護車的位置（接近動畫、隊首標記、放行後的車）。
+fn amb_positions(s: &Scene) -> Vec<(f64, f64)> {
+    let mut out = Vec::new();
+    if let Some(ap) = &s.approach {
+        out.push((ap.car.x, ap.car.y));
+    }
+    out.extend(
+        s.lanes
+            .iter()
+            .flat_map(|l| l.cars.iter())
+            .chain(s.movers.iter())
+            .filter(|c| c.amb)
+            .map(|c| (c.x, c.y)),
+    );
+    out
+}
+
+struct AmbRun {
+    /// 每幀（時間，畫面上的救護車位置）。
+    frames: Vec<(f64, Vec<(f64, f64)>)>,
+    /// 後端還說有救護車的最後一幀索引。
+    backend_last: usize,
+}
+
+/// 照真實後端的節奏餵狀態：接近 8 秒（approach_s 8、7…1、0），東西向接著在連接段上 `link_s` 秒（`junction` 為空），
+/// 然後後端說通過了；每個模擬秒一筆推播，倍速 `k` 時推播與畫面都快 `k` 倍。之後再跑 30 模擬秒讓它開完。
+fn amb_run(direction: Direction, link_s: u32, k: f64) -> AmbRun {
+    let mut s = Scene::new();
+    s.approach_total_s = 8.0;
+    let mut st = live(1, 3, vec![]);
+    let frames_per_sec = (60.0 / k).round() as usize; // 一個模擬秒 ＝ 這麼多個真實 1/60 秒
+    let mut frames = Vec::new();
+    let mut backend_last = 0;
+    let mut tick = 0u32;
+    let mut script: Vec<Option<(Option<Junction>, u32)>> = Vec::new();
+    for sec in 0..=8u32 {
+        script.push(Some((Some(Junction::W), 8 - sec)));
+    }
+    if direction == Direction::EastWest {
+        for _ in 0..link_s {
+            script.push(Some((None, 0)));
+        }
+    }
+    script.extend(std::iter::repeat_n(None, 30));
+    for step in script {
+        tick += 1;
+        st.tick = u64::from(tick);
+        st.ambulance = step.map(|(junction, approach_s)| AmbulanceView {
+            direction,
+            prioritized: true,
+            waited_s: tick,
+            junction,
+            approach_s,
+        });
+        s.on_state(&st, f64::from(tick) * 1000.0 / k, tick == 1);
+        for _ in 0..frames_per_sec {
+            s.advance(1.0 / 60.0, k);
+            if st.ambulance.is_some() {
+                backend_last = frames.len();
+            }
+            frames.push((s.time, amb_positions(&s)));
+        }
+    }
+    AmbRun {
+        frames,
+        backend_last,
+    }
+}
+
+fn check_amb_run(r: &AmbRun, direction: Direction, k: f64) {
+    // 第一次出現之後，到後端說通過之前每一幀都要看得到、而且只有一台
+    let first = r.frames.iter().position(|(_, p)| !p.is_empty()).unwrap();
+    for (i, (t, p)) in r
+        .frames
+        .iter()
+        .enumerate()
+        .take(r.backend_last + 1)
+        .skip(first)
+    {
+        assert_eq!(
+            p.len(),
+            1,
+            "第 {i} 幀（{t:.2}s）後端還沒說通過，畫面上有 {} 台救護車",
+            p.len()
+        );
+    }
+    // 位置單調前進、不瞬移（每幀最多走 4k 像素；瞬移是上百像素）
+    let mut prev: Option<(f64, f64)> = None;
+    let mut left = false;
+    for (i, (_, p)) in r.frames.iter().enumerate().skip(first) {
+        let Some(&(x, y)) = p.first() else {
+            left = true;
+            prev = None;
+            continue;
+        };
+        assert!(!left, "第 {i} 幀：開走之後又冒出一台救護車");
+        assert!(p.len() == 1, "第 {i} 幀有 {} 台", p.len());
+        if let Some((px, py)) = prev {
+            let (dx, dy) = (x - px, y - py);
+            assert!(
+                dx.hypot(dy) <= 4.0 * k + 2.0,
+                "第 {i} 幀瞬移 {:.1} px（{px:.0},{py:.0}）→（{x:.0},{y:.0}）",
+                dx.hypot(dy)
+            );
+            match direction {
+                Direction::EastWest => assert!(dx >= -0.05, "第 {i} 幀往回走 {dx:.2}"),
+                Direction::NorthSouth => assert!(dy >= -0.05, "第 {i} 幀往回走 {dy:.2}"),
+            }
+        }
+        prev = Some((x, y));
+    }
+    assert!(left, "最後要開完離開");
+}
+
+#[test]
+fn 救護車一路開過去_下匝道_各倍速位置單調且通過前不消失() {
+    for k in [1.0, 2.0, 4.0, 8.0] {
+        let r = amb_run(Direction::NorthSouth, 0, k);
+        check_amb_run(&r, Direction::NorthSouth, k);
+    }
+}
+
+#[test]
+fn 救護車一路開過去_中正一路_連接段上不瞬移不重複_各倍速() {
+    for k in [1.0, 2.0, 4.0, 8.0] {
+        let r = amb_run(Direction::EastWest, 8, k);
+        check_amb_run(&r, Direction::EastWest, k);
+    }
+}
+
+// ---------------------------------------------------------------- 行人（通行結束時人要走完、畫在斑馬線上）
+
+/// 行人通行 `secs` 個模擬秒（每秒一筆推播，`set` 填這一秒的狀態），回傳通行中同時在路上的最多人數、
+/// 以及通行結束後再過 `after_s` 秒還剩幾人。
+fn ped_run(secs: u8, after_s: f64, set: impl Fn(&mut LiveState, u8)) -> (Scene, usize, usize) {
+    let mut s = Scene::new();
+    let mut peak = 0;
+    for sec in 0..secs {
+        let mut st = live(1 + u32::from(sec), 1, vec![]);
+        set(&mut st, secs - sec);
+        s.on_state(&st, f64::from(sec) * 1000.0, sec == 0);
+        for _ in 0..60 {
+            s.update(1.0 / 60.0);
+            peak = peak.max(s.peds.len());
+        }
+    }
+    let st = live(100, 1, vec![]);
+    s.on_state(&st, f64::from(secs) * 1000.0, false);
+    for _ in 0..(after_s * 60.0) as usize {
+        s.update(1.0 / 60.0);
+    }
+    let left = s.peds.len();
+    (s, peak, left)
+}
+
+#[test]
+fn 行人時相結束時人已經走完_不會在車開動後還在斑馬線上() {
+    let (_, peak, left) = ped_run(15, 0.6, |st, rem| {
+        st.intersections[0].signal = SignalState::Pedestrian { remaining: rem };
+    });
+    assert!(peak >= 6, "通行中要有人在走（{peak}）");
+    assert!(peak <= 20, "不要擠成一團（{peak}）");
+    assert_eq!(left, 0, "結束 0.6 秒後還有 {left} 人在斑馬線上");
+}
+
+#[test]
+fn 改善後右轉暫停的行人走在西側斑馬線上_結束時走完() {
+    let (s, peak, left) = ped_run(12, 0.6, |st, rem| {
+        st.intersections[0].ped_hold_s = rem;
+    });
+    assert!(peak >= 3, "暫停中要有人在走（{peak}）");
+    assert_eq!(left, 0, "結束 0.6 秒後還有 {left} 人");
+    // 路線落在西側斑馬線範圍內（x 在 BOX_L − 12 到 BOX_L − 2，y 不超出方框上緣到中央分隔島）
+    let lines = ped_lines(false);
+    assert_eq!(lines.len(), 1);
+    let (a, b) = lines[0];
+    assert!(
+        a.0 > world::BOX_L - world::XWALK && a.0 < world::BOX_L - 2.0,
+        "{a:?}"
+    );
+    for y in [a.1, b.1] {
+        assert!(y >= world::BOX_T && y <= world::ROAD_Y, "y={y}");
+    }
+    drop(s);
 }

@@ -17,6 +17,7 @@ mod gap;
 mod headline;
 mod job;
 mod motion;
+mod oplog;
 mod page;
 mod pairs;
 mod raf;
