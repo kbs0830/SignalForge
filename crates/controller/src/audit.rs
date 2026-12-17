@@ -26,6 +26,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use axum::http::HeaderMap;
 use serde::{Deserialize, Serialize};
 
+use crate::access::Role;
 use crate::admin_auth::AdminIdentity;
 
 /// 紀錄檔名（放在資料目錄）。
@@ -65,6 +66,9 @@ pub struct Record {
     pub kind: Kind,
     /// Access JWT 裡的信箱；本機寫「本機」。
     pub account: String,
+    /// 角色：站長／操作員／本機；舊紀錄沒有這個欄位（讀成空字串），被拒但身分不明的也是空字串。
+    #[serde(default)]
+    pub role: String,
     /// 位址前段；本機寫「本機」。
     pub source: String,
     /// 人看得懂的內容。
@@ -116,7 +120,7 @@ impl Audit {
     // ---------- 寫入 ----------
 
     /// 登入：同一組（帳號、`stamp`）只記一次。`stamp` 是 JWT 的簽發時間字串。
-    pub fn login(&self, account: &str, stamp: &str, source: &str) {
+    pub fn login(&self, account: &str, role: &str, stamp: &str, source: &str) {
         self.flush_denied_summary();
         let key = format!("{account}|{stamp}");
         {
@@ -132,7 +136,7 @@ impl Audit {
                 }
             }
         }
-        self.append(Kind::Login, account, source, "登入後台".to_owned());
+        self.append(Kind::Login, account, role, source, "登入後台".to_owned());
     }
 
     /// 本機存取：第一次記一筆，30 分鐘內不重複。
@@ -148,11 +152,11 @@ impl Audit {
             m.local_last_ms = Some(now);
         }
         self.flush_denied_summary();
-        self.append(Kind::Login, LOCAL, LOCAL, "本機存取".to_owned());
+        self.append(Kind::Login, LOCAL, LOCAL, LOCAL, "本機存取".to_owned());
     }
 
     /// 被拒：`reason` 只寫原因類別，不可帶 JWT 內容。每分鐘最多 10 筆。
-    pub fn denied(&self, reason: &str, account: Option<&str>, source: &str) {
+    pub fn denied(&self, reason: &str, account: Option<&str>, role: &str, source: &str) {
         self.flush_denied_summary();
         let minute = self.now_ms() / 60_000;
         {
@@ -170,6 +174,7 @@ impl Audit {
         self.append(
             Kind::Denied,
             account.unwrap_or(UNKNOWN),
+            role,
             source,
             reason.to_owned(),
         );
@@ -179,13 +184,15 @@ impl Audit {
     pub fn action(&self, who: &AdminIdentity, headers: &HeaderMap, detail: impl Into<String>) {
         self.flush_denied_summary();
         let (account, source) = who_and_source(who, headers);
-        self.append(Kind::Action, &account, &source, detail.into());
+        let role = Role::label_of(who);
+        self.append(Kind::Action, &account, role, &source, detail.into());
     }
 
     pub fn logout(&self, who: &AdminIdentity, headers: &HeaderMap) {
         self.flush_denied_summary();
         let (account, source) = who_and_source(who, headers);
-        self.append(Kind::Logout, &account, &source, "登出後台".to_owned());
+        let role = Role::label_of(who);
+        self.append(Kind::Logout, &account, role, &source, "登出後台".to_owned());
     }
 
     /// 上一個一分鐘窗口有丟掉的被拒筆數：補一筆摘要。
@@ -198,14 +205,21 @@ impl Audit {
             }
             std::mem::take(&mut m.denied_dropped)
         };
-        self.append(Kind::Denied, "—", "—", format!("另有 {dropped} 筆被拒未記"));
+        self.append(
+            Kind::Denied,
+            "—",
+            "",
+            "—",
+            format!("另有 {dropped} 筆被拒未記"),
+        );
     }
 
-    fn append(&self, kind: Kind, account: &str, source: &str, detail: String) {
+    fn append(&self, kind: Kind, account: &str, role: &str, source: &str, detail: String) {
         let rec = Record {
             ts: rfc3339(self.now_ms()),
             kind,
             account: account.to_owned(),
+            role: role.to_owned(),
             source: source.to_owned(),
             detail,
         };
@@ -236,8 +250,16 @@ impl Audit {
 
     /// 最新的 `limit` 筆（新的在前）。`limit` 夾在 1..=200。壞掉的行略過。
     pub fn recent(&self, limit: usize) -> Vec<Record> {
+        self.read_newest(limit.clamp(1, LIMIT_MAX))
+    }
+
+    /// 兩個檔裡所有的紀錄（新的在前），給整理帳號清單用。
+    pub fn scan(&self) -> Vec<Record> {
+        self.read_newest(usize::MAX)
+    }
+
+    fn read_newest(&self, limit: usize) -> Vec<Record> {
         self.flush_denied_summary();
-        let limit = limit.clamp(1, LIMIT_MAX);
         let _guard = lock(&self.io);
         let mut out = Vec::new();
         // 先讀現行檔，不夠再讀舊檔
@@ -439,7 +461,7 @@ mod tests {
     fn 被拒每分鐘最多十筆_下一分鐘補摘要() {
         let (_d, a, now) = make(MAX_BYTES);
         for _ in 0..25 {
-            a.denied("JWT 驗證失敗", None, "203.0.x.x");
+            a.denied("JWT 驗證失敗", None, "", "203.0.x.x");
         }
         assert_eq!(a.recent(200).len(), 10);
         // 同一分鐘內讀取不補摘要
@@ -448,7 +470,7 @@ mod tests {
         assert_eq!(r.len(), 11);
         assert_eq!(r[0].detail, "另有 15 筆被拒未記");
         // 新的一分鐘又可以記
-        a.denied("帳號不在允許名單", Some("x@example.com"), "203.0.x.x");
+        a.denied("帳號不在允許名單", Some("x@example.com"), "", "203.0.x.x");
         assert_eq!(a.recent(200).len(), 12);
     }
 
@@ -470,14 +492,14 @@ mod tests {
     #[test]
     fn 登入去重_表有上限() {
         let (_d, a, _) = make(MAX_BYTES);
-        a.login("a@example.com", "100", "203.0.x.x");
-        a.login("a@example.com", "100", "203.0.x.x");
+        a.login("a@example.com", "操作員", "100", "203.0.x.x");
+        a.login("a@example.com", "操作員", "100", "203.0.x.x");
         assert_eq!(a.recent(10).len(), 1);
-        a.login("a@example.com", "101", "203.0.x.x");
+        a.login("a@example.com", "操作員", "101", "203.0.x.x");
         assert_eq!(a.recent(10).len(), 2);
         // 塞滿：表不會超過上限，最舊的被丟掉後同一張 JWT 會再記一次
         for i in 0..LOGIN_DEDUPE_MAX {
-            a.login("b@example.com", &i.to_string(), "203.0.x.x");
+            a.login("b@example.com", "操作員", &i.to_string(), "203.0.x.x");
         }
         {
             let m = lock(&a.mem);
@@ -485,8 +507,21 @@ mod tests {
             assert_eq!(m.seen.len(), LOGIN_DEDUPE_MAX);
         }
         let before = a.recent(200).len();
-        a.login("a@example.com", "100", "203.0.x.x");
+        a.login("a@example.com", "操作員", "100", "203.0.x.x");
         assert_eq!(a.recent(200).len(), (before + 1).min(LIMIT_MAX));
+    }
+
+    #[test]
+    fn 舊格式紀錄沒有角色欄位也讀得回來() {
+        let (_d, a, _) = make(MAX_BYTES);
+        let old = r#"{"ts":"2026-12-16T00:00:00Z","kind":"action","account":"someone@example.com","source":"203.0.x.x","detail":"重置展示"}"#;
+        std::fs::write(&a.path, format!("{old}\n")).unwrap();
+        a.action(&owner(), &ext_headers(), "鎖定前台控制");
+        let r = a.recent(10);
+        assert_eq!(r.len(), 2);
+        assert_eq!(r[0].role, "站長");
+        assert_eq!(r[1].role, "");
+        assert_eq!(a.scan().len(), 2);
     }
 
     #[test]

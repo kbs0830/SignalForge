@@ -24,6 +24,27 @@ pub struct Config {
     pub sim: SimSection,
     pub limits: LimitsConfig,
     pub storage: StorageConfig,
+    pub admin: AdminSection,
+}
+
+/// 本機存取被當成什麼身分。**只能降權不能升權**（預設就是最高的站長）：
+/// 用來在測試站上實測操作員與訪客看到的畫面。環境變數：`SF__ADMIN__LOCAL_ROLE=operator`。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LocalRole {
+    /// 站長（預設）。
+    #[default]
+    Owner,
+    /// 操作員：本機也要當操作員看待。
+    Operator,
+    /// 訪客：本機也當成沒登入（`/api/control/*` 回 401、後台 404）。
+    Anonymous,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct AdminSection {
+    pub local_role: LocalRole,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]

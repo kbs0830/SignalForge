@@ -14,6 +14,7 @@
 //! 需要 `CF_ACCESS_TEAM`、`CF_ACCESS_AUD`、`ADMIN_EMAIL` 三個值（環境變數，或 `--env-file` 指到的檔案）；
 //! 沒設齊時外部一律 404，只有本機直接開（`127.0.0.1`）能進。
 
+mod access;
 mod admin;
 mod admin_auth;
 mod audit;
