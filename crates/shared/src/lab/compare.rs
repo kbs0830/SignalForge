@@ -105,6 +105,9 @@ fn build(
     label: &str,
     spec: &MapSpec,
 ) -> Result<Scenario, LabError> {
+    // 比較頁的數字（LAB-MODEL.md §10.5）鎖定改前的讓行行為：關掉飢餓救濟
+    let mut spec = spec.clone();
+    spec.signal.relief = false;
     let (mut map, demand) = spec.build()?;
     map.name = label.to_string();
     Ok(Scenario {
@@ -235,11 +238,13 @@ pub fn preset_group_a() -> Vec<Scenario> {
 /// 比較頁是階段二以前的固定對照（數字鎖在 docs/LAB-MODEL.md），機車模板在階段二改成保護式左轉，
 /// 這裡把它們改回當時的許可式，比較頁的數字才不變。路口實驗室的題目用的是新的保護式。
 fn legacy_left(tpl: &str, mut map: LabMap) -> LabMap {
-    if tpl.starts_with("tw_moto_") {
-        for n in &mut map.nodes {
-            if let super::map::Control::Signal(c) = &mut n.control {
+    for n in &mut map.nodes {
+        if let super::map::Control::Signal(c) = &mut n.control {
+            if tpl.starts_with("tw_moto_") {
                 c.left = LeftPhasing::Permissive;
             }
+            // 比較頁的數字（§10.5）鎖定改前的讓行行為：關掉飢餓救濟
+            c.relief = false;
         }
     }
     map

@@ -40,7 +40,10 @@ fn run_map(map: &LabMap, demand: &Demand, seed: u64, dur: f64) -> LabSim {
 }
 
 /// 有「對向左轉車擋視線」假設的許可式左轉模板：衝突可能大於 0（模型假設，見文件）。
-const BLIND_PERMISSIVE: [&str; 13] = [
+const BLIND_PERMISSIVE: [&str; 15] = [
+    // 中正路：許可式左轉等超過 STARVE_S 的排頭車會被優先放行（飢餓救濟），放行時少量衝突（模型假設）
+    "chongzheng",
+    "chongzheng_split",
     "simple_cross",
     // 保護＋許可：許可相位的左轉可在黃燈用短空檔清出（SNEAK_TC），會有少量衝突
     "jp_right_arrow",
@@ -536,12 +539,13 @@ fn legacy_fingerprint(m: &RunMetrics) -> u64 {
 /// 2026-12 改黃燈（設置規則第 231 條：速限 50 → 3 s）與車道寬（3.5 → 3.25 m）後重新產生；
 /// 2026-12 路口幾何對齊（停止線與路口大小改為由車道、穿越道推算）與行為修正（見 LAB-MODEL.md 掃描一節）後再次重新產生。
 /// 要換值請用 `print_golden`，並在 commit 說明原因。
+// 2026-12-17：飢餓救濟（`SignalCfg.relief`，預設開）使 simple_cross、tee、jp_scramble、chongzheng、chongzheng_split 的結果改變（見 LAB-MODEL.md §10.5 後的說明）；其餘模板與比較頁預設情境逐位不變
 const GOLDEN_TEMPLATES: &[(&str, u64)] = &[
-    ("simple_cross", 6297939594069951448),
+    ("simple_cross", 11318928743330232124),
     ("cross", 6055002285657872091),
     ("large_cross", 2141999996729727084),
     ("offset_left_cross", 10590021940960397406),
-    ("tee", 10503258637858775692),
+    ("tee", 18287175669273765799),
     ("all_way_stop", 10762922646535923591),
     ("two_way_stop", 8295576513662954687),
     ("roundabout_1", 1166027960048645716),
@@ -550,10 +554,10 @@ const GOLDEN_TEMPLATES: &[(&str, u64)] = &[
     ("jp_right_arrow", 6055002285657872091),
     ("jp_two_way_stop", 8295576513662954687),
     ("jp_all_way_stop", 10762922646535923591),
-    ("jp_scramble", 682431317008664629),
+    ("jp_scramble", 7686740256937800798),
     ("nl_turbo_roundabout", 10988589027747944643),
-    ("chongzheng", 11320765823776095001),
-    ("chongzheng_split", 6946639972438547402),
+    ("chongzheng", 12467175513941968954),
+    ("chongzheng_split", 12411630422784091061),
 ];
 
 /// 預設情境 A／B／C（種子 2、200 秒）加入車種之前的結果。
@@ -2570,6 +2574,43 @@ fn zz_timing_diag() {
                     } else {
                         c.phases[i].fixed_green
                     }
+                );
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore]
+fn zz_cz_zero() {
+    for id in ["chongzheng", "chongzheng_split"] {
+        let p = LabMap::template(id).unwrap();
+        for scale in [1.0, 2.0] {
+            for seed in 1..=3u64 {
+                let r = super::stress::stress(&p.map, &p.demand.scaled(scale), seed, 3600.0);
+                let s = LabSim::new(&p.map, &p.demand.scaled(scale), seed).unwrap();
+                let zero: Vec<String> = r
+                    .passes
+                    .iter()
+                    .enumerate()
+                    .filter(|(m, n)| **n < 5 || r.max_stall_s[*m] > 300.0)
+                    .map(|(m, n)| {
+                        let mv = &s.net.moves[m];
+                        let has_green = s.ctl[mv.node]
+                            .as_ref()
+                            .is_some_and(|c| c.phases.iter().any(|ph| ph.green[m]));
+                        format!(
+                            "{m}(節點{} arm{}→{} {:?} 通過{n} 有綠燈{has_green} 最長沒通過{:.0})",
+                            mv.node, mv.in_arm, mv.out_arm, mv.turn, r.max_stall_s[m]
+                        )
+                    })
+                    .collect();
+                println!(
+                    "CZ0 {id} ×{scale} s{seed} 通過 {} 路口內久停 {:.0} 重疊 {}: {}",
+                    r.finished,
+                    r.max_in_cross_s,
+                    r.overlaps,
+                    zero.join(" | ")
                 );
             }
         }

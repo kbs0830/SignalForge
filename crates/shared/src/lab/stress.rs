@@ -26,6 +26,8 @@ pub struct StressReport {
     pub passes: Vec<u32>,
     pub finished: f64,
     pub forced: u32,
+    /// 號誌路口排頭車等太久被放行的次數。
+    pub stuck: u32,
     /// 號誌路口最壞情況的一個完整週期（秒）：固定配時＝各時相綠燈＋黃燈＋全紅；感應式＝綠燈用最大綠燈計。沒有號誌時 0。
     pub worst_cycle_s: f64,
 }
@@ -155,5 +157,6 @@ pub fn stress(map: &LabMap, demand: &Demand, seed: u64, dur: f64) -> StressRepor
     out.passes = passes;
     out.finished = s.metrics().finished;
     out.forced = s.forced_released();
+    out.stuck = s.stuck_released();
     out
 }

@@ -130,6 +130,7 @@ impl SpecForm {
             // 表單永遠從預設值開始（不會載入預設題目），感應式一律共用「最長綠」；
             // 「每個時相各自的最大綠燈」（`max_green_factor`）只用在智慧號誌題目。
             max_green_factor: None,
+            relief: true,
         };
         Ok(MapSpec {
             kind: self.kind,
