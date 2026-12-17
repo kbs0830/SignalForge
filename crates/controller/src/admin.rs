@@ -22,7 +22,7 @@
 //!
 //! 權限：`@nkust.edu.tw` 帳號與站長一樣可以操作（使用者 2026-12-15 決定，見 PLAN）。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -41,8 +41,9 @@ use signalforge_shared::geo::Layout;
 use signalforge_shared::pi::{PiHealth, ThrottleFlags};
 use signalforge_shared::traffic::TimingSetting;
 
+use crate::access::{AccessControl, Role, normalize_email};
 use crate::admin_auth::AdminIdentity;
-use crate::audit::{Audit, LIMIT_DEFAULT};
+use crate::audit::{self, Audit, LIMIT_DEFAULT};
 use crate::config::Config;
 use crate::engine::{Control, EngineHandle, EngineStats, now_ms};
 use crate::experiment::ExperimentService;
@@ -72,6 +73,7 @@ pub struct AdminState {
     data_dir: PathBuf,
     limits: LimitsView,
     audit: Arc<Audit>,
+    access: AccessControl,
     /// 各操作上一次通過防連點的時間。
     last_action: Mutex<HashMap<&'static str, Instant>>,
 }
@@ -84,8 +86,10 @@ impl AdminState {
         limiter: Arc<Limiter>,
         cfg: &Config,
         audit: Arc<Audit>,
+        owner_email: Option<String>,
     ) -> Self {
         Self {
+            access: AccessControl::open(experiments.data_dir(), owner_email.as_deref()),
             engine,
             data_dir: experiments.data_dir().to_path_buf(),
             experiments,
@@ -101,6 +105,69 @@ impl AdminState {
             audit,
             last_action: Mutex::new(HashMap::new()),
         }
+    }
+
+    /// 權限檢查（後端強制）。站長與本機一律通過；操作員依序檢查：帳號被停用、
+    /// 操作員被全部暫停、站長專用操作。擋下時回 403 並記「被拒」。
+    #[allow(clippy::result_large_err)]
+    fn gate(
+        &self,
+        id: &AdminIdentity,
+        headers: &HeaderMap,
+        need: Need,
+        what: &str,
+    ) -> Result<(), Response> {
+        if Role::of(id) == Role::Owner {
+            return Ok(());
+        }
+        let email = id.label();
+        let source = audit::source_of(headers);
+        let role = Role::label_of(id);
+        if self.access.is_blocked(email) {
+            self.audit.denied(
+                &format!("被停用的帳號嘗試操作：{what}"),
+                Some(email),
+                role,
+                &source,
+            );
+            return Err(api_error(
+                StatusCode::FORBIDDEN,
+                "blocked",
+                "這個帳號已被站長停用操作".to_owned(),
+                None,
+            ));
+        }
+        if self.access.operators_paused() {
+            if self.access.should_log_paused(email) {
+                self.audit.denied(
+                    &format!("操作員已被暫停，嘗試操作：{what}"),
+                    Some(email),
+                    role,
+                    &source,
+                );
+            }
+            return Err(api_error(
+                StatusCode::FORBIDDEN,
+                "operators_paused",
+                "站長暫時停止了操作員的操作".to_owned(),
+                None,
+            ));
+        }
+        if need == Need::Owner {
+            self.audit.denied(
+                &format!("嘗試站長專用操作：{what}"),
+                Some(email),
+                role,
+                &source,
+            );
+            return Err(api_error(
+                StatusCode::FORBIDDEN,
+                "owner_only",
+                "這個操作只有站長能用".to_owned(),
+                None,
+            ));
+        }
+        Ok(())
     }
 
     /// 防連點：同一種操作 2 秒內再來回 429（`too_fast`）。通過就記下時間。
@@ -128,6 +195,15 @@ impl AdminState {
     }
 }
 
+/// 端點需要的最低角色。
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Need {
+    /// 操作員也可以（被停用或被暫停時仍會擋）。
+    Any,
+    /// 只有站長。
+    Owner,
+}
+
 /// 自己帶 state，所以可以合併進任何 state 型別的 router。
 pub fn router<S>(state: Arc<AdminState>) -> Router<S>
 where
@@ -145,6 +221,9 @@ where
         .route("/api/admin/experiments/run", post(run_experiment))
         .route("/api/admin/audit", get(audit_log))
         .route("/api/admin/logout", post(logout))
+        .route("/api/admin/access/accounts", get(access_accounts))
+        .route("/api/admin/access/account", post(access_set_account))
+        .route("/api/admin/access/operators", post(access_set_operators))
         .with_state(state)
         .layer(middleware::from_fn(csrf_guard))
 }
@@ -210,6 +289,12 @@ struct IdentityView {
     kind: &'static str,
     /// 登入的 email（本機為 `local`）。只回給驗過身分的本人。
     label: String,
+    /// `owner`（站長，含本機）或 `operator`（操作員）。
+    role: Role,
+    /// 這個帳號是不是被站長停用了操作。
+    blocked: bool,
+    /// 操作員是不是被站長全部暫停了。
+    operators_paused: bool,
 }
 
 fn identity_view(id: &AdminIdentity) -> IdentityView {
@@ -220,6 +305,9 @@ fn identity_view(id: &AdminIdentity) -> IdentityView {
             AdminIdentity::Nkust { .. } => "nkust",
         },
         label: id.label().to_owned(),
+        role: Role::of(id),
+        blocked: false,
+        operators_paused: false,
     }
 }
 
@@ -306,7 +394,12 @@ async fn overview(
     let db_bytes = db_size(&st.data_dir).await;
     let out = Overview {
         server_ms: now_ms(),
-        identity: identity_view(&identity),
+        identity: IdentityView {
+            blocked: Role::of(&identity) == Role::Operator
+                && st.access.is_blocked(identity.label()),
+            operators_paused: st.access.operators_paused(),
+            ..identity_view(&identity)
+        },
         host: st.host.snapshot(),
         pi: pi_view(&stats),
         controller: ControllerView {
@@ -352,6 +445,14 @@ async fn set_lock(
         Ok(b) => b,
         Err(e) => return bad_body("需要 {\"locked\": true|false}", &e),
     };
+    let what = if req.locked {
+        "鎖定前台控制"
+    } else {
+        "解鎖前台控制"
+    };
+    if let Err(r) = st.gate(&identity, &headers, Need::Owner, what) {
+        return r;
+    }
     if let Err(r) = st.debounce("lock") {
         return r;
     }
@@ -392,6 +493,14 @@ async fn set_lab(
         Ok(b) => b,
         Err(e) => return bad_body("需要 {\"open\": true|false}", &e),
     };
+    let what = if req.open {
+        "開放路口實驗室"
+    } else {
+        "關閉路口實驗室"
+    };
+    if let Err(r) = st.gate(&identity, &headers, Need::Owner, what) {
+        return r;
+    }
     if let Err(r) = st.debounce("lab") {
         return r;
     }
@@ -427,6 +536,9 @@ async fn set_timing(
             );
         }
     };
+    if let Err(r) = st.gate(&identity, &headers, Need::Owner, "套用配時") {
+        return r;
+    }
     if let Err(r) = st.debounce("timing") {
         return r;
     }
@@ -448,6 +560,9 @@ async fn sensor_outage(
     Extension(identity): Extension<AdminIdentity>,
     headers: HeaderMap,
 ) -> Response {
+    if let Err(r) = st.gate(&identity, &headers, Need::Owner, "模擬感知層斷線") {
+        return r;
+    }
     if let Err(r) = st.debounce("sensor-outage") {
         return r;
     }
@@ -464,6 +579,20 @@ async fn reset(
     Extension(identity): Extension<AdminIdentity>,
     headers: HeaderMap,
 ) -> Response {
+    if let Err(r) = st.gate(&identity, &headers, Need::Any, "重置展示") {
+        return r;
+    }
+    // 操作員：全體合計每 60 秒最多一次；站長不受限
+    if Role::of(&identity) == Role::Operator
+        && let Err(wait) = st.access.operator_reset()
+    {
+        return api_error(
+            StatusCode::TOO_MANY_REQUESTS,
+            "operator_reset_limit",
+            "操作員的重置每 60 秒最多一次，請稍候再按".to_owned(),
+            Some(wait),
+        );
+    }
     if let Err(r) = st.debounce("reset") {
         return r;
     }
@@ -491,6 +620,9 @@ async fn run_experiment(
             );
         }
     };
+    if let Err(r) = st.gate(&identity, &headers, Need::Owner, "執行實驗") {
+        return r;
+    }
     if let Err(r) = st.debounce("experiment") {
         return r;
     }
@@ -549,6 +681,167 @@ async fn logout(
     no_store(Json(
         serde_json::json!({ "ok": true, "message": "已記錄登出" }),
     ))
+}
+
+// ---------- 站長專用：帳號與操作員管理 ----------
+
+#[derive(Debug, Deserialize)]
+struct AccountRequest {
+    email: String,
+    blocked: bool,
+}
+
+#[derive(Debug, Deserialize)]
+struct OperatorsRequest {
+    paused: bool,
+}
+
+#[derive(Serialize)]
+struct AccountView {
+    account: String,
+    /// `owner` 或 `operator`。
+    role: Role,
+    /// 紀錄裡最後一次出現的時間（UTC，RFC 3339）；只在停用名單裡、沒有紀錄的為 `None`。
+    last_seen: Option<String>,
+    last_action: Option<String>,
+    blocked: bool,
+}
+
+/// 停用或恢復某個帳號（只有站長）。站長不能停用自己或站長信箱。
+async fn access_set_account(
+    State(st): State<Arc<AdminState>>,
+    Extension(identity): Extension<AdminIdentity>,
+    headers: HeaderMap,
+    body: Result<Json<AccountRequest>, JsonRejection>,
+) -> Response {
+    let Json(req) = match body {
+        Ok(b) => b,
+        Err(e) => return bad_body("需要 {\"email\": \"…\", \"blocked\": true|false}", &e),
+    };
+    let Some(email) = normalize_email(&req.email) else {
+        return api_error(
+            StatusCode::BAD_REQUEST,
+            "bad_email",
+            "信箱格式不對".to_owned(),
+            None,
+        );
+    };
+    let what = if req.blocked {
+        "停用帳號"
+    } else {
+        "恢復帳號"
+    };
+    if let Err(r) = st.gate(&identity, &headers, Need::Owner, &format!("{what} {email}")) {
+        return r;
+    }
+    if req.blocked
+        && (st.access.is_owner_email(&email) || email.eq_ignore_ascii_case(identity.label()))
+    {
+        return api_error(
+            StatusCode::BAD_REQUEST,
+            "protected_account",
+            "不能停用站長帳號（包含自己）".to_owned(),
+            None,
+        );
+    }
+    st.access.set_blocked(&email, req.blocked);
+    st.audit
+        .action(&identity, &headers, format!("{what} {email}"));
+    no_store(Json(serde_json::json!({
+        "ok": true,
+        "message": format!("已{what} {email}"),
+    })))
+}
+
+/// 暫停或恢復所有操作員（只有站長）。
+async fn access_set_operators(
+    State(st): State<Arc<AdminState>>,
+    Extension(identity): Extension<AdminIdentity>,
+    headers: HeaderMap,
+    body: Result<Json<OperatorsRequest>, JsonRejection>,
+) -> Response {
+    let Json(req) = match body {
+        Ok(b) => b,
+        Err(e) => return bad_body("需要 {\"paused\": true|false}", &e),
+    };
+    let what = if req.paused {
+        "暫停所有操作員"
+    } else {
+        "恢復所有操作員"
+    };
+    if let Err(r) = st.gate(&identity, &headers, Need::Owner, what) {
+        return r;
+    }
+    st.access.set_operators_paused(req.paused);
+    st.audit.action(&identity, &headers, what);
+    no_store(Json(serde_json::json!({
+        "ok": true,
+        "operators_paused": req.paused,
+        "message": what,
+    })))
+}
+
+/// 帳號清單（只有站長）：從紀錄整理出登入過的帳號，加上停用名單裡沒出現在紀錄的帳號。
+async fn access_accounts(
+    State(st): State<Arc<AdminState>>,
+    Extension(identity): Extension<AdminIdentity>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(r) = st.gate(&identity, &headers, Need::Owner, "查看帳號清單") {
+        return r;
+    }
+    let audit = st.audit.clone();
+    let Ok(records) = tokio::task::spawn_blocking(move || audit.scan()).await else {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "audit_read",
+            "讀取紀錄失敗".to_owned(),
+            None,
+        );
+    };
+    let mut list: Vec<AccountView> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    // 新的在前：每個帳號第一次出現的就是最後一次；被拒的不算登入過
+    for r in records
+        .iter()
+        .filter(|r| r.kind != audit::Kind::Denied && r.account.contains('@'))
+    {
+        let key = r.account.to_lowercase();
+        let idx = if seen.insert(key.clone()) {
+            list.push(AccountView {
+                role: if st.access.is_owner_email(&key) {
+                    Role::Owner
+                } else {
+                    Role::Operator
+                },
+                blocked: st.access.is_blocked(&key),
+                account: key.clone(),
+                last_seen: Some(r.ts.clone()),
+                last_action: None,
+            });
+            list.len() - 1
+        } else {
+            list.iter().position(|a| a.account == key).unwrap_or(0)
+        };
+        if r.kind == audit::Kind::Action && list[idx].last_action.is_none() {
+            list[idx].last_action = Some(r.detail.clone());
+        }
+    }
+    for email in st.access.blocked_list() {
+        if !seen.contains(&email) {
+            list.push(AccountView {
+                account: email,
+                role: Role::Operator,
+                last_seen: None,
+                last_action: None,
+                blocked: true,
+            });
+        }
+    }
+    no_store(Json(serde_json::json!({
+        "operators_paused": st.access.operators_paused(),
+        "accounts": list,
+    })))
 }
 
 #[cfg(test)]
@@ -722,5 +1015,307 @@ mod tests {
             let text = String::from_utf8_lossy(&bytes);
             assert!(!text.contains("本機存取") && !text.contains("admin-audit"));
         }
+    }
+
+    // ---------- 權限（直接用 admin::router，身分由測試塞進 request extensions） ----------
+
+    const OWNER_MAIL: &str = "owner@example.com";
+    const OP_MAIL: &str = "operator@nkust.edu.tw";
+
+    struct RoleApp {
+        router: Router,
+        st: Arc<AdminState>,
+        _dir: TempDir,
+    }
+
+    async fn role_app() -> RoleApp {
+        let cfg = Config::default();
+        let (engine, handle) = Engine::new(&cfg, "test");
+        tokio::spawn(engine.run());
+        let dir = temp_dir("admin-role");
+        let experiments = ExperimentService::open(
+            dir.to_path_buf(),
+            cfg.machine_timing(),
+            cfg.sim.sim_config(),
+        )
+        .await
+        .unwrap();
+        let st = Arc::new(AdminState::new(
+            handle,
+            experiments,
+            HostMetrics::start(),
+            Arc::new(Limiter::new(&cfg.limits)),
+            &cfg,
+            Arc::new(Audit::open(dir.as_ref())),
+            Some(OWNER_MAIL.to_owned()),
+        ));
+        RoleApp {
+            router: router::<()>(st.clone()),
+            st,
+            _dir: dir,
+        }
+    }
+
+    fn operator() -> AdminIdentity {
+        AdminIdentity::Nkust {
+            email: OP_MAIL.into(),
+        }
+    }
+
+    fn site_owner() -> AdminIdentity {
+        AdminIdentity::Owner {
+            email: OWNER_MAIL.into(),
+        }
+    }
+
+    async fn call(
+        app: &RoleApp,
+        who: &AdminIdentity,
+        method: &str,
+        uri: &str,
+        body: Option<&str>,
+    ) -> (StatusCode, HeaderMap, serde_json::Value) {
+        let mut b = axum::http::Request::builder()
+            .method(method)
+            .uri(uri)
+            .header(CSRF_HEADER, "1")
+            .header("cf-connecting-ip", "203.0.113.9");
+        if body.is_some() {
+            b = b.header(header::CONTENT_TYPE, "application/json");
+        }
+        let mut r = b
+            .body(Body::from(body.unwrap_or_default().to_owned()))
+            .unwrap();
+        r.extensions_mut().insert(who.clone());
+        let resp = app.router.clone().oneshot(r).await.unwrap();
+        let (status, headers) = (resp.status(), resp.headers().clone());
+        let bytes = to_bytes(resp.into_body(), 1 << 20).await.unwrap();
+        (
+            status,
+            headers,
+            serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null),
+        )
+    }
+
+    fn code(v: &serde_json::Value) -> &str {
+        v["error"].as_str().unwrap_or("")
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn 操作員_看得到數據與紀錄_重置六十秒一次_站長專用操作被擋並記被拒() {
+        let app = role_app().await;
+        let op = operator();
+        let (s, _, v) = call(&app, &op, "GET", "/api/admin/overview", None).await;
+        assert_eq!(s, StatusCode::OK);
+        assert_eq!(v["identity"]["role"], "operator");
+        assert_eq!(v["identity"]["blocked"], false);
+        assert_eq!(v["identity"]["operators_paused"], false);
+        assert_eq!(
+            call(&app, &op, "GET", "/api/admin/audit", None).await.0,
+            StatusCode::OK
+        );
+
+        assert_eq!(
+            call(&app, &op, "POST", "/api/admin/reset", None).await.0,
+            StatusCode::OK
+        );
+        let (s, h, _) = call(&app, &op, "POST", "/api/admin/reset", None).await;
+        assert_eq!(s, StatusCode::TOO_MANY_REQUESTS);
+        assert!(h.contains_key(header::RETRY_AFTER));
+
+        for (uri, body) in [
+            ("/api/admin/lock", r#"{"locked":true}"#),
+            ("/api/admin/lab", r#"{"open":false}"#),
+            (
+                "/api/admin/timing",
+                r#"{"fixed_green_s":30,"smart_max_green_s":60,"fixed_offset_s":10}"#,
+            ),
+            ("/api/admin/sensor-outage", "{}"),
+            (
+                "/api/admin/experiments/run",
+                r#"{"scenario":"peak_asymmetric","seed":1,"duration_s":60}"#,
+            ),
+            ("/api/admin/access/operators", r#"{"paused":true}"#),
+            (
+                "/api/admin/access/account",
+                r#"{"email":"x@example.com","blocked":true}"#,
+            ),
+        ] {
+            let (s, _, v) = call(&app, &op, "POST", uri, Some(body)).await;
+            assert_eq!(s, StatusCode::FORBIDDEN, "{uri}");
+            assert_eq!(code(&v), "owner_only", "{uri}");
+        }
+        assert_eq!(
+            call(&app, &op, "GET", "/api/admin/access/accounts", None)
+                .await
+                .0,
+            StatusCode::FORBIDDEN
+        );
+        assert!(!app.st.access.operators_paused());
+        let recs = app.st.audit.recent(200);
+        assert!(recs.iter().any(|r| r.kind == audit::Kind::Denied
+            && r.detail == "嘗試站長專用操作：鎖定前台控制"
+            && r.role == "操作員"));
+        // 站長不受重置間隔限制
+        tokio::time::sleep(Duration::from_millis(2100)).await; // 過了 2 秒防連點
+        let (s, _, _) = call(&app, &site_owner(), "POST", "/api/admin/reset", None).await;
+        assert_eq!(s, StatusCode::OK);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn 站長停用與恢復帳號_不能停用自己與站長() {
+        let app = role_app().await;
+        let (op, owner) = (operator(), site_owner());
+        let block =
+            |email: &str, blocked: bool| format!(r#"{{"email":"{email}","blocked":{blocked}}}"#);
+        // 本機（站長）停用操作員；信箱大小寫與空白會被整理
+        let (s, _, _) = call(
+            &app,
+            &AdminIdentity::Local,
+            "POST",
+            "/api/admin/access/account",
+            Some(&block(" Operator@NKUST.edu.tw ", true)),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK);
+        let (s, _, v) = call(&app, &op, "POST", "/api/admin/reset", None).await;
+        assert_eq!((s, code(&v)), (StatusCode::FORBIDDEN, "blocked"));
+        let (_, _, v) = call(&app, &op, "GET", "/api/admin/overview", None).await;
+        assert_eq!(v["identity"]["blocked"], true);
+        assert!(
+            app.st
+                .audit
+                .recent(50)
+                .iter()
+                .any(|r| r.kind == audit::Kind::Denied
+                    && r.account == OP_MAIL
+                    && r.detail.contains("被停用的帳號嘗試操作"))
+        );
+        // 帳號清單：被停用的操作員在內
+        let (s, _, v) = call(&app, &owner, "GET", "/api/admin/access/accounts", None).await;
+        assert_eq!(s, StatusCode::OK);
+        let acc = v["accounts"].as_array().unwrap();
+        assert!(
+            acc.iter()
+                .any(|a| a["account"] == OP_MAIL && a["blocked"] == true)
+        );
+
+        // 恢復後可用
+        let (s, _, _) = call(
+            &app,
+            &owner,
+            "POST",
+            "/api/admin/access/account",
+            Some(&block(OP_MAIL, false)),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK);
+        assert_eq!(
+            call(&app, &op, "POST", "/api/admin/reset", None).await.0,
+            StatusCode::OK
+        );
+
+        // 不能停用自己、站長信箱；格式不對 400
+        for email in [OWNER_MAIL, "OWNER@example.com"] {
+            let (s, _, v) = call(
+                &app,
+                &owner,
+                "POST",
+                "/api/admin/access/account",
+                Some(&block(email, true)),
+            )
+            .await;
+            assert_eq!(
+                (s, code(&v)),
+                (StatusCode::BAD_REQUEST, "protected_account")
+            );
+        }
+        let (s, _, v) = call(
+            &app,
+            &AdminIdentity::Local,
+            "POST",
+            "/api/admin/access/account",
+            Some(&block(OWNER_MAIL, true)),
+        )
+        .await;
+        assert_eq!(
+            (s, code(&v)),
+            (StatusCode::BAD_REQUEST, "protected_account")
+        );
+        let (s, _, v) = call(
+            &app,
+            &owner,
+            "POST",
+            "/api/admin/access/account",
+            Some(&block("not-an-email", true)),
+        )
+        .await;
+        assert_eq!((s, code(&v)), (StatusCode::BAD_REQUEST, "bad_email"));
+        assert!(app.st.access.blocked_list().is_empty());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn 暫停所有操作員_操作員被擋_站長不受影響_恢復後可用() {
+        let app = role_app().await;
+        let (op, owner) = (operator(), site_owner());
+        let (s, _, _) = call(
+            &app,
+            &owner,
+            "POST",
+            "/api/admin/access/operators",
+            Some(r#"{"paused":true}"#),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK);
+        for _ in 0..3 {
+            let (s, _, v) = call(&app, &op, "POST", "/api/admin/reset", None).await;
+            assert_eq!((s, code(&v)), (StatusCode::FORBIDDEN, "operators_paused"));
+        }
+        // 同一帳號每分鐘最多記一筆被拒
+        let denied = app
+            .st
+            .audit
+            .recent(50)
+            .iter()
+            .filter(|r| r.kind == audit::Kind::Denied)
+            .count();
+        assert_eq!(denied, 1);
+        let (_, _, v) = call(&app, &op, "GET", "/api/admin/overview", None).await;
+        assert_eq!(v["identity"]["operators_paused"], true);
+        // 還是看得到數據與紀錄
+        assert_eq!(
+            call(&app, &op, "GET", "/api/admin/audit", None).await.0,
+            StatusCode::OK
+        );
+        // 站長照常
+        tokio::time::sleep(Duration::from_millis(2100)).await;
+        assert_eq!(
+            call(&app, &owner, "POST", "/api/admin/reset", None).await.0,
+            StatusCode::OK
+        );
+        let (s, _, _) = call(
+            &app,
+            &owner,
+            "POST",
+            "/api/admin/access/operators",
+            Some(r#"{"paused":false}"#),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK);
+        tokio::time::sleep(Duration::from_millis(2100)).await;
+        assert_eq!(
+            call(&app, &op, "POST", "/api/admin/reset", None).await.0,
+            StatusCode::OK
+        );
+        let acts: Vec<String> = app
+            .st
+            .audit
+            .recent(50)
+            .into_iter()
+            .filter(|r| r.kind == audit::Kind::Action)
+            .map(|r| r.detail)
+            .collect();
+        assert!(acts.contains(&"暫停所有操作員".to_owned()));
+        assert!(acts.contains(&"恢復所有操作員".to_owned()));
     }
 }

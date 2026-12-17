@@ -216,6 +216,11 @@ impl AdminAuth {
         }
     }
 
+    /// 站長信箱（`ADMIN_EMAIL`）；沒設定驗證時為 `None`。
+    pub fn owner_email(&self) -> Option<&str> {
+        self.config.as_ref().map(|c| c.admin_email.as_str())
+    }
+
     /// 接上後台紀錄：登入（JWT 第一次被看到）、本機存取、被拒都會寫進去。
     pub fn with_audit(mut self, audit: Arc<Audit>) -> Self {
         self.audit = Some(audit);
@@ -245,11 +250,16 @@ impl AdminAuth {
         if let Some(a) = &self.audit {
             let source = audit::source_of(headers);
             match &id {
-                Some(i) => a.login(i.label(), meta.stamp.as_deref().unwrap_or("?"), &source),
-                None if self.config.is_none() => a.denied("後台驗證未設定", None, &source),
+                Some(i) => a.login(
+                    i.label(),
+                    crate::access::Role::label_of(i),
+                    meta.stamp.as_deref().unwrap_or("?"),
+                    &source,
+                ),
+                None if self.config.is_none() => a.denied("後台驗證未設定", None, "", &source),
                 None => match &meta.not_allowed {
-                    Some(email) => a.denied("帳號不在允許名單", Some(email), &source),
-                    None => a.denied("JWT 驗證失敗", None, &source),
+                    Some(email) => a.denied("帳號不在允許名單", Some(email), "", &source),
+                    None => a.denied("JWT 驗證失敗", None, "", &source),
                 },
             }
         }

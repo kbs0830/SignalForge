@@ -109,12 +109,16 @@ a{color:var(--blue);text-underline-offset:3px}
 /* 登出鈕與紀錄表 */
 #logoutBtn{min-height:36px;padding:.1rem .9rem;font-size:14px}
 .tablewrap{overflow-x:auto;max-width:100%}
-#auditTbl{min-width:600px}
+#auditTbl{min-width:680px}#acctTbl{min-width:640px}
 #auditTbl th,#auditTbl td{text-align:left;padding-left:0;padding-right:.9rem}
 #auditTbl td{font-family:var(--sans);font-size:14px}
 #auditTbl td.t{font-family:var(--num);white-space:nowrap}
 #auditTbl td.d{overflow-wrap:anywhere}
 #auditTbl tr.denied td:nth-child(2){color:var(--red);font-weight:700}
+.wide-row{grid-column:1/-1;margin:0}
+#acctTbl th,#acctTbl td{text-align:left;padding-left:0;padding-right:.9rem}
+#acctTbl td{font-family:var(--sans);font-size:14px;overflow-wrap:anywhere}
+#acctBody .btn{min-height:36px;padding:.1rem .9rem;font-size:14px}
 .note{margin:8px 0 0;font-size:13px;color:var(--asphalt2)}
 @keyframes sp{to{transform:rotate(360deg)}}
 @media (max-width:640px){
@@ -135,15 +139,15 @@ a{color:var(--blue);text-underline-offset:3px}
     <p>桌機與 Raspberry Pi 的即時數值、管理操作</p>
   </div></div>
   <div class="status">
-    <p class="st" title="登入身分"><span class="k">登入</span><b id="who">—</b><button class="btn" id="logoutBtn" type="button" hidden title="登出 Cloudflare Access（Google 登入）">登出</button></p>
+    <p class="st" title="登入身分"><span class="k">登入</span><b id="who">—</b><span class="k" id="roleTag"></span><button class="btn" id="logoutBtn" type="button" hidden title="登出 Cloudflare Access（Google 登入）">登出</button></p>
     <p class="st" title="與 controller 的連線" role="status"><span class="dot" id="connDot"></span><span id="connTxt">連線中…</span></p>
   </div>
   <span class="spacer"></span>
-  <button id="lockBtn" type="button" aria-pressed="false" disabled><span class="dot" id="lockDot"></span><span id="lockTxt">讀取中…</span></button>
-  <button id="labBtn" type="button" aria-pressed="false" disabled><span class="dot" id="labDot"></span><span id="labTxt">讀取中…</span></button>
 </header>
 
 <main>
+  <div class="wide-row" id="accessBanner" hidden></div>
+  <p class="banner wide-row">你的每個操作都會記錄帳號與時間，所有登入的人都看得到。</p>
   <section class="card" id="hostCard" aria-labelledby="hostH">
     <h2 id="hostH">桌機主機 <span class="tag" id="hostTag"></span></h2>
     <dl class="rows" id="hostRows"></dl>
@@ -162,8 +166,33 @@ a{color:var(--blue);text-underline-offset:3px}
     <dl class="rows" id="ctlRows"></dl>
   </section>
 
+  <section class="card wide" id="resetCard" aria-labelledby="rstH">
+    <h2 id="rstH">重置展示 <span class="tag" id="rstTag"></span></h2>
+    <div class="actions">
+      <button class="btn danger" id="resetBtn" type="button">重置展示</button>
+      <span class="msg" id="opMsg" role="status"></span>
+    </div>
+  </section>
+
+  <section class="card wide" aria-labelledby="audH">
+    <h2 id="audH">登入與操作紀錄 <span class="tag">最新 50 筆，每 10 秒更新</span></h2>
+    <div class="tablewrap">
+      <table id="auditTbl">
+        <thead><tr><th>時間</th><th>類型</th><th>帳號</th><th>角色</th><th>來源</th><th>內容</th></tr></thead>
+        <tbody id="auditBody"></tbody>
+      </table>
+    </div>
+    <p class="note">紀錄存在這台主機的資料目錄，只有登入後台的人看得到；來源位址只留前段。時間為台灣時間（UTC+8）。</p>
+  </section>
+</main>
+
+<template id="tplHead">
+  <button id="lockBtn" type="button" aria-pressed="false" disabled><span class="dot" id="lockDot"></span><span id="lockTxt">讀取中…</span></button>
+  <button id="labBtn" type="button" aria-pressed="false" disabled><span class="dot" id="labDot"></span><span id="labTxt">讀取中…</span></button>
+</template>
+<template id="tplOwner">
   <section class="card wide" aria-labelledby="actH">
-    <h2 id="actH">管理操作 <span class="tag">後台操作不受 20 秒冷卻，同一種操作 2 秒內不重複</span></h2>
+    <h2 id="actH">站長後台 <span class="tag">後台操作不受 20 秒冷卻，同一種操作 2 秒內不重複</span></h2>
 
     <div class="sub first">配時參數（從下一個時相開始生效）</div>
     <form class="grid" id="timingForm" autocomplete="off">
@@ -177,11 +206,10 @@ a{color:var(--blue);text-underline-offset:3px}
       <span class="msg" id="timingMsg" role="status"></span>
     </div>
 
-    <div class="sub">模擬與重置</div>
+    <div class="sub">模擬斷線</div>
     <div class="actions">
       <button class="btn caution" id="outageBtn" type="button">模擬感知層斷線</button>
-      <button class="btn danger" id="resetBtn" type="button">重置展示</button>
-      <span class="msg" id="opMsg" role="status"></span>
+      <span class="msg" id="outMsg" role="status"></span>
     </div>
 
     <div class="sub">對照實驗（固定 vs 智慧，同一組種子）</div>
@@ -196,19 +224,25 @@ a{color:var(--blue);text-underline-offset:3px}
       <span class="msg" id="expMsg" role="status"></span>
     </div>
     <div id="expResult"></div>
-  </section>
 
-  <section class="card wide" aria-labelledby="audH">
-    <h2 id="audH">登入與操作紀錄 <span class="tag">最新 50 筆，每 10 秒更新</span></h2>
+    <div class="sub">操作員（高科大帳號）</div>
+    <div class="actions">
+      <button class="btn" id="pauseBtn" type="button">讀取中…</button>
+      <span class="msg" id="pauseMsg" role="status"></span>
+    </div>
     <div class="tablewrap">
-      <table id="auditTbl">
-        <thead><tr><th>時間</th><th>類型</th><th>帳號</th><th>來源</th><th>內容</th></tr></thead>
-        <tbody id="auditBody"></tbody>
+      <table id="acctTbl">
+        <thead><tr><th>帳號</th><th>角色</th><th>最後出現</th><th>最近一次操作</th><th>狀態</th><th>管理</th></tr></thead>
+        <tbody id="acctBody"></tbody>
       </table>
     </div>
-    <p class="note">紀錄存在這台主機的資料目錄，只有登入後台的人看得到；來源位址只留前段。時間為台灣時間（UTC+8）。</p>
+    <div class="actions">
+      <label class="f" style="flex:1 1 260px">手動停用帳號（輸入信箱）<input id="blockEmail" type="email" autocomplete="off" placeholder="name@example.com"></label>
+      <button class="btn danger" id="blockBtn" type="button">停用</button>
+      <span class="msg" id="acctMsg" role="status"></span>
+    </div>
   </section>
-</main>
+</template>
 
 <script>
 "use strict";
@@ -425,12 +459,30 @@ function fillTiming(t) {
   $("tOffset").value = String(t.fixed_offset_s);
 }
 
+/* 操作員被停用或被全部暫停：頁面最上面提示，重置鈕停用（後端也會擋） */
+let canOperate = true;
+function applyAccess(o) {
+  const id = o.identity, box = $("accessBanner");
+  const op = id.role === "operator";
+  canOperate = !(op && (id.blocked || id.operators_paused));
+  box.replaceChildren();
+  if (op && id.blocked) box.appendChild(el("p", "banner bad", "這個帳號已被站長停用操作：你還是可以看數據與紀錄，但不能執行任何操作。"));
+  else if (op && id.operators_paused) box.appendChild(el("p", "banner bad", "站長暫時停止了操作員的操作：目前只能看數據與紀錄。"));
+  box.hidden = canOperate;
+  if (resetTimer == null) $("resetBtn").disabled = !canOperate;
+}
+
 function render(o) {
   lastOverview = o;
   $("who").textContent = o.identity.kind === "local" ? "本機" : o.identity.label;
   $("logoutBtn").hidden = o.identity.kind === "local"; // 本機沒有登入，沒東西可以登出
   $("who").title = o.identity.kind === "owner" ? "站長" : o.identity.kind === "nkust" ? "學校帳號" : "本機直接連線";
-  renderHost(o); renderPi(o); renderController(o); renderLock(o); renderLab(o); renderTimingForm(o);
+  const isOwner = o.identity.role === "owner";
+  $("roleTag").textContent = o.identity.kind === "local" ? "" : isOwner ? "（站長）" : "（操作員）";
+  if (isOwner) initOwner();
+  applyAccess(o);
+  renderHost(o); renderPi(o); renderController(o);
+  if (ownerReady) { renderLock(o); renderLab(o); renderTimingForm(o); renderAccessState(o); }
   push(hist.cpu, o.host.cpu_usage_pct);
   const t = o.pi.data && o.pi.data.temp_c10 != null ? o.pi.data.temp_c10 / 10 : null;
   push(hist.temp, t);
@@ -473,62 +525,6 @@ function errText(r) {
   return (r.data && r.data.message) ? r.data.message : "失敗（HTTP " + r.status + "）";
 }
 
-$("lockBtn").addEventListener("click", async () => {
-  if (!lastOverview || busy.lock) return;
-  busy.lock = true; $("lockBtn").disabled = true;
-  const want = !lastOverview.engine.controls_locked;
-  try {
-    const r = await post("/api/admin/lock", { locked: want });
-    if (!r.ok) say("opMsg", errText(r), "bad");
-    else say("opMsg", r.data.message, "ok");
-  } catch (_) { say("opMsg", "送出失敗，請檢查連線", "bad"); }
-  busy.lock = false;
-  await poll();
-});
-
-$("labBtn").addEventListener("click", async () => {
-  if (!lastOverview || busy.lab) return;
-  busy.lab = true; $("labBtn").disabled = true;
-  const want = lastOverview.engine.lab_open === false;
-  try {
-    const r = await post("/api/admin/lab", { open: want });
-    if (!r.ok) say("opMsg", errText(r), "bad");
-    else say("opMsg", r.data.message, "ok");
-  } catch (_) { say("opMsg", "送出失敗，請檢查連線", "bad"); }
-  busy.lab = false;
-  await poll();
-});
-
-function fillSelect(id, from, to, step, suffix) {
-  const s = $(id);
-  for (let v = from; v <= to; v += step) { const o = el("option", null, v + (suffix || "")); o.value = String(v); s.appendChild(o); }
-}
-fillSelect("tFixed", 15, 60, 5);
-fillSelect("tSmart", 30, 90, 10);
-fillSelect("tOffset", 0, 60, 5);
-for (const id of ["tFixed", "tSmart", "tOffset"]) $(id).addEventListener("change", () => { timingTouched = true; });
-$("timingSync").addEventListener("click", () => { timingTouched = false; if (lastOverview) fillTiming(lastOverview.engine.timing); say("timingMsg", ""); });
-$("timingBtn").addEventListener("click", async () => {
-  const body = { fixed_green_s: +$("tFixed").value, smart_max_green_s: +$("tSmart").value, fixed_offset_s: +$("tOffset").value };
-  $("timingBtn").disabled = true;
-  try {
-    const r = await post("/api/admin/timing", body);
-    if (r.ok) { timingTouched = false; say("timingMsg", r.data.message, "ok"); } else say("timingMsg", errText(r), "bad");
-  } catch (_) { say("timingMsg", "送出失敗，請檢查連線", "bad"); }
-  $("timingBtn").disabled = false;
-  poll();
-});
-
-$("outageBtn").addEventListener("click", async () => {
-  $("outageBtn").disabled = true;
-  try {
-    const r = await post("/api/admin/sensor-outage");
-    say("opMsg", r.ok ? r.data.message : errText(r), r.ok ? "ok" : "bad");
-  } catch (_) { say("opMsg", "送出失敗，請檢查連線", "bad"); }
-  $("outageBtn").disabled = false;
-  poll();
-});
-
 /* 重置要二次確認：第一次按進入「再按一次」狀態（4 秒內有效），第二次才送出 */
 let resetTimer = null;
 function disarmReset() { clearTimeout(resetTimer); resetTimer = null; $("resetBtn").classList.remove("armed"); $("resetBtn").textContent = "重置展示"; }
@@ -547,7 +543,7 @@ $("resetBtn").addEventListener("click", async () => {
     say("opMsg", r.ok ? r.data.message : errText(r), r.ok ? "ok" : "bad");
     if (r.ok) timingTouched = false;
   } catch (_) { say("opMsg", "送出失敗，請檢查連線", "bad"); }
-  $("resetBtn").disabled = false;
+  $("resetBtn").disabled = !canOperate;
   poll();
 });
 
@@ -585,21 +581,141 @@ function renderExperiment(s) {
   const t = s.timings;
   box.appendChild(el("p", "msg dim", `實測耗時：模擬 ${t.simulate_ms.toFixed(0)} ms、寫入 ${t.store_ms.toFixed(0)} ms、分析 ${t.analyze_ms.toFixed(0)} ms；模擬速度約為即時的 ${t.speedup.toFixed(0)} 倍。智慧配時沒有優勢的指標照實呈現。`));
 }
-$("expBtn").addEventListener("click", async () => {
-  const dur = +$("eDur").value, seed = +$("eSeed").value;
-  if (!Number.isInteger(dur) || dur < 60 || dur > 3600) { say("expMsg", "秒數要是 60 到 3600 的整數", "bad"); return; }
-  if (!Number.isSafeInteger(seed) || seed < 0) { say("expMsg", "種子要是非負整數", "bad"); return; }
-  const btn = $("expBtn");
-  btn.disabled = true;
-  const m = $("expMsg"); m.className = "msg"; m.replaceChildren(el("span", "spin"), document.createTextNode("實驗執行中…（跑完才會回應）"));
-  $("expResult").replaceChildren();
-  try {
-    const r = await post("/api/admin/experiments/run", { scenario: $("eScenario").value, layout: $("eLayout").value, duration_s: dur, seed });
-    if (r.ok) { say("expMsg", ""); renderExperiment(r.data); } else say("expMsg", errText(r), "bad");
-  } catch (_) { say("expMsg", "送出失敗或連線中斷", "bad"); }
-  btn.disabled = false;
-});
+/* ---------- 站長專用：只有站長才會把站長區塊放進頁面（操作員的頁面裡沒有這些元素） ---------- */
+let ownerReady = false;
+function initOwner() {
+  if (ownerReady) return;
+  ownerReady = true;
+  document.querySelector("header.top").appendChild(document.getElementById("tplHead").content.cloneNode(true));
+  document.querySelector("main").insertBefore(document.getElementById("tplOwner").content.cloneNode(true), $("resetCard"));
+  $("lockBtn").addEventListener("click", async () => {
+    if (!lastOverview || busy.lock) return;
+    busy.lock = true; $("lockBtn").disabled = true;
+    const want = !lastOverview.engine.controls_locked;
+    try {
+      const r = await post("/api/admin/lock", { locked: want });
+      if (!r.ok) say("outMsg", errText(r), "bad");
+      else say("outMsg", r.data.message, "ok");
+    } catch (_) { say("outMsg", "送出失敗，請檢查連線", "bad"); }
+    busy.lock = false;
+    await poll();
+  });
 
+  $("labBtn").addEventListener("click", async () => {
+    if (!lastOverview || busy.lab) return;
+    busy.lab = true; $("labBtn").disabled = true;
+    const want = lastOverview.engine.lab_open === false;
+    try {
+      const r = await post("/api/admin/lab", { open: want });
+      if (!r.ok) say("outMsg", errText(r), "bad");
+      else say("outMsg", r.data.message, "ok");
+    } catch (_) { say("outMsg", "送出失敗，請檢查連線", "bad"); }
+    busy.lab = false;
+    await poll();
+  });
+
+  function fillSelect(id, from, to, step, suffix) {
+    const s = $(id);
+    for (let v = from; v <= to; v += step) { const o = el("option", null, v + (suffix || "")); o.value = String(v); s.appendChild(o); }
+  }
+  fillSelect("tFixed", 15, 60, 5);
+  fillSelect("tSmart", 30, 90, 10);
+  fillSelect("tOffset", 0, 60, 5);
+  for (const id of ["tFixed", "tSmart", "tOffset"]) $(id).addEventListener("change", () => { timingTouched = true; });
+  $("timingSync").addEventListener("click", () => { timingTouched = false; if (lastOverview) fillTiming(lastOverview.engine.timing); say("timingMsg", ""); });
+  $("timingBtn").addEventListener("click", async () => {
+    const body = { fixed_green_s: +$("tFixed").value, smart_max_green_s: +$("tSmart").value, fixed_offset_s: +$("tOffset").value };
+    $("timingBtn").disabled = true;
+    try {
+      const r = await post("/api/admin/timing", body);
+      if (r.ok) { timingTouched = false; say("timingMsg", r.data.message, "ok"); } else say("timingMsg", errText(r), "bad");
+    } catch (_) { say("timingMsg", "送出失敗，請檢查連線", "bad"); }
+    $("timingBtn").disabled = false;
+    poll();
+  });
+
+  $("outageBtn").addEventListener("click", async () => {
+    $("outageBtn").disabled = true;
+    try {
+      const r = await post("/api/admin/sensor-outage");
+      say("outMsg", r.ok ? r.data.message : errText(r), r.ok ? "ok" : "bad");
+    } catch (_) { say("outMsg", "送出失敗，請檢查連線", "bad"); }
+    $("outageBtn").disabled = false;
+    poll();
+  });
+
+  $("expBtn").addEventListener("click", async () => {
+    const dur = +$("eDur").value, seed = +$("eSeed").value;
+    if (!Number.isInteger(dur) || dur < 60 || dur > 3600) { say("expMsg", "秒數要是 60 到 3600 的整數", "bad"); return; }
+    if (!Number.isSafeInteger(seed) || seed < 0) { say("expMsg", "種子要是非負整數", "bad"); return; }
+    const btn = $("expBtn");
+    btn.disabled = true;
+    const m = $("expMsg"); m.className = "msg"; m.replaceChildren(el("span", "spin"), document.createTextNode("實驗執行中…（跑完才會回應）"));
+    $("expResult").replaceChildren();
+    try {
+      const r = await post("/api/admin/experiments/run", { scenario: $("eScenario").value, layout: $("eLayout").value, duration_s: dur, seed });
+      if (r.ok) { say("expMsg", ""); renderExperiment(r.data); } else say("expMsg", errText(r), "bad");
+    } catch (_) { say("expMsg", "送出失敗或連線中斷", "bad"); }
+    btn.disabled = false;
+  });
+
+
+  $("pauseBtn").addEventListener("click", async () => {
+    const want = !(lastOverview && lastOverview.identity.operators_paused);
+    $("pauseBtn").disabled = true;
+    try {
+      const r = await post("/api/admin/access/operators", { paused: want });
+      say("pauseMsg", r.ok ? r.data.message : errText(r), r.ok ? "ok" : "bad");
+    } catch (_) { say("pauseMsg", "送出失敗，請檢查連線", "bad"); }
+    $("pauseBtn").disabled = false;
+    await poll(); loadAccounts();
+  });
+  $("blockBtn").addEventListener("click", () => setBlocked($("blockEmail").value, true, () => { $("blockEmail").value = ""; }));
+  loadAccounts();
+}
+async function setBlocked(email, blocked, done) {
+  try {
+    const r = await post("/api/admin/access/account", { email, blocked });
+    say("acctMsg", r.ok ? r.data.message : errText(r), r.ok ? "ok" : "bad");
+    if (r.ok && done) done();
+  } catch (_) { say("acctMsg", "送出失敗，請檢查連線", "bad"); }
+  loadAccounts();
+}
+function renderAccounts(list) {
+  const body = $("acctBody");
+  body.replaceChildren();
+  if (!list.length) {
+    const tr = el("tr"), td = el("td", "dim", "還沒有人登入過");
+    td.colSpan = 6; tr.appendChild(td); body.appendChild(tr);
+    return;
+  }
+  for (const a of list) {
+    const tr = el("tr");
+    const st = el("td", a.blocked ? "bad" : "ok", a.blocked ? "已停用" : "正常");
+    const act = el("td");
+    if (a.role === "owner") act.textContent = "—";
+    else {
+      const b = el("button", a.blocked ? "btn" : "btn danger", a.blocked ? "恢復" : "停用");
+      b.type = "button";
+      b.addEventListener("click", () => setBlocked(a.account, !a.blocked));
+      act.appendChild(b);
+    }
+    tr.append(el("td", null, a.account), el("td", null, a.role === "owner" ? "站長" : "操作員"), el("td", "t", a.last_seen ? twTime(a.last_seen) : "—"), el("td", null, a.last_action || "—"), st, act);
+    body.appendChild(tr);
+  }
+}
+async function loadAccounts() {
+  if (!ownerReady) return;
+  try {
+    const res = await fetch("/api/admin/access/accounts", { cache: "no-store", credentials: "same-origin" });
+    if (res.ok) renderAccounts((await res.json()).accounts || []);
+  } catch (_) { /* 下次再試 */ }
+}
+function renderAccessState(o) {
+  const paused = o.identity.operators_paused;
+  const b = $("pauseBtn");
+  if (b) b.textContent = paused ? "恢復所有操作員（目前已暫停）" : "暫停所有操作員";
+}
 /* ---------- 登出 ---------- */
 /* 先記一筆登出，不管成不成功都前往 Cloudflare Access 的登出網址（清掉登入 cookie） */
 $("logoutBtn").addEventListener("click", async () => {
@@ -623,14 +739,14 @@ function renderAudit(list) {
   body.replaceChildren();
   if (!list.length) {
     const tr = el("tr"), td = el("td", "dim", "還沒有紀錄");
-    td.colSpan = 5;
+    td.colSpan = 6;
     tr.appendChild(td); body.appendChild(tr);
     return;
   }
   for (const r of list) {
     const tr = el("tr", r.kind === "denied" ? "denied" : "");
     const t = el("td", "t", twTime(r.ts));
-    tr.append(t, el("td", null, KIND_TEXT[r.kind] || r.kind), el("td", null, r.account), el("td", "t", r.source), el("td", "d", r.detail));
+    tr.append(t, el("td", null, KIND_TEXT[r.kind] || r.kind), el("td", null, r.account), el("td", null, r.role || "—"), el("td", "t", r.source), el("td", "d", r.detail));
     body.appendChild(tr);
   }
 }

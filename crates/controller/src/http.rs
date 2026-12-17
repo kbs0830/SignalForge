@@ -102,6 +102,7 @@ pub fn router(
         limiter.clone(),
         cfg,
         audit.clone(),
+        access.owner_email().map(str::to_owned),
     )))
     .route_layer(middleware::from_fn_with_state(
         Arc::new(access.with_audit(audit)),
@@ -540,7 +541,7 @@ pub(crate) struct Limiter {
 }
 
 impl Limiter {
-    fn new(cfg: &LimitsConfig) -> Self {
+    pub(crate) fn new(cfg: &LimitsConfig) -> Self {
         let per_minute = NonZeroU32::new(cfg.per_ip_per_minute).unwrap_or(NonZeroU32::MIN);
         let burst = NonZeroU32::new(cfg.per_ip_burst).unwrap_or(NonZeroU32::MIN);
         Self {
