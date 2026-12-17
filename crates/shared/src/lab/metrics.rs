@@ -94,6 +94,12 @@ pub struct RunMetrics {
     pub delay_major_s: f64,
     #[serde(default)]
     pub delay_minor_s: f64,
+    /// 十字路口：次要道路（來向 1、3）進來的車，已通過路口的輛數與到目前為止進來的總輛數（含還沒通過的）。
+    /// 過飽和時支道找不到空檔，「平均延滯」只算進來的車、看不出來過不去，要看這兩個數字。
+    #[serde(default)]
+    pub finished_minor: f64,
+    #[serde(default)]
+    pub entered_minor: f64,
     /// 感應式的左轉專用時相：被跳過的次數、比固定配時給的綠燈省下的秒數、多給的秒數（固定配時全是 0）。
     #[serde(default)]
     pub left_skips: f64,
@@ -231,6 +237,8 @@ impl RunMetrics {
             ring_changes_risky: 0.0,
             delay_major_s: by_road(false),
             delay_minor_s: by_road(true),
+            finished_minor: recs.iter().filter(|r| r.arm % 2 == 1 && r.finished).count() as f64,
+            entered_minor: recs.iter().filter(|r| r.arm % 2 == 1).count() as f64,
             left_skips: 0.0,
             left_saved_s: 0.0,
             left_extra_s: 0.0,
@@ -282,6 +290,8 @@ impl RunMetrics {
             ring_changes_risky: avg(|r| r.ring_changes_risky),
             delay_major_s: avg(|r| r.delay_major_s),
             delay_minor_s: avg(|r| r.delay_minor_s),
+            finished_minor: avg(|r| r.finished_minor),
+            entered_minor: avg(|r| r.entered_minor),
             left_skips: avg(|r| r.left_skips),
             left_saved_s: avg(|r| r.left_saved_s),
             left_extra_s: avg(|r| r.left_extra_s),

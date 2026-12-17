@@ -96,6 +96,14 @@ impl Side {
         })
     }
 
+    /// 路口對齊（畫面用）：對向兩端同一條直線、直行車道正對；有左轉專用道的題目都開，不改車流規則。
+    pub fn aligned(mut self) -> Self {
+        for n in &mut self.map.nodes {
+            n.facility.aligned_median = true;
+        }
+        self
+    }
+
     pub fn from_template(id: &str, label: &str) -> Result<Self, String> {
         let p = LabMap::template(id).map_err(|e| e.0)?;
         Ok(Self {
@@ -159,7 +167,7 @@ pub const PRESETS: &[Preset] = &[
     Preset {
         id: "left_lane",
         label: "左轉車道：直左共用 對 左轉專用道",
-        blurb: "左轉車和直行車擠在同一條車道，對比另外畫出左轉專用道。看每輛車平均要等多久。",
+        blurb: "左轉車和直行車擠在同一條車道（號誌是保護式：四個進口輪流放行），對比另外畫出左轉專用道（保護式左轉時相）。看每輛車平均要等多久。",
         focus: Focus::All,
         why_flat: "",
     },
@@ -180,16 +188,16 @@ pub const PRESETS: &[Preset] = &[
     Preset {
         id: "stop_signal",
         label: "要不要號誌：兩向停車 對 號誌路口",
-        blurb: "沒有號誌、靠停車標誌讓行，對比裝上號誌。看衝突少了多少、等待多了多少。",
+        blurb: "沒有號誌、靠停車標誌讓行，對比裝上號誌（單車道、左轉與直行共用，許可式左轉）。看衝突少了多少、等待多了多少。",
         focus: Focus::All,
         why_flat: "",
     },
     Preset {
         id: "moto",
         label: "機車左轉：兩段式待轉 對 直接左轉",
-        blurb: "機車要左轉，可以先騎進待轉區、等下一個綠燈再過（兩段式），也可以直接左轉。這一組只看機車：機車的平均等待，和涉及機車的衝突。注意：模型沒有算「待轉區站滿、溢出去擋到車道」，機車在車道旁的次車道並行、不擋汽車，所以這一組量不到待轉區讓車道不順暢這件事。",
+        blurb: "機車要左轉，可以先騎進待轉區、等下一個綠燈再過（兩段式），也可以直接左轉（路口是保護式左轉時相，左轉有自己的綠燈）。這一組只看機車：機車的平均等待，和涉及機車的衝突。注意：模型沒有算「待轉區站滿、溢出去擋到車道」，機車在車道旁的次車道並行、不擋汽車，所以這一組量不到待轉區讓車道不順暢這件事。",
         focus: Focus::Moto,
-        why_flat: "模型的結果本來就是這樣：兩段式左轉在本模型下沒有顯示出衝突改善（docs/LAB-MODEL.md §10：5 個種子平均，涉機車衝突的次數很小、未做檢定，分不出差別），代價是機車多等約 1 秒。模型假設機車在次車道並行、不被汽車擋住。",
+        why_flat: "模型的結果本來就是這樣：路口是保護式左轉時相，左轉車沒有對向穿越，兩邊涉及機車的衝突都是 0（docs/LAB-MODEL.md §18；§10 的許可式比較頁才有衝突次數），所以兩段式左轉看不出衝突改善，代價是機車多等約 3.6 秒（100% 流量、5 個種子平均）。模型假設機車在次車道並行、不被汽車擋住。",
     },
     Preset {
         id: super::six::PRESET_ID,
@@ -299,6 +307,11 @@ fn single_lane_base() -> MapSpec {
         left_lanes: 0,
         major_vph: 300.0,
         minor_vph: 300.0,
+        // 單車道、左轉與直行共用：許可式（保護式會變成四個進口輪流放行，拿來比「要不要號誌」不公平）
+        signal: SignalCfg {
+            left: LeftPhasing::Permissive,
+            ..SignalCfg::default()
+        },
         ..MapSpec::default()
     }
 }
@@ -320,8 +333,8 @@ pub fn pick_side(id: &str) -> Result<Side, String> {
 pub fn build_preset(id: &str) -> Result<(Side, Side), String> {
     match id {
         "moto" => Ok((
-            Side::from_template("tw_moto_two_stage", "機車兩段式待轉")?,
-            Side::from_template("tw_moto_none", "左轉專用道直接左轉")?,
+            Side::from_template("tw_moto_two_stage", "機車兩段式待轉")?.aligned(),
+            Side::from_template("tw_moto_none", "左轉專用道直接左轉")?.aligned(),
         )),
         "left_lane" => Ok((
             Side::from_spec(
@@ -640,7 +653,7 @@ mod tests {
                     let (wm, ws) = r.worst_stall();
                     let min_p = r.passes.iter().copied().min().unwrap_or(0);
                     println!(
-                        "ST {id} [{}] 種子{seed}: 通過 {} 重疊 {} 紅燈進入 {} 路口內久停 {:.0}s 最長沒人通過 {:.0}s(動線{wm}) 週期上限 {:.0}s 通過最少 {} 放行 {} 紅燈連續最久 {:.0}s 零通過動線 {}",
+                        "ST {id} [{}] 種子{seed}: 通過 {} 重疊 {} 紅燈進入 {} 路口內久停 {:.0}s 最長沒人通過 {:.0}s(動線{wm}) 週期上限 {:.0}s 通過最少 {} 放行 {} 紅燈連續最久 {:.0}s 零通過動線 {} 號誌放行 {}",
                         s.label,
                         r.finished,
                         r.overlaps,
@@ -651,7 +664,33 @@ mod tests {
                         min_p,
                         r.forced,
                         r.max_red_wait_s.iter().copied().fold(0.0, f64::max),
-                        r.passes.iter().filter(|p| **p == 0).count()
+                        r.passes.iter().filter(|p| **p == 0).count(),
+                        r.stuck
+                    );
+                }
+            }
+        }
+    }
+
+    /// 診斷用：每個預設組兩邊的每個路口，有沒有開對稱路面、哪些來向有左轉專用道。
+    #[test]
+    #[ignore]
+    fn zz_align_survey() {
+        for id in PRESETS.iter().map(|p| p.id).filter(|id| *id != "custom") {
+            let (a, b) = build_preset(id).unwrap();
+            for s in [&a, &b] {
+                for (ni, n) in s.map.nodes.iter().enumerate() {
+                    let bays: Vec<String> = n
+                        .arms
+                        .iter()
+                        .map(|a| format!("{:?}/{}", a.left_mode, a.in_lanes.len()))
+                        .collect();
+                    println!(
+                        "AL {id} [{}] 路口{ni} 控制{:?} 對稱路面{} 來向 {}",
+                        s.label,
+                        std::mem::discriminant(&n.control),
+                        n.facility.aligned_median,
+                        bays.join(" ")
                     );
                 }
             }

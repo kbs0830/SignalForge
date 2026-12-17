@@ -590,7 +590,7 @@ fn GapStrip(ctl: SimCtl) -> impl IntoView {
             })
         });
         let subject = if t.focus == Focus::Moto { "機車" } else { "" };
-        gap_sentence(
+        let mut g = gap_sentence(
             subject,
             &t.names[0],
             &t.names[1],
@@ -598,7 +598,24 @@ fn GapStrip(ctl: SimCtl) -> impl IntoView {
             &b,
             live_t,
             t.same_flow,
-        )
+        );
+        // 停車再開、兩向停車：支道在過飽和時過不去，平均等待看不出來，白話補一句（只對這兩題，來向編號才是幹道／支道）
+        if matches!(ctl.preset.get(), "stop_signal" | "wide_stop_signal") {
+            let sides = ctl.live.with(|l| l.map(|l| (l.a, l.b)));
+            if let Some((sa, sb)) = sides {
+                for (name, s) in [(&t.names[0], sa), (&t.names[1], sb)] {
+                    if let Some(n) = super::gap::minor_starved_note(
+                        name,
+                        s.minor_passed,
+                        s.minor_entered,
+                        live_t,
+                    ) {
+                        g.text = format!("{} {n}", g.text);
+                    }
+                }
+            }
+        }
+        g
     };
     // 資料夠了卻看不出差別時，補上模型文件寫的原因
     let why = move || {

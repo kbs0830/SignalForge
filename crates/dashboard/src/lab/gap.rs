@@ -40,6 +40,19 @@ pub fn passed_note(name_a: &str, name_b: &str, a: (u32, f64), b: (u32, f64)) -> 
     ))
 }
 
+/// 支道（次要道路）的車幾乎過不去時補一句白話：過飽和下幹道車流不間斷、支道找不到空檔，不是模型當掉。
+/// 條件：支道進來的車已有 20 輛以上，而且通過的不到進來的四分之一（照實數字，沒有調過的門檻）。
+/// `t_s` 是模擬時間，換算成「一小時只過了 N 輛」。
+pub fn minor_starved_note(name: &str, passed: u32, entered: u32, t_s: f64) -> Option<String> {
+    if t_s < MIN_T_S || entered < 20 || f64::from(passed) * 4.0 >= f64::from(entered) {
+        return None;
+    }
+    let per_hour = f64::from(passed) * 3600.0 / t_s;
+    Some(format!(
+        "{name}：支道的車幾乎過不去：一小時只過了 {per_hour:.0} 輛（支道進來 {entered} 輛、只通過 {passed} 輛）。幹道車流不間斷、支道找不到空檔，這是車太多的結果，不是畫面卡住。"
+    ))
+}
+
 /// 差距句：`flat` 表示資料夠了但看不出差別。
 #[derive(Debug, Clone, PartialEq)]
 pub struct Gap {
@@ -290,5 +303,19 @@ mod tests {
         assert!(s.starts_with("兩邊車流不同，數字不能直接比。"), "{s}");
         let s = gs("甲", "乙", &t(1, 8.0, 1), &t(58, 14.2, 4), 300.0, false);
         assert!(s.starts_with("兩邊車流不同"), "{s}");
+    }
+
+    #[test]
+    fn 支道幾乎過不去時說白話並換算成一小時() {
+        let n = minor_starved_note("支道停車再開", 3, 60, 600.0).unwrap();
+        assert!(n.contains("支道的車幾乎過不去：一小時只過了 18 輛"), "{n}");
+        assert!(n.contains("不是畫面卡住"), "{n}");
+    }
+
+    #[test]
+    fn 支道還過得去或資料不夠時不提醒() {
+        assert!(minor_starved_note("x", 20, 60, 600.0).is_none());
+        assert!(minor_starved_note("x", 0, 10, 600.0).is_none());
+        assert!(minor_starved_note("x", 0, 60, 30.0).is_none());
     }
 }

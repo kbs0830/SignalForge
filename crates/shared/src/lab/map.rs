@@ -143,6 +143,14 @@ pub struct SignalCfg {
     /// `None`＝所有時相共用 `max_green_s`。流量改變（重建模擬）時跟著重算，和固定配時用同一個基準。
     #[serde(default)]
     pub max_green_factor: Option<f64>,
+    /// 飢餓救濟（2026-12-17）：停著排在別人後面的車不算來車、等超過 `STARVE_S` 的排頭車優先、超過 `SIGNAL_STUCK_S` 的互等放行一輛。
+    /// 預設開；比較頁的舊模板（§10.5 的鎖定數字）關掉，維持改前的行為。
+    #[serde(default = "relief_default")]
+    pub relief: bool,
+}
+
+fn relief_default() -> bool {
+    true
 }
 
 impl Default for SignalCfg {
@@ -162,6 +170,7 @@ impl Default for SignalCfg {
             phases: None,
             pedestrian_s: None,
             max_green_factor: None,
+            relief: true,
         }
     }
 }
@@ -715,7 +724,11 @@ impl MapSpec {
             minor_through_lanes: 1,
             left_lanes: 0,
             control,
-            signal: SignalCfg::default(),
+            // 兩時相、許可式左轉（LAB-MODEL.md §12）：不用預設的保護式（四個進口輪流放行會變成另一個設計）
+            signal: SignalCfg {
+                left: LeftPhasing::Permissive,
+                ..SignalCfg::default()
+            },
             facility: Facility {
                 merge_rule_tw102: true,
                 ..Facility::default()

@@ -177,6 +177,16 @@ pub fn claim(rs: &[ScenarioResult]) -> Option<Claim> {
                 f1(b.mean_delay_sd_s)
             ));
         }
+        for (who, r) in [("停車再開", a), ("紅綠燈", b)] {
+            if let Some(n) = super::gap::minor_starved_note(
+                &format!("{name}、{who}"),
+                r.mean.finished_minor.round() as u32,
+                r.mean.entered_minor.round() as u32,
+                r.mean.duration_s,
+            ) {
+                c.notes.push(n);
+            }
+        }
         let (ua, ub) = (a.mean.unfinished, b.mean.unfinished);
         if ua.max(ub) >= 20.0 {
             c.notes.push(format!(
@@ -275,7 +285,7 @@ mod tests {
         assert!(matches!(b.map.nodes[0].control, Control::Signal(_)));
         // 號誌兩時相
         let sim = LabSim::new(&b.map, &b.demand, LIVE_SEED).unwrap();
-        assert_eq!(sim.layout().phases[0].len(), 4);
+        assert_eq!(sim.layout().phases[0].len(), 2);
     }
 
     #[test]

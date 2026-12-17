@@ -135,7 +135,7 @@ mod tests {
         assert!(matches!(b.map.nodes[0].control, Control::Roundabout { .. }));
         assert_eq!(a.map.nodes[0].arms.len(), 6);
         let sim = LabSim::new(&a.map, &a.demand, LIVE_SEED).unwrap();
-        assert_eq!(sim.layout().phases[0].len(), 6); // 保護式左轉、直左共用：六個進口輪流放行
+        assert_eq!(sim.layout().phases[0].len(), 3);
     }
 
     #[test]

@@ -322,6 +322,8 @@ pub struct LabSim {
     last_finish_t: f64,
     /// 死結時放行的車數（正常運作時為 0；測試用）。
     pub(crate) forced_total: u32,
+    /// 號誌路口排頭車等太久被放行的次數（見 `break_signal_stuck`）。
+    pub(crate) stuck_total: u32,
     pub(crate) log_conflicts: Option<Vec<String>>,
     pub(crate) log_crossings: Option<Vec<(f64, usize, usize, f64, u8, f64)>>,
     curb: Option<CurbState>,
@@ -430,11 +432,17 @@ impl LabSim {
             stop_violations: 0,
             last_finish_t: 0.0,
             forced_total: 0,
+            stuck_total: 0,
             curb,
         })
     }
 
     /// 死結時放行的車數（見 `break_gridlock`）。正常流量下為 0；大於 0 表示這一趟模擬曾經塞死過。
+    /// 號誌路口排頭車在自己的綠燈裡等超過 `SIGNAL_STUCK_S` 而被放行的次數。
+    pub fn stuck_released(&self) -> u32 {
+        self.stuck_total
+    }
+
     pub fn forced_released(&self) -> u32 {
         self.forced_total
     }
@@ -865,6 +873,9 @@ impl LabSim {
             self.bucket();
         }
         self.break_gridlock();
+        if (self.t * 10.0).round() as i64 % 10 == 0 {
+            self.break_signal_stuck();
+        }
         if self.curb.is_some() && self.curb_update() {
             self.bucket();
         }
@@ -1265,6 +1276,53 @@ impl LabSim {
         self.last_finish_t = self.t - idle_s + GRIDLOCK_RETRY_S;
     }
 
+    /// 號誌路口的互等死結：排頭車在自己的綠燈裡連續等超過 `SIGNAL_STUCK_S`（約兩個以上週期）就放行最久的那一輛
+    /// （每個路口同時最多一輛）。放行的車不把停著的來車算進空檔（`guard` 的 `forced` 規則），還在動的來車照常要讓。
+    fn relief(&self, node: usize) -> bool {
+        matches!(&self.net.nodes[node].control, Control::Signal(c) if c.relief)
+    }
+
+    fn break_signal_stuck(&mut self) {
+        let mut busy = vec![false; self.net.nodes.len()];
+        let mut best: Vec<Option<(f64, usize)>> = vec![None; self.net.nodes.len()];
+        for i in 0..self.veh.len() {
+            let v = &self.veh[i];
+            let (seg, _) = v.route[v.ri];
+            let SegKind::Approach { node, .. } = self.net.segs[seg].kind else {
+                continue;
+            };
+            if v.forced {
+                busy[node] = true;
+                continue;
+            }
+            let Some(ctl) = self.ctl[node].as_ref() else {
+                continue;
+            };
+            if !self.relief(node) {
+                continue;
+            }
+            let mv = self.vmove[i];
+            if self.rank[i] != 0
+                || mv == NONE
+                || v.wait_s < SIGNAL_STUCK_S
+                || ctl.aspect(mv) != Aspect::Green
+            {
+                continue;
+            }
+            if best[node].is_none_or(|(w, _)| v.wait_s > w) {
+                best[node] = Some((v.wait_s, i));
+            }
+        }
+        for node in 0..best.len() {
+            if !busy[node]
+                && let Some((_, i)) = best[node]
+            {
+                self.veh[i].forced = true;
+                self.stuck_total += 1;
+            }
+        }
+    }
+
     fn arm_of_seg(&self, seg: usize) -> usize {
         match self.net.segs[seg].kind {
             SegKind::Approach { arm, .. } => arm,
@@ -1402,6 +1460,7 @@ impl LabSim {
 
     /// 讓行檢查（空檔接受／先到先走）。回傳 (可以走, 實際最小空檔)。
     fn guard(&self, vi: usize, mv: usize, d: f64, sneak: bool) -> (bool, f64) {
+        let relief = self.relief(self.net.moves[mv].node);
         let tc_cap = if sneak { SNEAK_TC } else { INF };
         let v = &self.veh[vi];
         let m = &self.net.moves[mv];
@@ -1419,6 +1478,31 @@ impl LabSim {
         let mut ok = true;
         let mut min_gap = INF;
         let v_cross = self.net.segs[m.seg_cross].limit;
+        // 號誌路口的飢餓救濟：對方（我有優先、它要等我的空檔）的排頭車已經在綠燈裡等超過 STARVE_S、而且比我等得久，我先讓它。
+        // 飽和時對向直行車流不間斷，許可式左轉永遠等不到空檔（過飽和一小時 0 輛通過），整條車道與前方連接段跟著塞死。
+        // 只對「還在接近、還沒排到停止線」的車生效：兩邊的排頭車都在停止線時，仍照先到先走（t_front）排序，不會互相讓。
+        if let Some(s) = sig
+            && !self.at_line(vi)
+            && relief
+        {
+            for c in &m.confs {
+                if c.rel != Rel::Free || s.aspect(c.other) != Aspect::Green {
+                    continue;
+                }
+                let yields_to_me = self.net.moves[c.other]
+                    .confs
+                    .iter()
+                    .any(|x| x.other == mv && matches!(x.rel, Rel::Gap(_)));
+                if yields_to_me
+                    && self.on_move[c.other].iter().any(|&ui| {
+                        let u = &self.veh[ui];
+                        self.at_line(ui) && u.wait_s > STARVE_S && u.wait_s > v.wait_s
+                    })
+                {
+                    ok = false;
+                }
+            }
+        }
         for c in &m.confs {
             if c.rel == Rel::Free {
                 continue;
@@ -1452,15 +1536,39 @@ impl LabSim {
                     if du > LOOKAHEAD {
                         continue;
                     }
+                    // 合流的先到先走：對方排頭車已經等超過 STARVE_S、而且比我等得久，我先讓它（來車不能永遠擋住合流的排頭車）
+                    if matches!(c.rel, Rel::Fcfs)
+                        && relief
+                        && !self.at_line(vi)
+                        && self.at_line(ui)
+                        && u.wait_s > STARVE_S
+                        && u.wait_s > v.wait_s
+                    {
+                        ok = false;
+                        continue;
+                    }
                     // 停著的車：排在別人後面、或自己的閘門也關著，短時間不會到達（避免兩邊互等）
                     let stop_follower = self.rank[ui] > 0
                         && self.need_stop(self.net.moves[mv].node, self.arm_of_seg(us));
                     if u.v < 0.5 && ((u.last_closed && sig.is_none()) || stop_follower) {
                         continue;
                     }
+                    // 號誌路口：停著、而且排在別人後面的車，不會比排頭車更早到衝突點；排頭車自己會被檢查。
+                    // 不這樣算的話，過飽和時兩個進口道的排隊互相當成來車，全部卡在綠燈前（2026-12-17 中正路 200% 重現）
+                    if u.v < 0.5 && sig.is_some() && relief && self.rank[ui] > 0 {
+                        continue;
+                    }
                     // 死結時被放行的車：停著不動的來車不算（它們也在等別人，不會真的衝過來）；
                     // 還在動的來車與已經進到路口裡的車照常要讓
-                    if v.forced && u.v < 0.5 {
+                    // 號誌路口等超過 STARVE_S 的排頭車也一樣，但只對「穿越」的空檔衝突（Gap）：
+                    // 合流（先到先走）的兩邊若同時起步，會在同一條出口車道重疊
+                    if (v.forced
+                        || (sig.is_some()
+                            && v.wait_s > STARVE_S
+                            && matches!(c.rel, Rel::Gap(_))
+                            && relief))
+                        && u.v < 0.5
+                    {
                         continue;
                     }
                     // 搶尾：對向車若看到黃燈／紅燈而會停下（未承諾通過），就不算來車
@@ -1496,6 +1604,8 @@ impl LabSim {
                     Rel::Fcfs => {
                         if in_zone {
                             ok = false;
+                        } else if v.forced && u.v < 0.5 {
+                            // 被放行的車：停著不動的來車不算（它們也在互等）
                         } else if self.at_line(ui) {
                             if (u.t_front, u.id) < (v.t_front, v.id) {
                                 ok = false;
@@ -1638,9 +1748,21 @@ impl LabSim {
             && mv != NONE
             && self.net.moves[mv].turn == Turn::Left;
         // 不堵路口：出口段入口處沒有空間就不進去
+        // 路口淨空（號誌路口、飢餓救濟開著時）：已經在路口方框裡、要去同一條出口車道的車也要算進去，
+        // 出口段（含連接段）剩下的空間容不下它們加上我，綠燈也不進方框，停在停止線後
         let box_full = v.route.get(v.ri + 2).is_some_and(|&(es, _)| {
             self.by_seg[es].last().is_some_and(|&ui| {
-                self.veh[ui].pos - self.veh[ui].len < v.len + 1.0 && self.veh[ui].v < 2.0
+                let reserved = if matches!(nn.control, Control::Signal(_)) && self.relief(node) {
+                    nn.moves
+                        .iter()
+                        .filter(|&&m| self.net.moves[m].seg_out == es)
+                        .map(|&m| self.on_move[m].len())
+                        .sum::<usize>() as f64
+                } else {
+                    0.0
+                };
+                self.veh[ui].pos - self.veh[ui].len < v.len + 1.0 + reserved * (v.len + 1.5)
+                    && self.veh[ui].v < 2.0
             })
         });
         let closed = |min_gap: f64| Gate {
