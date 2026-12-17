@@ -200,7 +200,7 @@ pub struct LiveState {
     /// 路口實驗室是否開放（後台可關）；預設開放，舊版沒有這個欄位也當開放。
     #[serde(default = "default_true")]
     pub lab_open: bool,
-    /// 目前的倍速（1、2、4、8）。每一步仍是模擬的 1 秒，只是現實時間每 1000/k 毫秒走一步；
+    /// 目前的倍速（1、2、4、8、16、32）。每一步仍是模擬的 1 秒，只是現實時間每 1000/k 毫秒走一步；
     /// 燈號秒數、排隊、等待時間都是模擬秒，儀表板的動畫與「每秒」字樣要自己乘上這個倍數。
     #[serde(default = "crate::types::default_speed")]
     pub speed: u8,
@@ -271,7 +271,7 @@ pub struct ControllerHealth {
     pub uptime_s: u64,
     pub tick: u64,
     pub sse_clients: u32,
-    /// 目前的倍速（1、2、4、8）。
+    /// 目前的倍速（1、2、4、8、16、32）。
     #[serde(default = "crate::types::default_speed")]
     pub speed: u8,
 }
@@ -363,7 +363,7 @@ pub struct ScenarioRequest {
     pub scenario: Scenario,
 }
 
-/// `POST /api/control/speed` 的請求：只收 1、2、4、8，其餘回 400。
+/// `POST /api/control/speed` 的請求：只收 1、2、4、8、16、32，其餘回 400。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SpeedRequest {
     pub speed: u8,

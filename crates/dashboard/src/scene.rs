@@ -17,7 +17,7 @@ use signalforge_shared::geo::{
 use signalforge_shared::types::{Direction, SignalState};
 
 use crate::follow::{
-    AMBULANCE, BRAKE_ON, CAR, GO_FRAC, HARD_GAP, HARD_PITCH, START_TRIGGER, V_TURN, accel,
+    AMBULANCE, B_MAX, BRAKE_ON, CAR, GO_FRAC, HARD_GAP, HARD_PITCH, START_TRIGGER, V_TURN, accel,
     arrive_speed, react_first, react_follow, step_smooth,
 };
 use crate::world::{
@@ -55,6 +55,8 @@ const TRANSIT_TTL_S: f64 = 40.0;
 /// 連接段巡航速度的上下限（px/s）。
 /// 欠著的抵達最多等多久（秒）就改從遠端生車。
 const OWED_MAX_S: f64 = 6.0;
+/// 上游路口還有進連接段的車停在線前等燈時，欠著的抵達最多等多久（約一個完整紅燈）。
+const OWED_HELD_MAX_S: f64 = 80.0;
 /// 欠的抵達等超過這麼久還接不到，就不管換車道會不會貼到旁邊的車，硬接。
 const FORCE_ADOPT_S: f64 = 2.5;
 /// 連接段上的車過了後端抵達時刻這麼久還沒人接手、也沒有欠它的車位，就收掉。
@@ -848,8 +850,8 @@ impl Scene {
             })
         };
         let mut back_s = f64::NEG_INFINITY;
-        if !settle {
-            // 同車道已放行、還在車道上開的車後面才生新車（不然兩台疊在一起）
+        {
+            // 同車道已放行、還在車道上開的車（含被紅燈擋在停止線前的）後面才生新車（不然兩台疊在一起）
             let (ai, li) = (arm.index() as u32, lane as u32);
             let back = self
                 .movers
@@ -870,6 +872,11 @@ impl Scene {
             if back.is_finite() {
                 car.s = car.s.max(back + HARD_PITCH + 2.0);
                 back_s = back;
+            }
+            if settle {
+                car.s = car
+                    .s
+                    .max(tail.map_or(f64::NEG_INFINITY, |(t, _)| t + HARD_PITCH));
             }
         }
         // 遠端已經沒有空位（前面還有車擠著）：先不生，等前面的車開走再補
@@ -984,9 +991,29 @@ impl Scene {
         }
     }
 
+    /// 往下游路口 `down` 的連接段上，上游路口還有沒開出去的車（待放行的隊首、或放行了還沒進連接段的駛離車）。
+    fn link_cars_upstream(&self, down: Junction) -> bool {
+        let up = if down == Junction::W {
+            Junction::E
+        } else {
+            Junction::W
+        };
+        let fr = Frame::of(up);
+        self.lanes.iter().any(|l| {
+            l.j == up
+                && l.arm == Arm::Eb
+                && l.pending.iter().any(|p| enters_link(l.arm, fr.dest(p.dest)))
+        }) || self.movers.iter().any(|m| {
+            matches!(&m.mode, Mode::Depart { link: true, rot, .. } if *rot == (up == Junction::E))
+        })
+    }
+
     /// 欠著的抵達：連接段上的車開到了就接手；等超過 `OWED_MAX_S` 還沒有，才從遠端生一台。
     fn claim_owed(&mut self, dt: f64) {
         self.pass_through();
+        // 上游路口還有進連接段的車停在線前等燈：後端早就當它在連接段上了，下游欠的到達要等它，
+        // 不從遠端另生一台（不然它之後開到時沒人認領、被收掉）
+        let upstream_busy = [Junction::W, Junction::E].map(|d| self.link_cars_upstream(d));
         for ix in 0..self.lanes.len() {
             if self.lanes[ix].owed == 0 {
                 continue;
@@ -1000,7 +1027,12 @@ impl Scene {
                 .map_or(f64::NEG_INFINITY, |c| c.s);
             let adopted =
                 self.adopt_transit(j, target_y, self.lanes[ix].owed_age > FORCE_ADOPT_S, min_s);
-            if adopted.is_none() && self.lanes[ix].owed_age < OWED_MAX_S {
+            let wait_s = if upstream_busy[self.lanes[ix].j.index()] {
+                OWED_HELD_MAX_S
+            } else {
+                OWED_MAX_S
+            };
+            if adopted.is_none() && self.lanes[ix].owed_age < wait_s {
                 continue;
             }
             let (own_arm, lane) = (self.lanes[ix].own_arm, self.lanes[ix].lane);
@@ -1375,7 +1407,7 @@ impl Scene {
         };
         let obs = self.link_obstacles();
         let bodies: Vec<Body> = self.movers.iter().map(Body::of).collect();
-        match find_lead(i, &self.movers, &bodies, &obs) {
+        match find_lead(i, &self.movers, &bodies, &obs, &[]) {
             None => "無前車".into(),
             Some(l) if l.fixed => format!("牆 gap={:.1}", l.gap),
             Some(l) => {
@@ -1429,6 +1461,7 @@ impl Scene {
         let snap: Vec<Body> = self.movers.iter().map(Body::of).collect();
         let mut releases: Vec<usize> = Vec::new();
         let (move_since, link_full, now) = (self.move_since, self.link_full, self.time);
+        let live = self.live.as_ref();
         // 對向直行車（本地座標的 Eb 往 East）還在路口方框裡：左轉車最多再讓牠 `LEFT_YIELD_S` 秒
         let through_in_box = self.through_in_box();
         // 畫面上所有的救護車（接近中的、開過停止線的）：排隊車與新到的車要跟在它後面，不穿過去
@@ -1484,8 +1517,20 @@ impl Scene {
                     }
                 }
             }
+            // 隊首的車來不及在黃燈結束前進方框就先不放行（停在線前等下一輪綠燈）；
+            // 這段時間反應計時不走，號誌放行了才開始算
+            let line_ok = match (l.pending.front(), l.cars.front()) {
+                (Some(p), Some(c)) => line_gate(live, l.j, l.own_arm, p.dest, c),
+                // 後端放行了，畫面上這條車道還沒有車可以放（欠著的連接段來車還在路上）：反應計時也先不走
+                (Some(_), None) => false,
+                _ => true,
+            };
             for p in &mut l.pending {
-                p.age += dt;
+                if line_ok {
+                    p.age += dt;
+                } else {
+                    p.age = 0.0;
+                }
             }
             let mut prev: Option<(f64, f64)> = None;
             for (k, c) in l.cars.iter_mut().enumerate() {
@@ -1537,12 +1582,37 @@ impl Scene {
                             }
                         }
                     }
+                    // 同一條車道、已經放行卻還在停止位置後面開著（或被紅燈擋在線前）的駛離車：
+                    // 在彎道上直線偵測看不到，改用軌跡距離算它在車道上的位置，新到的排隊車要停在它後面
+                    for m in &self.movers {
+                        if let Mode::Depart {
+                            path, dist, rot, ..
+                        } = &m.mode
+                            && *rot == f.rot
+                            && path.key / 10_000 == l.arm.index() as u32
+                            && (path.key / 1000) % 10 == l.lane as u32
+                            && *dist < 0.0
+                            && !m.amb
+                        {
+                            let s_dep = SLOT0 - *dist;
+                            if s_dep < c.s {
+                                let g = c.s - s_dep - CAR_L;
+                                if mover.is_none_or(|(g0, _)| g < g0) {
+                                    mover = Some((g, c.v - m.v));
+                                }
+                            }
+                        }
+                    }
                     // 後端回報放行就起步：只等一小段反應時間，不再等前車讓出空間
                     // （之前等前車走出一個車位才放，每台要 3 秒以上，比後端的 2 秒放行間隔慢，
                     // 待放行越積越多，畫面就像卡住）。間距由 IDM 與硬性間距保證。
                     if let Some(p) = l.pending.front() {
                         // 已經預先起步（過了停車位）的車不必再等反應時間
-                        release = (p.age >= react_first(c.id) || c.s < SLOT0 - 1.0) && !yielding;
+                        release = (p.age >= react_first(c.id) || c.s < SLOT0 - 1.0)
+                            && !yielding
+                            // 來不及在黃燈結束前進方框就停在線前，等下一輪綠燈再走：
+                            // 後端早一點回報放行的車，畫面上不能在紅燈時才越線
+                            && line_ok;
                         // 左轉車（本地座標的 Wb 往 Surface）讓還在路口裡的對向直行車先走完，最多讓 LEFT_YIELD_S 秒
                         if release
                             && l.arm == Arm::Wb
@@ -1705,6 +1775,44 @@ impl Scene {
 
     /// 路口裡與連接段上的車：IDM 跟前車（同軌跡用軌跡距離，其餘用幾何前方偵測，
     /// 另沿自己的軌跡往前看幾個點，匯入時會讓給目標車道上的車）。
+    /// 駛離中的車 `i` 要不要被停止線擋住：回傳牆的距離（IDM 的 gap）；不用擋回 `None`。
+    /// 條件：車頭還沒過線、現在的號誌來不及讓它在黃燈結束前進方框、而且煞得住。
+    fn line_wall_gap(&self, i: usize) -> Option<f64> {
+        let c = &self.movers[i];
+        let Mode::Depart {
+            path, dist, rot, ..
+        } = &c.mode
+        else {
+            return None;
+        };
+        if c.amb {
+            return None;
+        }
+        let j = if *rot { Junction::E } else { Junction::W };
+        let fr = Frame::of(j);
+        let arm = fr.arm(Arm::from_index((path.key / 10_000) as usize)?);
+        let dest = fr.dest(c.dest);
+        let to_line = (SLOT0 - CAR_L / 2.0) - *dist;
+        let v = c.v;
+        if to_line > -0.5
+            && v * v / (2.0 * to_line.max(0.5)) <= B_MAX
+            && time_to_line(to_line + LINE_TO_BOX, v) + LINE_MARGIN_S
+                > line_time_left(self.live.as_ref(), j, arm, dest)
+        {
+            // IDM 停在牆前 s0（5 px）處：牆放在線後 4 px，車頭停在線前約 1 px
+            Some(to_line + 4.0)
+        } else {
+            None
+        }
+    }
+
+    /// 正被停止線擋著、停在線前等號誌的車：別的車併入同一條出口車道時不必等它。
+    fn held_flags(&self) -> Vec<bool> {
+        (0..self.movers.len())
+            .map(|i| self.line_wall_gap(i).is_some_and(|g| g < 12.0) && self.movers[i].v < 3.0)
+            .collect()
+    }
+
     fn update_movers(&mut self, dt: f64) {
         let n = self.movers.len();
         if n == 0 {
@@ -1724,12 +1832,59 @@ impl Scene {
         let amb_all = self.amb_bodies();
         obs_all.extend(amb_all.iter().copied());
         let ap_idx = amb_idx;
+        let held = self.held_flags();
+        // 被紅燈擋在停止線前的駛離車，後面有救護車開過來：像排隊車一樣讓在路邊，救護車才過得去
+        let pull: Vec<Option<(f64, f64)>> = (0..n)
+            .map(|i| {
+                let c = &self.movers[i];
+                let Mode::Depart {
+                    path, rot, dist, ..
+                } = &c.mode
+                else {
+                    return None;
+                };
+                if c.amb || !(held[i] || (c.v < 3.0 && *dist < 6.0 && *dist > -90.0)) {
+                    return None;
+                }
+                let arm = Arm::from_index((path.key / 10_000) as usize)?;
+                let lane = ((path.key / 1000) % 10) as usize;
+                let dir = pull_dir(arm, lane);
+                if dir == 0.0 {
+                    return None;
+                }
+                let me = bodies[i];
+                let (hx, hy) = (me.h.cos(), me.h.sin());
+                let coming = amb_all.iter().any(|o| {
+                    let (dx, dy) = (o.x - me.x, o.y - me.y);
+                    let a = dx * hx + dy * hy;
+                    let lat = (-dx * hy + dy * hx).abs();
+                    a < YIELD_PAST
+                        && -a < YIELD_RANGE
+                        && lat < world::LW
+                        && hx * o.h.cos() + hy * o.h.sin() > 0.7
+                });
+                if !coming {
+                    return None;
+                }
+                let f = Frame { rot: *rot };
+                let base = f.pt({
+                    let (x, y, _) = queue_xy(arm, lane_lat(arm, lane), SLOT0);
+                    (x, y)
+                });
+                let shifted = f.pt({
+                    let (x, y, _) =
+                        queue_xy(arm, lane_lat(arm, lane) + dir * (YIELD_PULL + 3.0), SLOT0);
+                    (x, y)
+                });
+                Some((shifted.0 - base.0, shifted.1 - base.1))
+            })
+            .collect();
         let leads: Vec<Option<Lead>> = (0..n)
             .map(|i| {
                 // 救護車不看連接段盡頭的牆（不等紅燈），但不穿過任何車：
                 // 路口裡與連接段上的車、排隊中的車都算前車，跟在後面
                 if self.movers[i].amb {
-                    let mut best = find_lead(i, &self.movers, &bodies, &[]);
+                    let mut best = find_lead(i, &self.movers, &bodies, &[], &[]);
                     let me = bodies[i];
                     let (hx, hy) = (me.h.cos(), me.h.sin());
                     // 從側面穿過救護車前方的車（朝向差很多，上面的同向偵測看不到）：停在它後面等它過去
@@ -1811,7 +1966,7 @@ impl Scene {
                     }
                     return best;
                 }
-                let mut lead = find_lead(i, &self.movers, &bodies, &obs);
+                let mut lead = find_lead(i, &self.movers, &bodies, &obs, &held);
                 if let Some(ab) = ap_body
                     && let Some((gap, _)) = amb_ahead(
                         bodies[i].x,
@@ -1855,6 +2010,20 @@ impl Scene {
                                 });
                             }
                         }
+                    }
+                }
+                // 停止線不是裝飾品：已放行但車頭還沒過線的車，來不及在黃燈結束前進方框就停在線前，
+                // 下一輪綠燈再走。煞不住（離線太近、速度太快）的才讓它過，那是黃燈的兩難區。
+                if let Some(gap) = self.line_wall_gap(i) {
+                    let wall = Lead {
+                        gap,
+                        v: 0.0,
+                        idx: i,
+                        fixed: false,
+                        exact: false,
+                    };
+                    if lead.is_none_or(|l| wall.gap < l.gap) {
+                        lead = Some(wall);
                     }
                 }
                 // 左轉車放行後還沒進方框：對向直行車還在方框裡就先停在方框外（虛擬的牆），
@@ -1971,7 +2140,11 @@ impl Scene {
             }
             c.note_acc(got_acc, dt);
             let k = (1.0 - 5.0 * dt).clamp(0.0, 1.0);
-            c.slip = (c.slip.0 * k, c.slip.1 * k);
+            let target = pull[i].unwrap_or((0.0, 0.0));
+            c.slip = (
+                target.0 + (c.slip.0 - target.0) * k,
+                target.1 + (c.slip.1 - target.1) * k,
+            );
             sync_pos(c);
         }
         // 強制不變式（兩輪，讓連鎖的前車先被修正）：淨間距不得小於 HARD_GAP
@@ -2178,6 +2351,76 @@ impl Scene {
     }
 }
 
+/// 控制器預設的黃燈秒數：畫面只拿它估「綠燈結束後還有幾秒可以過線」，不影響號誌本身。
+const YELLOW_S: f64 = 3.0;
+/// 預估過線時間的安全餘裕（秒）：估到的過線時刻要比黃燈結束早這麼多才放行或繼續開。
+const LINE_MARGIN_S: f64 = 1.0;
+/// 停止線到路口方框邊緣（px）：車頭進方框才算「進了路口」，黃燈結束前要進得去。
+const LINE_TO_BOX: f64 = 14.0;
+
+/// 路口 `j` 的動線 `(arm, dest)`（路口自己的來向與去向）現在還有幾秒可以通過停止線（模擬秒）：
+/// 綠燈（含救護車優先）還剩的秒數加一段黃燈；黃燈只剩黃燈的秒數；紅燈、全紅、行人時相是 0。
+/// 綠燈的剩餘秒數對智慧配時只是上限（會提早結束），所以號誌一變，這個值會立刻掉下來，車再依它停或走。
+/// 還沒收到狀態當成不限制，避免開機瞬間全場卡住。
+pub fn line_time_left(live: Option<&LiveState>, j: Junction, arm: Arm, dest: Dest) -> f64 {
+    let Some(st) = live else {
+        return f64::INFINITY;
+    };
+    let sig = st.intersection(j).signal;
+    match sig {
+        SignalState::Green { remaining, .. } | SignalState::Ambulance { remaining, .. } => {
+            if release_moves(j, st.layout, &sig).contains(arm, dest) {
+                f64::from(remaining) + YELLOW_S
+            } else {
+                0.0
+            }
+        }
+        SignalState::Yellow { phase, remaining } => {
+            if signalforge_shared::geo::phases(j, st.layout)
+                .get(usize::from(phase))
+                .is_some_and(|p| p.moves.contains(arm, dest))
+            {
+                f64::from(remaining)
+            } else {
+                0.0
+            }
+        }
+        SignalState::AllRed { .. } | SignalState::Pedestrian { .. } => {
+            // 真的控制器全紅與行人時相的放行遮罩一定是空的；遮罩有放行卻沒有倒數資訊
+            // （狀態不一致，例如只餵放行遮罩的單元測試）就信任遮罩
+            if st.intersection(j).release.contains(arm) {
+                f64::INFINITY
+            } else {
+                0.0
+            }
+        }
+    }
+}
+
+/// 隊首車 `c`（動線 `(arm, dest)`）現在可不可以放行：來得及在黃燈結束前車頭進方框（含起步反應時間與安全餘裕）。
+fn line_gate(live: Option<&LiveState>, j: Junction, arm: Arm, dest: Dest, c: &Car) -> bool {
+    let react = if c.s >= SLOT0 - 1.0 {
+        react_first(c.id)
+    } else {
+        0.0
+    };
+    time_to_line((c.s - CAR_L / 2.0).max(0.0) + LINE_TO_BOX, c.v) + react + LINE_MARGIN_S
+        <= line_time_left(live, j, arm, dest)
+}
+
+/// 車頭離停止線 `d`（px）、速度 `v`，照一般車輛的加速度加速到期望速度，多久會過線（秒）。
+pub fn time_to_line(d: f64, v: f64) -> f64 {
+    let d = d.max(0.0);
+    let (a, v0) = (CAR.a, CAR.v0);
+    let v = v.clamp(0.0, v0);
+    let d_acc = (v0 * v0 - v * v) / (2.0 * a);
+    if d <= d_acc {
+        ((v * v + 2.0 * a * d).sqrt() - v) / a
+    } else {
+        (v0 - v) / a + (d - d_acc) / v0
+    }
+}
+
 /// 行人的步行速度（世界座標 px／模擬秒）：走完一整條斑馬線（人行道到人行道）約 6–8 秒。
 const PED_SPEED: f64 = 16.0;
 /// 通行剩下的秒數要比走完一條線多出這麼多，才放新的行人（號誌倒數是整數秒，留一秒的餘裕）。
@@ -2333,7 +2576,13 @@ fn merge_start(a: &Path, b: &Path) -> (f64, f64) {
 ///
 /// 不同軌跡的車在路口中間交會時互不讓行：那是後端在算的交織衝突，畫面只負責演出，
 /// 不能因為「等別條路的車」而停在路口裡。
-fn find_lead(i: usize, movers: &[Car], bodies: &[Body], obs: &[Body]) -> Option<Lead> {
+fn find_lead(
+    i: usize,
+    movers: &[Car],
+    bodies: &[Body],
+    obs: &[Body],
+    held: &[bool],
+) -> Option<Lead> {
     let c = &movers[i];
     let me = bodies[i];
     let (hx, hy) = (me.h.cos(), me.h.sin());
@@ -2404,6 +2653,7 @@ fn find_lead(i: usize, movers: &[Car], bodies: &[Body], obs: &[Body]) -> Option<
                 let near = *d1 > m1 - MERGE_ZONE && *d2 > m2 - MERGE_ZONE;
                 if near
                     && euclid < MERGE_RANGE
+                    && !held.get(j).copied().unwrap_or(false)
                     && (rem2 < rem1 || (rem2 == rem1 && movers[j].seq < c.seq))
                 {
                     consider(
@@ -2416,6 +2666,32 @@ fn find_lead(i: usize, movers: &[Car], bodies: &[Body], obs: &[Body]) -> Option<
                 }
                 continue;
             }
+        }
+        // 同一個來向、同一條車道、還在停止線前面接近中的兩台駛離車（去向不同所以軌跡不同，
+        // 但停止線前那一段是同一條路）：依軌跡距離排先後，不看朝向（下匝道的彎道上朝向差很多）
+        if let (
+            Mode::Depart {
+                path: p1,
+                dist: d1,
+                rot: r1,
+                ..
+            },
+            Mode::Depart {
+                path: p2,
+                dist: d2,
+                rot: r2,
+                ..
+            },
+        ) = (&c.mode, &movers[j].mode)
+            && r1 == r2
+            && p1.key / 1000 == p2.key / 1000
+            && !Rc::ptr_eq(p1, p2)
+            && *d1 < SLOT0 + CAR_L
+            && d2 > d1
+        {
+            let euclid = (o.x - me.x).hypot(o.y - me.y);
+            consider((d2 - d1 - CAR_L).min(euclid - CAR_L), o, j, false, true);
+            continue;
         }
         let (dx, dy) = (o.x - me.x, o.y - me.y);
         let a = dx * hx + dy * hy;
@@ -2543,7 +2819,8 @@ pub mod tests {
             passed: 0,
             total_wait_s: 0,
             max_queue: 0,
-            release: ArmSet::EMPTY,
+            // 單元測試只餵放行回報，不管號誌：放行遮罩全開，停止線的閘門就不擋
+            release: ArmSet::from_arms(&Arm::ALL),
             ped_hold_s: 0,
             ramp_capacity_per_lane: 18,
             ramp_overflow: 0,

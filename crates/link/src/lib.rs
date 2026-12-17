@@ -11,4 +11,5 @@
 pub mod coap;
 pub mod dtls;
 pub mod inspect;
+pub mod pacer;
 pub mod telemetry;

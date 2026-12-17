@@ -861,16 +861,16 @@ mod tests {
         }));
         let shared = stats.clone();
         let task = tokio::spawn(async move {
-            let new_interval = |speed: u8| {
-                let period = speed_period(speed);
-                let mut i = tokio::time::interval_at(tokio::time::Instant::now() + period, period);
-                i.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-                i
-            };
             let mut speed = 1u8;
-            let mut interval = new_interval(speed);
+            let mut pacer = signalforge_link::pacer::Pacer::new(speed_period(speed));
+            let mut owed = 0u32;
             loop {
-                interval.tick().await;
+                if owed == 0 {
+                    tokio::time::sleep_until(pacer.next_at()).await;
+                    owed = pacer.due(tokio::time::Instant::now());
+                    continue;
+                }
+                owed -= 1;
                 let started = Instant::now();
                 let out = sensor.node.tick(now_ms());
                 let mut report = out.report;
@@ -908,7 +908,8 @@ mod tests {
                 drop(st);
                 if ack.speed != speed {
                     speed = ack.speed;
-                    interval = new_interval(speed);
+                    pacer = signalforge_link::pacer::Pacer::new(speed_period(speed));
+                    owed = 0;
                 }
             }
         });
@@ -999,17 +1000,18 @@ mod tests {
         task.abort();
     }
 
-    #[tokio::test]
-    async fn 倍速_八倍時上報不逾期_量每步耗時() {
+    /// 在倍速 `k` 下量 8 現實秒：感知層與引擎都要走到理想步數的 97% 以上（不丟步、不積壓），
+    /// 上報幾乎不逾期。數字印出來，報告用。
+    async fn 量倍速(k: u8, port: u32) {
         let rig = start_controller().await;
-        let sensor = FakeSensor::connect(&rig, 5152).await;
+        let sensor = FakeSensor::connect(&rig, port).await;
         let (stats, task) = spawn_paced_sensor(sensor);
         rig.engine
-            .control(Control::SetSpeed(8))
+            .control(Control::SetSpeed(k))
             .await
             .unwrap()
             .unwrap();
-        wait_sensor_speed(&stats, 8).await;
+        wait_sensor_speed(&stats, k).await;
         // 暖機一秒再量
         tokio::time::sleep(Duration::from_secs(1)).await;
         let (before, late_before) = {
@@ -1026,24 +1028,45 @@ mod tests {
             rtt.sort_unstable();
             (us, rtt, st.late - late_before)
         };
+        let ideal = window.as_secs() * u64::from(k);
         let pct = |v: &[u32], p: f64| v[((v.len() - 1) as f64 * p) as usize];
         println!(
-            "8× {} 秒：感知層 {steps} 步（理想 {}）、引擎 {ticks} tick、逾期 {late} 步（期限 {:?}）；\
+            "{k}× {} 秒：感知層 {steps} 步（理想 {ideal}）、引擎 {ticks} tick、逾期 {late} 步（期限 {:?}）；\
              每步耗時 中位 {} µs、p95 {} µs、最大 {} µs；CoAP 往返 中位 {} µs、p95 {} µs",
             window.as_secs(),
-            window.as_secs() * 8,
-            deadline_of(8),
+            deadline_of(k),
             pct(&us, 0.5),
             pct(&us, 0.95),
             us.last().unwrap(),
             pct(&rtt, 0.5),
             pct(&rtt, 0.95),
         );
-        // 容忍排程抖動，但 8 秒內要走到 64 步的九成以上，且幾乎沒有逾期
-        assert!(steps >= 57, "8× 8 秒只走了 {steps} 步（理想 64）");
-        assert!(ticks >= 57, "引擎 8 秒只走了 {ticks} tick（理想 64）");
-        assert_eq!(late, 0, "8× 下有 {late} 筆上報逾期");
+        let floor = ideal * 97 / 100;
+        assert!(steps >= floor, "{k}× 8 秒只走了 {steps} 步（理想 {ideal}）");
+        assert!(
+            ticks >= floor,
+            "引擎 8 秒只走了 {ticks} tick（理想 {ideal}）"
+        );
+        assert!(
+            late <= ideal / 100,
+            "{k}× 下有 {late} 筆上報逾期（理想 {ideal} 步）"
+        );
         assert!(rig.engine.snapshot().await.unwrap().state.sensor.online);
         task.abort();
+    }
+
+    #[tokio::test]
+    async fn 倍速_八倍時上報不逾期_量每步耗時() {
+        量倍速(8, 5152).await;
+    }
+
+    #[tokio::test]
+    async fn 倍速_十六倍時不丟步() {
+        量倍速(16, 5153).await;
+    }
+
+    #[tokio::test]
+    async fn 倍速_三十二倍時不丟步() {
+        量倍速(32, 5154).await;
     }
 }

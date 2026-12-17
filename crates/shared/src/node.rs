@@ -233,6 +233,7 @@ impl SensorNode {
             ramp_storage_per_lane_after: clamp_u16(c.ramp_storage_per_lane_after),
             ambulance_approach_s: small(c.ambulance_approach_s),
             pi: None,
+            max_speed: Some(crate::types::MAX_SPEED),
             proto_ver: PROTO_VER,
         }
     }

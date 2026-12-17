@@ -386,7 +386,7 @@ pub struct ReportAck {
     pub signals: [JunctionSignal; 2],
     #[n(4)]
     pub commands: Vec<DownCommand>,
-    /// 目前要的倍速（1、2、4、8）。每筆回應都帶，感知層重連後自然對齊。
+    /// 目前要的倍速（1、2、4、8、16、32）。每筆回應都帶，感知層重連後自然對齊。
     /// 同版本內往後加的欄位：舊版回應沒有它，解碼時補成 1；非法值也當 1（見 [`decode_ack`]）。
     #[n(5)]
     #[cbor(default)]
@@ -481,6 +481,11 @@ pub struct HealthReport {
     #[n(14)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pi: Option<PiHealth>,
+    /// 這一版感知層認得的最高倍速。同協定版本內新增的選用欄位：舊版感知層沒有它，
+    /// controller 就當它最高只到 [`crate::types::LEGACY_MAX_SPEED`]，不讓使用者切到它會悄悄當成 1× 的倍速。
+    #[n(18)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_speed: Option<u8>,
     #[n(23)]
     pub proto_ver: u8,
 }
@@ -727,6 +732,7 @@ mod tests {
             ramp_storage_per_lane_after: 18,
             ambulance_approach_s: 8,
             pi: None,
+            max_speed: Some(crate::types::MAX_SPEED),
             proto_ver: PROTO_VER,
         };
         assert_eq!(decode_health(&to_vec(&h)).unwrap(), h);
@@ -784,7 +790,7 @@ mod tests {
     }
 
     #[test]
-    fn 倍速欄位_四種合法值編解碼來回一致() {
+    fn 倍速欄位_所有合法值編解碼來回一致() {
         for k in crate::types::SPEEDS {
             let mut ack = sample_ack();
             ack.speed = k;
@@ -812,7 +818,7 @@ mod tests {
 
     #[test]
     fn 倍速欄位_非法值一律當一倍() {
-        for bad in [0u8, 3, 5, 6, 7, 9, 16, 100, 255] {
+        for bad in [0u8, 3, 5, 6, 7, 9, 10, 15, 17, 31, 33, 64, 100, 255] {
             let mut ack = sample_ack();
             ack.speed = bad;
             assert_eq!(decode_ack(&to_vec(&ack)).unwrap().speed, 1, "收到 {bad}");
@@ -826,6 +832,8 @@ mod tests {
         assert_eq!(speed_period(2), Duration::from_millis(500));
         assert_eq!(speed_period(4), Duration::from_millis(250));
         assert_eq!(speed_period(8), Duration::from_millis(125));
+        assert_eq!(speed_period(16), Duration::from_micros(62_500));
+        assert_eq!(speed_period(32), Duration::from_micros(31_250));
         assert_eq!(speed_period(3), Duration::from_millis(1000), "非法值當 1×");
         assert_eq!(normalize_speed(0), 1);
     }
@@ -1208,6 +1216,7 @@ mod tests {
             ramp_storage_per_lane_after: u16::MAX,
             ambulance_approach_s: u8::MAX,
             pi: None,
+            max_speed: Some(crate::types::MAX_SPEED),
             proto_ver: PROTO_VER,
         }
     }
