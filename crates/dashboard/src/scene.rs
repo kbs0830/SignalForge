@@ -430,6 +430,8 @@ pub struct Stats {
     pub amb_faded: u64,
     /// 一般車在方框裡靜止超過上限而淡出收掉的台數（正常為 0）。
     pub stuck_faded: u64,
+    /// 最後防線：車道群的車比車道放得下的多、或開過停止線後被卡住，淡出收掉的台數（正常為 0）。
+    pub capped: u64,
     /// 救護車在方框裡靜止超過 `AMB_FORCE_S`、啟動「不再等側向車」的次數（正常為 0，不是 0 代表還有互等）。
     pub amb_pushed: u64,
     /// 後端已無救護車、畫面殘留超過 `RESID_FORCE_S`、啟動強制開走的次數（正常為 0）。
@@ -515,6 +517,10 @@ const RESID_FADE_S: f64 = 40.0;
 const BOX_STILL_FADE_S: f64 = 15.0;
 /// 淡出需要的秒數。
 const FADE_S: f64 = 1.2;
+/// 線前的駛離車超出新車出生點（車道盡頭、畫面之外）多少 px 才收掉（兩個車位）。
+const CAP_SLACK_S: f64 = 2.0 * PITCH;
+/// 駛離車開過停止線後（不在方框裡、不往連接段）靜止超過這麼久：淡出。正常等行人、等前車最長約 15 秒。
+const EXIT_STILL_FADE_S: f64 = 30.0;
 
 pub struct Scene {
     pub lanes: Vec<Lane>,
@@ -1979,6 +1985,41 @@ impl Scene {
             .collect()
     }
 
+    /// 最後防線：已放行、還沒過停止線的駛離車，位置不能超出新車出生點（車道盡頭、畫面之外）再多兩個車位。
+    /// 超出的（離停止線最遠的那幾台）淡出收掉：它們本來就在車道盡頭、畫面邊緣之外，不是在眼前憑空消失。
+    ///
+    /// 正常情況不會觸發（後端放行的台數畫面追得上）。觸發代表畫面的放行追不上後端、駛離車一路往後堆
+    /// （不然會堆到畫面邊緣之外、越積越多、拖慢幀率）；次數記在 `Stats::capped`，矩陣與長跑測試要求有上限。
+    /// 另外：駛離車開過停止線後（不在方框裡、也不是往連接段）靜止超過 `EXIT_STILL_FADE_S` 秒，
+    /// 也淡出收掉（出口被卡住的保險，同樣記在 `capped`）。
+    fn cap_waiting_departers(&mut self) {
+        let mut kill: Vec<usize> = Vec::new();
+        for (i, c) in self.movers.iter().enumerate() {
+            if c.amb || c.fade > 0.0 {
+                continue;
+            }
+            let Mode::Depart {
+                path, dist, link, ..
+            } = &c.mode
+            else {
+                continue;
+            };
+            let over_end = Arm::from_index((path.key / 10_000) as usize)
+                .is_some_and(|arm| SLOT0 - *dist > world::spawn_s(arm) + CAP_SLACK_S);
+            let stuck_exit = !*link
+                && *dist > SLOT0 + CAR_L
+                && c.still_s > EXIT_STILL_FADE_S
+                && !Self::in_any_box(c);
+            if over_end || stuck_exit {
+                kill.push(i);
+            }
+        }
+        for i in kill {
+            self.movers[i].fade = 1e-6;
+            self.stats.capped += 1;
+        }
+    }
+
     fn update_movers(&mut self, dt: f64) {
         let n = self.movers.len();
         if n == 0 {
@@ -2419,6 +2460,7 @@ impl Scene {
             }
         }
         self.stats.amb_pushed += pushed;
+        self.cap_waiting_departers();
         // 強制不變式（兩輪，讓連鎖的前車先被修正）：淨間距不得小於 HARD_GAP
         for _ in 0..2 {
             for (i, l) in leads.iter().enumerate() {
@@ -3005,7 +3047,11 @@ fn find_lead(
         ) = (&c.mode, &movers[j].mode)
             && r1 == r2
         {
-            let (e1, e2) = (p1.at(p1.len), p2.at(p2.len));
+            // 終點就是折線的最後一個點（`at(len)` 要二分搜尋，這個迴圈是 O(車數²)，不能每對車都算一次）
+            let (e1, e2) = (
+                p1.pts.last().copied().unwrap_or_default(),
+                p2.pts.last().copied().unwrap_or_default(),
+            );
             if (e1.0 - e2.0).hypot(e1.1 - e2.1) < 1.5 {
                 let (rem1, rem2) = (p1.len - d1, p2.len - d2);
                 let euclid = (o.x - me.x).hypot(o.y - me.y);

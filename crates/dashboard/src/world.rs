@@ -491,14 +491,22 @@ pub fn build_path(arm: Arm, lane: usize, dest: Dest, after: bool) -> Path {
                 Dest::Surface | Dest::OnRamp => {
                     b.line((xa, BOX_T));
                     let on_ramp = dest == Dest::OnRamp;
+                    // 出口車道的順序要和進口車道一致（不交叉）：Frontage 的車道 0 在最東側（x 最大），
+                    // 要接到最東側的上匝道車道（ONR_X 的第 2 條），車道 1 接內側那條。
+                    // 順序反了，兩條軌跡在方框中央交叉，兩邊的車互相當前車、越積越多
                     let xe = if on_ramp {
-                        ONR_X[lane.min(1)]
+                        ONR_X[1 - lane.min(1)]
                     } else {
                         SURF_X[lane.min(2)]
                     };
                     b.cubic((xa, ROAD_Y), (xe, ROAD_Y), (xe, BOX_B + 18.0));
                     if on_ramp {
-                        b.cubic((xe, 690.0), (566.0, 770.0), (572.0, 900.0));
+                        // 上匝道的路面（`draw::paint_roads`）是一條 34 px 寬、兩車道的帶子，中心線從
+                        // (XW + 23, BOX_B + 50) 彎向 (572, 910)。兩條車道各自離中心線 ±7 px，一路平行開出畫面，
+                        // 不併成同一個終點：併成一點的話，兩條車道的車在畫面裡要拉鍊式交替通過，
+                        // 一條車道的流量追不上後端兩條車道同時放行，線前的車越積越多
+                        let side = xe - (XW + 23.0);
+                        b.cubic((xe, 690.0), (566.0 + side, 770.0), (572.0 + side, 900.0));
                     } else {
                         b.line((xe, 900.0));
                     }
@@ -667,6 +675,55 @@ mod tests {
         let (x, y, h) = p.at_ext(-23.0);
         assert!((x - x0).abs() < 1e-9 && ((y0 - y) - 23.0).abs() < 1e-9 && h == h0);
         assert_eq!(p.at_ext(5.0), p.at(5.0));
+    }
+
+    /// 同一個來向、同時往同一個去向的不同車道，軌跡不可以互相交叉（交叉的兩條軌跡上，兩邊的車會互當前車，
+    /// 車越積越多）。檢查兩條軌跡在每個軌跡距離上的橫向順序一致。
+    #[test]
+    fn 同來向同去向的軌跡不交叉() {
+        for j in [Junction::W, Junction::E] {
+            for arm in Arm::ALL {
+                for after in [false, true] {
+                    for dest in [Dest::Surface, Dest::OnRamp, Dest::East, Dest::West] {
+                        let lanes: Vec<usize> = (0..lane_count(j, arm))
+                            .filter(|&l| lane_dests(j, arm)[l].contains(&dest))
+                            .collect();
+                        for w in lanes.windows(2) {
+                            let (pa, pb) = (
+                                build_path(arm, w[0], dest, after),
+                                build_path(arm, w[1], dest, after),
+                            );
+                            // 前半段（還沒併到同一個出口之前）：以車道線的橫向位置排序，順序不可翻轉
+                            let side0 = lane_lat(arm, w[0]) - lane_lat(arm, w[1]);
+                            let n = (pa.len.min(pb.len) * 0.45 / 2.0) as usize;
+                            for k in 0..=n {
+                                let d = k as f64 * 2.0;
+                                let (xa, ya, _) = pa.at(d);
+                                let (xb, yb, _) = pb.at(d);
+                                // 只比較軌跡在直線南北向（Frontage、OffRamp）時的 x；東西向來向比 y
+                                let side = if matches!(arm, Arm::Frontage | Arm::OffRamp) {
+                                    xa - xb
+                                } else {
+                                    ya - yb
+                                };
+                                let sign_ok = if matches!(arm, Arm::Frontage | Arm::OffRamp)
+                                    || side0 != 0.0
+                                {
+                                    side * side0 >= -0.5
+                                } else {
+                                    true
+                                };
+                                assert!(
+                                    sign_ok,
+                                    "{j:?} {arm:?} 車道 {} 與 {} 去 {dest:?}（改善後={after}）在軌跡距離 {d} 交叉",
+                                    w[0], w[1]
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     #[test]
