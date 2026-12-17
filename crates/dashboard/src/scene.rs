@@ -1628,6 +1628,20 @@ impl Scene {
     fn update_queues(&mut self, dt: f64) {
         let lat_ease = 1.0 - (-5.0 * dt).exp();
         let snap: Vec<Body> = self.movers.iter().map(Body::of).collect();
+        // 駛離中的車從哪個來向的哪條車道出來：隊首車找前車時，同一來向「別條車道」的駛離車不算前車。
+        // 下匝道的彎道上，鄰車道那排停著的車（紅燈停在線前）對隊首車的垂直距離會縮到小於車寬，
+        // 被誤認成自己車道的前車，整條車道的隊首車就停在原地不往前補（前面空一大段，後端這條車道其實沒幾台）。
+        // 同車道已放行還在車道上的車另有一段專門處理（用軌跡距離），不受影響
+        let other_lane: Vec<Option<(bool, u32, u32)>> = self
+            .movers
+            .iter()
+            .map(|m| match &m.mode {
+                Mode::Depart { path, rot, .. } => {
+                    Some((*rot, path.key / 10_000, (path.key / 1000) % 10))
+                }
+                _ => None,
+            })
+            .collect();
         let mut releases: Vec<usize> = Vec::new();
         let (move_since, link_full, now) = (self.move_since, self.link_full, self.time);
         let live = self.live.as_ref();
@@ -1716,7 +1730,13 @@ impl Scene {
                     // 路口裡剛開走的前車
                     let (hx, hy) = (c.heading.cos(), c.heading.sin());
                     let mut mover: Option<(f64, f64)> = None;
-                    for o in &snap {
+                    for (oi, o) in snap.iter().enumerate() {
+                        // 同一來向別條車道的駛離車不算前車（見 `other_lane`）
+                        if other_lane[oi].is_some_and(|(r, a, ln)| {
+                            r == f.rot && a == l.arm.index() as u32 && ln != l.lane as u32
+                        }) {
+                            continue;
+                        }
                         let (dx, dy) = (o.x - c.x, o.y - c.y);
                         let a = dx * hx + dy * hy;
                         let lat = (-dx * hy + dy * hx).abs();
