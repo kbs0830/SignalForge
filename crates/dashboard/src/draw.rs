@@ -811,7 +811,7 @@ fn paint_viaduct(ctx: &CanvasRenderingContext2d, scale: f64) {
 // ---------------------------------------------------------------- 動態層
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Lamp {
+pub enum Lamp {
     Red,
     Yellow,
     Green,
@@ -819,7 +819,16 @@ enum Lamp {
 }
 
 /// 一個燈頭現在的燈色（燈頭定義與顏色都由 `shared::geo` 決定，這裡只轉成畫圖用的 `Lamp`）。
-fn head_lamp(j: Junction, layout: Layout, h: &HeadDef, inter: &IntersectionState) -> Lamp {
+pub fn head_lamp(j: Junction, layout: Layout, h: &HeadDef, inter: &IntersectionState) -> Lamp {
+    // 行人觸動（改善後）：W 的下匝道、平面側車道右轉往中正一路的動線暫停，它專用的右轉箭頭燈要顯示紅燈，
+    // 不能照時相亮綠（後端那段時間不放行這兩條動線）
+    if j == Junction::W
+        && inter.ped_hold_s > 0
+        && h.kind == HeadKind::RightArrow
+        && matches!(h.arm, Arm::Frontage | Arm::OffRamp)
+    {
+        return Lamp::Red;
+    }
     match head_aspect(j, layout, h, &inter.signal) {
         HeadAspect::Green if matches!(inter.signal, SignalState::Ambulance { .. }) => Lamp::Amb,
         HeadAspect::Green => Lamp::Green,
