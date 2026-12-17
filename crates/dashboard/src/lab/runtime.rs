@@ -16,7 +16,7 @@ use signalforge_shared::lab::params::DT;
 use super::form::SpecForm;
 use super::gap::Tally;
 use super::motion::{DrawVeh, Motion, NodeGeo};
-use super::pairs::{self, DEFAULT_PRESET, Focus, LIVE_SEED, Peak, Side};
+use super::pairs::{self, DEFAULT_PRESET, Focus, LIVE_SEED, Peak, Side, pct_factor};
 use super::raf;
 use super::render::{Dynamic, FLASH_MS, Flash, Present, RScene, conflict_spot};
 use crate::anim::perf_now;
@@ -56,6 +56,8 @@ pub struct LabRt {
     fps: FpsMeter,
     last_ts: Option<f64>,
     last_live: f64,
+    /// 上一次結算時的 (真實時間 ms, 模擬時間 s)，算「實際推進幾倍速」用；暫停或重來就清掉。
+    eff_ref: Option<(f64, f64)>,
 }
 
 impl LabRt {
@@ -69,6 +71,7 @@ impl LabRt {
             fps: FpsMeter::default(),
             last_ts: None,
             last_live: 0.0,
+            eff_ref: None,
         }
     }
 
@@ -78,6 +81,7 @@ impl LabRt {
         self.draw_ms = FrameStats::default();
         self.fps.restart();
         self.last_live = 0.0;
+        self.eff_ref = None;
     }
 }
 
@@ -185,11 +189,20 @@ pub struct Live {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct PerfLine {
+    /// 這一段時間模擬時間實際前進的倍數（模擬秒 ÷ 真實秒）；暫停或剛開始量時沒有。
+    pub eff_speed: Option<f64>,
     pub fps: Option<f64>,
     pub frame: FrameSummary,
     pub step_p50: f64,
     pub draw_p50: f64,
     pub speed: f64,
+}
+
+/// 實際推進的倍速：兩次結算之間，模擬時間前進多少、真實時間過了多少。
+/// 每幀真實時間最多算 `MAX_REAL_DT`，所以裝置算不過來（幀率低於 10 fps）時，這個數字會低於按鈕上的倍速。
+pub fn effective_speed(prev: (f64, f64), now: (f64, f64)) -> Option<f64> {
+    let real_s = (now.0 - prev.0) / 1000.0;
+    (real_s > 0.05).then(|| ((now.1 - prev.1) / real_s).max(0.0))
 }
 
 /// 兩側的名牌與是否可以直接比。
@@ -210,7 +223,8 @@ pub struct SimCtl {
     pub preset: RwSignal<&'static str>,
     pub pick_a: RwSignal<String>,
     pub pick_b: RwSignal<String>,
-    pub peak: RwSignal<Peak>,
+    /// 車流量（百分比，100＝模板的流量）；離峰／平常／尖峰三顆鈕只是把它設成 50／100／130。
+    pub flow_pct: RwSignal<u32>,
     pub form: RwSignal<SpecForm>,
     pub speed: RwSignal<f64>,
     pub paused: RwSignal<bool>,
@@ -231,7 +245,7 @@ impl SimCtl {
             preset: RwSignal::new(DEFAULT_PRESET),
             pick_a: RwSignal::new("simple_cross".to_string()),
             pick_b: RwSignal::new("cross".to_string()),
-            peak: RwSignal::new(Peak::Normal),
+            flow_pct: RwSignal::new(Peak::Normal.pct()),
             form: RwSignal::new(SpecForm::default()),
             speed: RwSignal::new(1.0),
             paused: RwSignal::new(false),
@@ -280,7 +294,7 @@ impl SimCtl {
 
     /// 用目前的車流倍率重建兩側的模擬（兩邊同種子、同倍率），時間歸零。
     pub fn reload(self) {
-        let k = self.peak.get_untracked().factor();
+        let k = pct_factor(self.flow_pct.get_untracked());
         let mut err: Option<String> = None;
         let mut titles = Titles::default();
         self.rt.update_value(|r| {
@@ -355,6 +369,7 @@ impl SimCtl {
             if raw > 1.0 {
                 // 分頁在背景之後回來，重新起算
                 r.fps.restart();
+                r.eff_ref = None;
             }
             let dt = raw.clamp(0.0, MAX_REAL_DT);
 
@@ -398,6 +413,9 @@ impl SimCtl {
                 r.frames.push(s2 - t0);
             }
 
+            if paused {
+                r.eff_ref = None;
+            }
             if ts - r.last_live >= LIVE_EVERY_MS
                 && let (Some(a), Some(b)) = (r.sides[0].as_ref(), r.sides[1].as_ref())
                 && let (Some(fa), Some(fb)) = (a.frame.as_ref(), b.frame.as_ref())
@@ -425,7 +443,10 @@ impl SimCtl {
                     a: side(a, fa),
                     b: side(b, fb),
                 };
+                let eff_speed = r.eff_ref.and_then(|prev| effective_speed(prev, (ts, fa.t)));
+                r.eff_ref = (!paused).then_some((ts, fa.t));
                 let perf = r.frames.summary().map(|frame| PerfLine {
+                    eff_speed,
                     fps: fps.map(|f| f.median_fps),
                     frame,
                     step_p50: r.step_ms.summary().map_or(0.0, |s| s.p50_ms),
@@ -477,7 +498,10 @@ mod tests {
             assert!((sa.snapshot().t - sb.snapshot().t).abs() < 1e-9);
             sa.metrics().spawned
         };
-        let (off, peak) = (run(Peak::Off.factor()), run(Peak::Rush.factor()));
+        let (off, peak) = (
+            run(pct_factor(Peak::Off.pct())),
+            run(pct_factor(Peak::Rush.pct())),
+        );
         assert!(peak > off, "尖峰 {peak} 離峰 {off}");
     }
 
@@ -522,6 +546,74 @@ mod tests {
             let frac = (one.req_t - one.sim.time()) / DT;
             assert!((0.0..1.0 + 1e-6).contains(&frac), "{id} frac={frac}");
         }
+    }
+
+    /// 32× 時每幀前進量：真實幀間隔最多 `MAX_REAL_DT`（0.1 s）× 32 ＝ 3.2 模擬秒（32 步），
+    /// 分段前進（補間）的結果仍與直接前進逐位相同；每幀前進的步數不超過 32，所以裝置算不過來時是「幀變慢」，
+    /// 不是偷偷少算（模擬時間永遠等於累計的真實時間 × 倍速）。
+    #[test]
+    fn 三十二倍速每幀前進量正確且結果相同() {
+        assert_eq!((MAX_REAL_DT * 32.0 / DT).round() as u32, 32);
+        for id in ["left_lane", "moto", super::super::wide::PRESET_ID] {
+            let (a, _) = build_preset(id).unwrap();
+            let sim = LabSim::new(&a.map, &a.demand, LIVE_SEED).unwrap();
+            let scene = RScene::new(&a.demand, sim.layout());
+            let nodes = scene.node_geos();
+            let mut one = One {
+                sim,
+                scene,
+                frame: None,
+                prev: Vec::new(),
+                req_t: 0.0,
+                motion: Motion::default(),
+                nodes,
+                flashes: Vec::new(),
+                last_conflicts: 0,
+                now_ms: 0.0,
+            };
+            let mut plain = LabSim::new(&a.map, &a.demand, LIVE_SEED).unwrap();
+            // 60 fps、30 fps、被壓到 10 fps（超過上限被截成 0.1 s）的真實幀間隔 × 32，加不整除 0.1 的零頭
+            let advs = [
+                0.016_67 * 32.0,
+                0.033_33 * 32.0,
+                MAX_REAL_DT * 32.0,
+                0.0071 * 32.0,
+                0.0499 * 32.0,
+            ];
+            let mut total = 0.0;
+            for k in 0..300 {
+                let adv = advs[k % advs.len()];
+                total += adv;
+                one.advance(adv);
+                plain.step(adv);
+                assert!(
+                    (one.sim.time() - plain.time()).abs() < 1e-12,
+                    "{id} 第 {k} 幀"
+                );
+                // 模擬時間不會落後累計要求超過一步（沒有偷偷少算）
+                assert!(
+                    (total - one.sim.time()).abs() < DT + 1e-9,
+                    "{id} 第 {k} 幀：要求 {total} 實際 {}",
+                    one.sim.time()
+                );
+                if k % 100 == 99 {
+                    assert_eq!(one.sim.snapshot(), plain.snapshot(), "{id} 第 {k} 幀");
+                    assert_eq!(one.sim.metrics(), plain.metrics(), "{id} 第 {k} 幀");
+                }
+            }
+            let frac = (one.req_t - one.sim.time()) / DT;
+            assert!((0.0..1.0 + 1e-6).contains(&frac), "{id} frac={frac}");
+        }
+    }
+
+    #[test]
+    fn 實際倍速由模擬時間除以真實時間() {
+        // 真實 1 秒、模擬前進 32 秒 ＝ 32×；算不過來時（每幀被截成 0.1 s）低於按鈕上的倍速
+        assert_eq!(effective_speed((1000.0, 10.0), (2000.0, 42.0)), Some(32.0));
+        let slow = effective_speed((0.0, 0.0), (400.0, 3.2)).unwrap();
+        assert!((slow - 8.0).abs() < 1e-9, "{slow}");
+        // 兩次結算太近（不到 50 毫秒）不算
+        assert_eq!(effective_speed((0.0, 0.0), (10.0, 1.0)), None);
     }
 
     #[test]
