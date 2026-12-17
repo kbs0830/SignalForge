@@ -63,7 +63,7 @@ pub struct Sig {
     /// 後端回過 423：控制已鎖定（之後 `LiveState` 會直接帶這個欄位）。成功送出任何控制後解除。
     pub locked: RwSignal<Option<String>>,
     /// 本機端記的冷卻結束時間（`performance.now()` 毫秒）：429 的剩餘秒數，各端點一格。
-    pub local_cd: RwSignal<[f64; 6]>,
+    pub local_cd: RwSignal<[f64; 7]>,
     /// 倒數用的時鐘：每 250 ms 更新一次的 `performance.now()`。
     pub tick_ms: RwSignal<f64>,
     pub view: RwSignal<View>,
@@ -95,7 +95,7 @@ impl Sig {
             busy: RwSignal::new(false),
             ever_connected: RwSignal::new(false),
             locked: RwSignal::new(None),
-            local_cd: RwSignal::new([0.0; 6]),
+            local_cd: RwSignal::new([0.0; 7]),
             tick_ms: RwSignal::new(0.0),
             view: RwSignal::new(View::Full),
             epoch: RwSignal::new(None),
