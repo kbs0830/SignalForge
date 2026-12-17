@@ -1093,7 +1093,8 @@ fn 八車道幹道的車道數與管制() {
     // 號誌是保護式左轉：左轉與直行共用車道，各進口輪流放行，共 4 個時相
     let (m, d) = wide_build(ControlKind::Signal, true);
     let sim = LabSim::new(&m, &d, 1).unwrap();
-    assert_eq!(sim.layout().phases[0].len(), 4);
+    // 兩時相、許可式左轉（使用者指定的配置，LAB-MODEL.md §12；不用預設的保護式輪流放行）
+    assert_eq!(sim.layout().phases[0].len(), 2);
 }
 
 /// 《道路交通安全規則》第 102 條第 1 項第 8 款：左轉車與對向右轉車駛入同一條出口車道時，右轉車讓左轉車先行；
@@ -1356,12 +1357,12 @@ fn 六岔路口兩邊同路口同車流只差管制() {
         let opp = f.to.iter().find(|&&(o, _)| o == (f.arm + 3) % 6).unwrap().1;
         assert!(f.to.iter().all(|&(_, p)| p <= opp));
     }
-    // 號誌是保護式左轉、進口都是直左共用車道：六個進口輪流放行，一次一條路（共 6 個時相）
+    // 三時相、許可式左轉（使用者指定的配置，LAB-MODEL.md §13；不用預設的保護式輪流放行）
     let sim = LabSim::new(&ms, &ds, 1).unwrap();
     let ph = &sim.layout().phases[0];
-    assert_eq!(ph.len(), 6);
+    assert_eq!(ph.len(), 3);
     let labels: Vec<&str> = ph.iter().map(|p| p.label.as_str()).collect();
-    assert_eq!(labels, ["路1", "路4", "路2", "路5", "路3", "路6"]);
+    assert_eq!(labels, ["路1＋路4", "路2＋路5", "路3＋路6"]);
 }
 
 /// 六岔路口的幾何：停止線距離由斜交的路面邊緣算出，比同樣車道數的四岔大。

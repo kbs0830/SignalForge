@@ -724,7 +724,11 @@ impl MapSpec {
             minor_through_lanes: 1,
             left_lanes: 0,
             control,
-            signal: SignalCfg::default(),
+            // 兩時相、許可式左轉（LAB-MODEL.md §12）：不用預設的保護式（四個進口輪流放行會變成另一個設計）
+            signal: SignalCfg {
+                left: LeftPhasing::Permissive,
+                ..SignalCfg::default()
+            },
             facility: Facility {
                 merge_rule_tw102: true,
                 ..Facility::default()

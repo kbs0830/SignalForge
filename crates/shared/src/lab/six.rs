@@ -40,7 +40,11 @@ pub enum SixControl {
 /// 六岔路口的地圖與 100% 車流。兩種管制的進口、車道、車流完全相同。
 pub fn six_leg(control: SixControl) -> (LabMap, Demand) {
     let ctl = match control {
-        SixControl::Signal => Control::Signal(SignalCfg::default()),
+        // 三時相、許可式左轉是使用者指定的配置（LAB-MODEL.md §13）；不用預設的保護式（六個進口輪流放行會變成另一個設計）
+        SixControl::Signal => Control::Signal(SignalCfg {
+            left: super::map::LeftPhasing::Permissive,
+            ..SignalCfg::default()
+        }),
         SixControl::Roundabout => Control::Roundabout {
             radius_m: SIX_RING_RADIUS_M,
             ring_lanes: 1,

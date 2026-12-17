@@ -174,6 +174,9 @@ pub struct SideLive {
     pub left_skips: u32,
     pub left_saved_s: f64,
     pub left_extra_s: f64,
+    /// 十字路口：支道（次要道路）通過的輛數與到目前為止進來的輛數（停車再開、兩向停車題目的白話提醒用）。
+    pub minor_passed: u32,
+    pub minor_entered: u32,
 }
 
 impl SideLive {
@@ -470,6 +473,8 @@ impl SimCtl {
                         left_skips: m.left_skips as u32,
                         left_saved_s: m.left_saved_s,
                         left_extra_s: m.left_extra_s,
+                        minor_passed: m.finished_minor as u32,
+                        minor_entered: m.entered_minor as u32,
                     }
                 };
                 let live = Live {
