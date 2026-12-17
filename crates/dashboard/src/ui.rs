@@ -323,6 +323,11 @@ fn combined_avg_wait(s: &LiveState, epoch: Option<&crate::epoch::Epoch>) -> Opti
     (passed > 0).then(|| wait / passed as f64)
 }
 
+/// 數據帶的交織衝突文字；沒有狀態時是破折號。數字來自 controller（目前設定累計）。
+fn conflicts_text(live: Option<&LiveState>) -> String {
+    live.map_or("—".to_string(), |s| s.weaving_conflicts.to_string())
+}
+
 #[component]
 pub fn KpiBand() -> impl IntoView {
     let sig = expect_context::<Sig>();
@@ -354,17 +359,8 @@ pub fn KpiBand() -> impl IntoView {
             })
         })
     });
-    let conflicts = Signal::derive(move || {
-        live.with(|l| {
-            l.as_ref().map_or("—".to_string(), |s| {
-                match epoch.get() {
-                    Some(e) => e.conflicts(s),
-                    None => s.weaving_conflicts,
-                }
-                .to_string()
-            })
-        })
-    });
+    // 與地圖右上角的膠囊是同一個數字：controller 算好的「目前設定累計」，兩處都直接讀 `weaving_conflicts`
+    let conflicts = Signal::derive(move || live.with(|l| conflicts_text(l.as_ref())));
     let layout = live_map(sig, |s| s.layout);
     let conflict_tip = Signal::derive(move || match layout.get() {
         Some(signalforge_shared::geo::Layout::After) => {
@@ -394,6 +390,7 @@ pub fn KpiBand() -> impl IntoView {
                         <span class="kpi-val">{move || conflicts.get()}</span>
                         <span class="kpi-unit">"次"</span>
                     </dd>
+                    <dd class="kpi-label">"目前設定累計，換配置或情境歸零"</dd>
                 </div>
                 <div class="kpi col-span-2 lg:col-span-1">
                     <dt class="kpi-label flex flex-wrap items-center justify-between gap-x-3">
@@ -488,12 +485,10 @@ pub fn FlowStrip() -> impl IntoView {
         v if v == "—" => v,
         v => format!("{v} ms"),
     });
-    let fps = Signal::derive(
-        move || match fmt_num(sig.fps.get().map(|f| f.median_fps), 0) {
-            v if v == "—" => v,
-            v => format!("{v} fps"),
-        },
-    );
+    let fps = Signal::derive(move || match fmt_num(sig.fps.get().map(|f| f.avg_fps), 0) {
+        v if v == "—" => v,
+        v => format!("{v} fps"),
+    });
     view! {
         <section class="blk mt-14" aria-label="資料怎麼來的">
             <h2 class="blk-title">"資料怎麼來的"</h2>
@@ -504,7 +499,7 @@ pub fn FlowStrip() -> impl IntoView {
                 <FlowLink label="SSE" value=lat caption="推播延遲" />
                 <FlowNode name="你的瀏覽器" role="畫面">
                     <p class="num text-figure font-bold">{move || fps.get()}</p>
-                    <p class="note">"畫面幀率"</p>
+                    <p class="note">"畫面幀率（近 1 秒平均）"</p>
                 </FlowNode>
             </ol>
             <p class="note mt-2">
@@ -647,8 +642,8 @@ pub fn SystemDetails() -> impl IntoView {
     });
     let fps = Signal::derive(move || match sig.fps.get() {
         Some(f) => format!(
-            "{:.0} fps (近 2 秒 {} 幀，p95 間隔 {:.1} ms)",
-            f.median_fps, f.n, f.p95_ms
+            "{:.0} fps（近 1 秒平均，{} 幀，p95 間隔 {:.1} ms）",
+            f.avg_fps, f.n, f.p95_ms
         ),
         None => "量測中".to_string(),
     });
@@ -859,5 +854,22 @@ pub fn Toasts() -> impl IntoView {
                 </div>
             </For>
         </div>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scene::tests_support::live;
+
+    #[test]
+    fn 數據帶的交織衝突就是狀態裡的數字_與地圖膠囊同源() {
+        assert_eq!(conflicts_text(None), "—");
+        let mut st = live(1, 2, vec![]);
+        st.weaving_conflicts = 15;
+        assert_eq!(conflicts_text(Some(&st)), "15");
+        // controller 在配置或情境切換時把數字歸零：數據帶跟著歸零，不留瀏覽器自己的基準
+        st.weaving_conflicts = 0;
+        assert_eq!(conflicts_text(Some(&st)), "0");
     }
 }

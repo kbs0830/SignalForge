@@ -47,10 +47,10 @@ header.top{max-width:1600px;margin:0 auto;padding:16px 24px 0;display:flex;flex-
 .dot.warn{background:var(--lamp-yellow)}
 .dot.bad{background:var(--lamp-red)}
 .spacer{flex:1}
-#lockBtn{min-width:280px;min-height:48px;padding:.3rem 1.2rem;border-radius:4px;border:2px solid var(--asphalt);background:var(--paint);color:var(--asphalt);cursor:pointer;font-weight:700;font-size:15px;display:flex;align-items:center;justify-content:center;gap:10px}
-#lockBtn:disabled{opacity:.55;cursor:wait}
-#lockBtn.locked{border-color:var(--red);color:var(--red)}
-#lockBtn.unlocked{border-color:var(--green);color:var(--green)}
+#lockBtn,#labBtn{min-width:280px;min-height:48px;padding:.3rem 1.2rem;border-radius:4px;border:2px solid var(--asphalt);background:var(--paint);color:var(--asphalt);cursor:pointer;font-weight:700;font-size:15px;display:flex;align-items:center;justify-content:center;gap:10px}
+#lockBtn:disabled,#labBtn:disabled{opacity:.55;cursor:wait}
+#lockBtn.locked,#labBtn.locked{border-color:var(--red);color:var(--red)}
+#lockBtn.unlocked,#labBtn.unlocked{border-color:var(--green);color:var(--green)}
 
 /* 內容：區塊只有頂端一條 2px 瀝青線，沒有外框、圓角、陰影 */
 main{max-width:1600px;margin:0 auto;padding:20px 24px 64px;display:grid;gap:28px 40px;grid-template-columns:repeat(auto-fit,minmax(340px,1fr))}
@@ -109,7 +109,7 @@ a{color:var(--blue);text-underline-offset:3px}
 @keyframes sp{to{transform:rotate(360deg)}}
 @media (max-width:640px){
   header.top{padding:12px 16px 0;gap:10px 16px}
-  #lockBtn{width:100%;min-width:0}
+  #lockBtn,#labBtn{width:100%;min-width:0}
   main{padding:16px 16px 48px;grid-template-columns:minmax(0,1fr);gap:24px}
   .roadsign-in{padding:.4rem .9rem .5rem}
   .rows dt{white-space:normal}
@@ -130,6 +130,7 @@ a{color:var(--blue);text-underline-offset:3px}
   </div>
   <span class="spacer"></span>
   <button id="lockBtn" type="button" aria-pressed="false" disabled><span class="dot" id="lockDot"></span><span id="lockTxt">讀取中…</span></button>
+  <button id="labBtn" type="button" aria-pressed="false" disabled><span class="dot" id="labDot"></span><span id="labTxt">讀取中…</span></button>
 </header>
 
 <main>
@@ -197,7 +198,7 @@ const PI_STALE_MS = 30000;
 const hist = { cpu: [], temp: [] };
 let lastOverview = null;
 let timingTouched = false;
-let busy = { lock: false };
+let busy = { lock: false, lab: false };
 
 /* ---------- 小工具 ---------- */
 function el(tag, cls, text) {
@@ -382,6 +383,17 @@ function renderLock(o) {
   $("lockTxt").textContent = locked ? "展示中：前台控制已鎖定（點此解鎖）" : "前台控制開放中（點此鎖定）";
 }
 
+function renderLab(o) {
+  // 舊版 controller 沒有這個欄位時當作開放
+  const open = o.engine.lab_open !== false;
+  const b = $("labBtn");
+  b.className = open ? "unlocked" : "locked";
+  b.setAttribute("aria-pressed", String(!open));
+  b.disabled = busy.lab;
+  $("labDot").className = "dot " + (open ? "ok" : "bad");
+  $("labTxt").textContent = open ? "路口實驗室開放中（點此關閉）" : "路口實驗室已關閉（點此開放）";
+}
+
 function renderTimingForm(o) {
   if (timingTouched) return;
   fillTiming(o.engine.timing);
@@ -396,7 +408,7 @@ function render(o) {
   lastOverview = o;
   $("who").textContent = o.identity.kind === "local" ? "本機" : o.identity.label;
   $("who").title = o.identity.kind === "owner" ? "站長" : o.identity.kind === "nkust" ? "學校帳號" : "本機直接連線";
-  renderHost(o); renderPi(o); renderController(o); renderLock(o); renderTimingForm(o);
+  renderHost(o); renderPi(o); renderController(o); renderLock(o); renderLab(o); renderTimingForm(o);
   push(hist.cpu, o.host.cpu_usage_pct);
   const t = o.pi.data && o.pi.data.temp_c10 != null ? o.pi.data.temp_c10 / 10 : null;
   push(hist.temp, t);
@@ -448,6 +460,19 @@ $("lockBtn").addEventListener("click", async () => {
     else say("opMsg", r.data.message, "ok");
   } catch (_) { say("opMsg", "送出失敗，請檢查連線", "bad"); }
   busy.lock = false;
+  await poll();
+});
+
+$("labBtn").addEventListener("click", async () => {
+  if (!lastOverview || busy.lab) return;
+  busy.lab = true; $("labBtn").disabled = true;
+  const want = lastOverview.engine.lab_open === false;
+  try {
+    const r = await post("/api/admin/lab", { open: want });
+    if (!r.ok) say("opMsg", errText(r), "bad");
+    else say("opMsg", r.data.message, "ok");
+  } catch (_) { say("opMsg", "送出失敗，請檢查連線", "bad"); }
+  busy.lab = false;
   await poll();
 });
 

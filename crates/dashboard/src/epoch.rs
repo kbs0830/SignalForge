@@ -1,4 +1,5 @@
-//! 「本情境累計」：後端的通過數、等待秒數、交織衝突都是從啟動（或重置）起累計，切換情境不歸零。
+//! 「本情境累計」：後端的通過數、等待秒數是從啟動（或重置）起累計，切換情境不歸零。
+//! 交織衝突不在這裡：它由 controller 依「目前設定（道路配置＋車流情境）」算好，前端直接顯示。
 //! 前端在偵測到情境切換的那一刻記下基準，之後顯示「目前值 − 基準」，並另外保留全部累計。
 //! 後端沒有提供分情境的累計欄位，所以這裡只用既有的 `LiveState`，不改後端。
 
@@ -13,7 +14,6 @@ pub struct Epoch {
     pub passed0: [u64; 2],
     pub wait0: [u64; 2],
     pub arrived0: [u64; 2],
-    pub conflicts0: u64,
     /// 這個情境期間觀察到的最大排隊（後端的 `max_queue` 是全部累計，無法相減，所以自己追）。
     pub max_queue: [u32; 2],
 }
@@ -38,7 +38,6 @@ impl Epoch {
             passed0: g(|i| i.passed),
             wait0: g(|i| i.total_wait_s),
             arrived0: g(|i| i.arrived),
-            conflicts0: st.weaving_conflicts,
             max_queue: [
                 st.intersections[0].queue_len(),
                 st.intersections[1].queue_len(),
@@ -48,8 +47,7 @@ impl Epoch {
 
     /// 後端計數倒退（重置）就重新起算；否則追最大排隊。回傳是否重新起算。
     pub fn observe(&mut self, st: &LiveState) -> bool {
-        let reset = (0..2).any(|i| st.intersections[i].passed < self.passed0[i])
-            || st.weaving_conflicts < self.conflicts0;
+        let reset = (0..2).any(|i| st.intersections[i].passed < self.passed0[i]);
         if reset {
             *self = Self::start(st);
             return true;
@@ -70,10 +68,6 @@ impl Epoch {
             avg_wait_s: (passed > 0).then(|| wait as f64 / passed as f64),
             max_queue: self.max_queue[i],
         }
-    }
-
-    pub fn conflicts(&self, st: &LiveState) -> u64 {
-        st.weaving_conflicts.saturating_sub(self.conflicts0)
     }
 
     /// 從切換到現在經過幾個 tick（每個 tick 是模擬的 1 秒，不論倍速）。
