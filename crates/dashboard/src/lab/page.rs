@@ -212,6 +212,7 @@ fn PresetRow(ctl: SimCtl) -> impl IntoView {
                         .map_or("自己設計的路口放在右邊，和左邊原本的路口比。", |p| p.blurb)
                 }}
             </p>
+            {move || preset(ctl.preset.get()).and_then(|p| super::verdict::verdict(p.id)).map(|v| view! { <VerdictBox v=v /> })}
             {move || (ctl.preset.get() == "custom").then(|| view! { <PickTwo ctl=ctl /> })}
             {move || {
                 ctl.err.get().map(|e| view! { <p role="alert" class="strip strip-red mt-3">{e}</p> })
@@ -631,10 +632,29 @@ fn GapStrip(ctl: SimCtl) -> impl IntoView {
     };
     view! {
         <div class="lg:mt-3">
+            <p class="note mb-1">"這一次到目前為止（即時模擬，會隨車流量與時間變）"</p>
             <p class="strip text-lead font-bold" role="status" aria-live="off">
                 {move || gap().text}
             </p>
             {move || why().map(|w| view! { <p class="note mt-2">{w}</p> })}
+        </div>
+    }
+}
+
+/// 這一題固定的結論（5 次模擬平均，離線量好的），放在題目說明下面；和下方「這一次到目前為止」分開。
+#[component]
+fn VerdictBox(v: &'static super::verdict::Verdict) -> impl IntoView {
+    view! {
+        <div class="mt-3 min-w-0 border-l-4 border-line-yellow pl-3">
+            <h3 class="text-body font-bold">"結論（5 次模擬平均）"</h3>
+            <p class="mt-1 text-body">{v.lead}</p>
+            <p class="mt-1 text-body">{v.detail}</p>
+            <p class="note mt-1">
+                {format!(
+                    "模型結果，不是實測：5 個固定種子各跑 600 秒的平均；數字出自 docs/LAB-MODEL.md {}。",
+                    v.src.join("、")
+                )}
+            </p>
         </div>
     }
 }
