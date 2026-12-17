@@ -29,6 +29,7 @@ mod six;
 mod sources;
 mod timing;
 mod topics;
+mod verdict;
 mod wide;
 
 pub use page::LabPage;
