@@ -143,6 +143,9 @@ struct ExpectedSim {
     right_merge_headway_after_s: u32,
     weave_headway_s: u32,
     ped_hold_s: u8,
+    ramp_storage_per_lane_before: u32,
+    ramp_storage_per_lane_after: u32,
+    ambulance_approach_s: u32,
 }
 
 impl ExpectedSim {
@@ -156,6 +159,9 @@ impl ExpectedSim {
             right_merge_headway_after_s: cfg.sim.right_merge_headway_after_s,
             weave_headway_s: cfg.sim.weave_headway_s,
             ped_hold_s: cfg.sim.ped_hold_s,
+            ramp_storage_per_lane_before: cfg.sim.ramp_storage_per_lane_before,
+            ramp_storage_per_lane_after: cfg.sim.ramp_storage_per_lane_after,
+            ambulance_approach_s: cfg.sim.ambulance_approach_s,
         }
     }
 
@@ -169,13 +175,17 @@ impl ExpectedSim {
             right_merge_headway_after_s: u32::from(h.right_merge_headway_after_s),
             weave_headway_s: u32::from(h.weave_headway_s),
             ped_hold_s: h.ped_hold_s,
+            ramp_storage_per_lane_before: u32::from(h.ramp_storage_per_lane_before),
+            ramp_storage_per_lane_after: u32::from(h.ramp_storage_per_lane_after),
+            ambulance_approach_s: u32::from(h.ambulance_approach_s),
         }
     }
 
     /// 一行描述，警告訊息用。
     fn describe(&self) -> String {
         format!(
-            "{}、連接段行駛 {} 秒／每車道 {} 台、放行間隔 {}／{}／{} 秒、交織 {} 秒、行人停止 {} 秒",
+            "{}、連接段行駛 {} 秒／每車道 {} 台、放行間隔 {}／{}／{} 秒、交織 {} 秒、行人停止 {} 秒、\
+             下匝道停等區每車道 {}／{} 台、救護車接近 {} 秒",
             self.layout.label(),
             self.link_travel_s,
             self.link_storage_per_lane,
@@ -184,6 +194,9 @@ impl ExpectedSim {
             self.right_merge_headway_after_s,
             self.weave_headway_s,
             self.ped_hold_s,
+            self.ramp_storage_per_lane_before,
+            self.ramp_storage_per_lane_after,
+            self.ambulance_approach_s,
         )
     }
 
@@ -392,6 +405,15 @@ pub struct Engine {
     e_ambulance_in: Option<u32>,
     link_travel_cfg: u32,
     link_storage_cfg: u32,
+    /// 下匝道停等區每車道可停台數（現況、改善後）與救護車接近秒數的設定檔值；感知層回報了就以它為準。
+    ramp_storage_cfg: [u32; 2],
+    ambulance_approach_cfg: u32,
+    /// 各路口累計「回堵到國道」秒數（下匝道溢出台數 > 0 的秒數）：由 controller 用上報的各車道排隊自己算，
+    /// 每筆新的上報算一秒；感知層重啟、模擬重置（模擬時間倒退）或 controller 重置時歸零，
+    /// 與交織衝突（感知層累計值）同一個基準：從啟動或重置起累計，儀表板再依情境切換另算基準。
+    ramp_overflow_s: [u32; 2],
+    /// 最近一次計入 `ramp_overflow_s` 的模擬時間；`None` ＝ 還沒計過（重置後）。
+    ramp_last_sim_s: Option<u32>,
     tick: u64,
     scenario_desired: Scenario,
 
@@ -507,6 +529,13 @@ impl Engine {
             e_ambulance_in: None,
             link_travel_cfg: cfg.sim.link_travel_s,
             link_storage_cfg: cfg.sim.link_storage_per_lane,
+            ramp_storage_cfg: [
+                cfg.sim.ramp_storage_per_lane_before,
+                cfg.sim.ramp_storage_per_lane_after,
+            ],
+            ambulance_approach_cfg: cfg.sim.ambulance_approach_s,
+            ramp_overflow_s: [0; 2],
+            ramp_last_sim_s: None,
             tick: 0,
             scenario_desired: cfg.sim.scenario,
             traffic_desired: traffic_default,
@@ -621,6 +650,64 @@ impl Engine {
             layout: self.layout,
             link_capacity: self.link_capacity(),
             priority_ratio: self.machine_cfg.link_priority_ratio,
+            ramp_storage_per_lane: self.ramp_storage_per_lane(),
+            ramp_priority_ratio: self.machine_cfg.ramp_priority_ratio,
+        }
+    }
+
+    /// 目前車道配置下，下匝道停等區每車道可停台數：感知層回報的優先，沒有就用設定檔。
+    fn ramp_storage_per_lane(&self) -> u32 {
+        match (&self.sensor_health, self.layout) {
+            (Some(h), Layout::Before) => u32::from(h.ramp_storage_per_lane_before),
+            (Some(h), Layout::After) => u32::from(h.ramp_storage_per_lane_after),
+            (None, Layout::Before) => self.ramp_storage_cfg[0],
+            (None, Layout::After) => self.ramp_storage_cfg[1],
+        }
+    }
+
+    /// 救護車從路線起點開到停止線的秒數：感知層回報的優先，沒有就用設定檔。
+    fn ambulance_approach_s(&self) -> u32 {
+        self.sensor_health
+            .as_ref()
+            .map_or(self.ambulance_approach_cfg, |h| {
+                u32::from(h.ambulance_approach_s)
+            })
+    }
+
+    /// 某路口目前的下匝道溢出台數：最近一筆上報的下匝道各車道排隊，超出每車道停等區容量的部分加總。
+    fn ramp_overflow_now(&self, junction: Junction) -> u32 {
+        self.last_report.as_ref().map_or(0, |(_, r)| {
+            signalforge_shared::sim::overflow_of(
+                &r.arm_lane_queues(junction, Arm::OffRamp),
+                self.ramp_storage_per_lane(),
+            )
+        })
+    }
+
+    /// 收到一筆新的上報：每個路口溢出台數 > 0 就多算一秒「回堵到國道」。
+    /// 模擬時間沒有前進（重送）不重複算；倒退代表模擬重置過，歸零重算。
+    fn count_ramp_overflow(&mut self, report: &QueueReport) {
+        if self
+            .ramp_last_sim_s
+            .is_some_and(|last| report.sim_time_s < last)
+        {
+            self.ramp_overflow_s = [0; 2];
+            self.ramp_last_sim_s = None;
+        }
+        if self
+            .ramp_last_sim_s
+            .is_some_and(|last| report.sim_time_s == last)
+        {
+            return;
+        }
+        self.ramp_last_sim_s = Some(report.sim_time_s);
+        let cap = self.ramp_storage_per_lane();
+        for j in Junction::ALL {
+            let overflow =
+                signalforge_shared::sim::overflow_of(&report.arm_lane_queues(j, Arm::OffRamp), cap);
+            if overflow > 0 {
+                self.ramp_overflow_s[j.index()] += 1;
+            }
         }
     }
 
@@ -742,6 +829,8 @@ impl Engine {
                 Effect::EarlyEnd { .. } => "early_end",
                 Effect::Skipped { .. } => "skipped",
                 Effect::LinkPriority { .. } => "link_priority",
+                Effect::RampPriority { .. } => "ramp_priority",
+                Effect::RampSwitch { .. } => "ramp_switch",
                 Effect::AmbulanceEnded { .. } => "ambulance_ended",
                 Effect::Compensated { .. } => "compensated",
             };
@@ -913,6 +1002,8 @@ impl Engine {
                 }
                 self.ambulance = None;
                 self.last_ambulance_transit_s = None;
+                self.ramp_overflow_s = [0; 2];
+                self.ramp_last_sim_s = None;
                 self.history.clear();
                 // 倍速也回到 1×（引擎的節拍在 run 迴圈裡跟著換，感知層從下一筆回應對齊）
                 if self.speed != 1 {
@@ -1089,17 +1180,25 @@ impl Engine {
             waited_at_lights_s: 0,
         });
         let label = self.phase_label(Junction::W, phase);
+        // 救護車從路線起點開過來，約 approach 秒後才到西側停止線；優先請求從出現這一刻就發出。
+        // 等燈秒數（waited_s）從到達停止線才起算，不含這段接近的時間。
+        let approach = self.ambulance_approach_s();
+        let coming = if approach > 0 {
+            format!("，約 {approach} 秒後到西側停止線")
+        } else {
+            String::new()
+        };
         let text = match decision {
             AmbulanceDecision::Extended => format!(
-                "救護車優先（{}）：西側路口「{label}」已是綠燈，延長放行",
+                "救護車優先（{}）{coming}：西側路口「{label}」已是綠燈，延長放行",
                 direction.label()
             ),
             AmbulanceDecision::Preempting => format!(
-                "救護車優先（{}）：西側路口黃燈與全紅過渡後給「{label}」綠燈",
+                "救護車優先（{}）{coming}：西側路口黃燈與全紅過渡後給「{label}」綠燈",
                 direction.label()
             ),
             AmbulanceDecision::NotPrioritized => format!(
-                "救護車抵達（{}）：固定配時不提供優先，等候綠燈",
+                "救護車出現（{}）{coming}：固定配時不提供優先，等候綠燈",
                 direction.label()
             ),
         };
@@ -1182,6 +1281,8 @@ impl Engine {
             // 感知層（重新）啟動：序號重新算，舊指令作廢，補送目前想要的情境
             self.sensor_boot = Some(report.boot_id);
             self.last_seq = 0;
+            self.ramp_overflow_s = [0; 2];
+            self.ramp_last_sim_s = None;
             self.pending.clear();
             if report.scenario_applied != self.scenario_desired {
                 self.push_command(CommandKind::SetScenario(self.scenario_desired));
@@ -1220,6 +1321,7 @@ impl Engine {
                     );
                 }
             }
+            self.count_ramp_overflow(&report);
             self.last_report = Some((Instant::now(), report.clone()));
         }
 
@@ -1325,6 +1427,21 @@ impl Engine {
                         self.phase_label(junction, phase)
                     ),
                 ),
+                Effect::RampPriority { phase } => (
+                    EventKind::Phase,
+                    format!(
+                        "{who}：下匝道停等區快滿，下一個綠燈優先給「{}」",
+                        self.phase_label(junction, phase)
+                    ),
+                ),
+                Effect::RampSwitch { from, ramp } => (
+                    EventKind::Phase,
+                    format!(
+                        "{who}：下匝道停等區快滿，「{}」提前結束，讓「{}」優先",
+                        self.phase_label(junction, from),
+                        self.phase_label(junction, ramp)
+                    ),
+                ),
                 Effect::AmbulanceEnded { phase, passed } => (
                     EventKind::Ambulance,
                     format!(
@@ -1388,6 +1505,9 @@ impl Engine {
             max_queue: jr.map_or(0, |r| r.max_queue),
             release: geo::release_mask(junction, self.layout, &m.state()),
             ped_hold_s: m.ped_hold_left_s(),
+            ramp_capacity_per_lane: self.ramp_storage_per_lane(),
+            ramp_overflow: self.ramp_overflow_now(junction),
+            ramp_overflow_s: self.ramp_overflow_s[junction.index()],
         }
     }
 
@@ -1496,6 +1616,9 @@ impl Engine {
                 junction: report
                     .and_then(|r| r.ambulance.as_ref())
                     .and_then(|w| w.junction),
+                approach_s: report
+                    .and_then(|r| r.ambulance.as_ref())
+                    .map_or(0, |w| w.approach_s),
             }),
             last_ambulance_transit_s: self.last_ambulance_transit_s,
             cooldown: self.cooldowns(),
@@ -1540,6 +1663,9 @@ impl Engine {
                 right_merge_headway_after_s: sh.map(|h| h.right_merge_headway_after_s),
                 weave_headway_s: sh.map(|h| h.weave_headway_s),
                 ped_hold_s: sh.map(|h| h.ped_hold_s),
+                ramp_storage_per_lane_before: sh.map(|h| u32::from(h.ramp_storage_per_lane_before)),
+                ramp_storage_per_lane_after: sh.map(|h| u32::from(h.ramp_storage_per_lane_after)),
+                ambulance_approach_s: sh.map(|h| u32::from(h.ambulance_approach_s)),
                 transport: self.transport.as_ref().map(|t| TransportInfo {
                     protocol: self.link.clone(),
                     dtls_version: t.handshake.dtls_version.clone(),
@@ -1610,6 +1736,9 @@ fn placeholder_state(layout: Layout) -> LiveState {
         max_queue: 0,
         release: geo::ArmSet::EMPTY,
         ped_hold_s: 0,
+        ramp_capacity_per_lane: 0,
+        ramp_overflow: 0,
+        ramp_overflow_s: 0,
     };
     let link = |link: Link| LinkDirState {
         link,
@@ -1678,6 +1807,9 @@ fn placeholder_health() -> Health {
             right_merge_headway_after_s: None,
             weave_headway_s: None,
             ped_hold_s: None,
+            ramp_storage_per_lane_before: None,
+            ramp_storage_per_lane_after: None,
+            ambulance_approach_s: None,
         },
     }
 }
@@ -2159,12 +2291,12 @@ mod tests {
         assert_eq!(s.layout, Layout::Before);
         assert_eq!(s.traffic_desired, t);
         for i in &s.intersections {
-            assert_eq!(i.phases.len(), 3, "現況三個時相");
+            assert_eq!(i.phases.len(), 4, "現況四個時相");
             assert!(is_green(i.signal, 0) || matches!(i.signal, SignalState::Green { .. }));
         }
         assert!(
             is_green(s.intersections[0].signal, 0),
-            "重建後從主線綠燈開始"
+            "重建後從第一個時相（現況是平面側車道）的綠燈開始"
         );
         let evs = drain(&mut events);
         assert!(evs.iter().any(|e| e.kind == EventKind::Layout), "{evs:?}");
@@ -2207,7 +2339,7 @@ mod tests {
         secs(1).await;
         let s = state(&h).await;
         assert_eq!(s.layout, Layout::Before, "跟著感知層");
-        assert_eq!(s.intersections[0].phases.len(), 3);
+        assert_eq!(s.intersections[0].phases.len(), 4);
     }
 
     #[tokio::test(start_paused = true)]

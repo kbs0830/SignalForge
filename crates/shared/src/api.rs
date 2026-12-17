@@ -31,6 +31,10 @@ pub struct AmbulanceView {
     /// 目前在哪個路口的停止線；`None` 表示在連接段上。
     #[serde(default)]
     pub junction: Option<Junction>,
+    /// 還有幾秒到停止線：大於 0 ＝ 接近中（車還在路線起點開過來，這時 `junction` 是它正在接近的路口，
+    /// 等燈秒數還沒開始算）；0 ＝ 已在停止線排隊或在連接段上。
+    #[serde(default)]
+    pub approach_s: u32,
 }
 
 /// 控制按鈕的冷卻剩餘秒數，0 表示可以按。
@@ -99,6 +103,17 @@ pub struct IntersectionState {
     pub release: ArmSet,
     /// 行人觸動剩餘秒數（只有 W 會有）。
     pub ped_hold_s: u8,
+    /// 下匝道停等區每車道可停台數（依目前車道配置：現況短、改善後加長）。
+    /// **容量目前只用來算下面兩個指標，不影響車怎麼走**（車道佇列沒有長度限制）。
+    #[serde(default)]
+    pub ramp_capacity_per_lane: u32,
+    /// 目前的匝道溢出台數：下匝道各車道排隊超過每車道容量的部分加總；大於 0 ＝ 這一秒回堵到國道。
+    #[serde(default)]
+    pub ramp_overflow: u32,
+    /// 累計「回堵到國道」秒數（溢出台數 > 0 的秒數），從啟動或重置起累計；與 `weaving_conflicts` 同一個基準，
+    /// 儀表板再依情境切換另算基準。controller 用每筆上報的各車道排隊自己算。
+    #[serde(default)]
+    pub ramp_overflow_s: u32,
 }
 
 impl IntersectionState {
@@ -284,6 +299,12 @@ pub struct SensorHealth {
     pub weave_headway_s: Option<u8>,
     #[serde(default)]
     pub ped_hold_s: Option<u8>,
+    #[serde(default)]
+    pub ramp_storage_per_lane_before: Option<u32>,
+    #[serde(default)]
+    pub ramp_storage_per_lane_after: Option<u32>,
+    #[serde(default)]
+    pub ambulance_approach_s: Option<u32>,
 }
 
 /// 對外部訪客顯示的對端位址（取代真正的區網位址）。
@@ -524,9 +545,16 @@ pub struct ModeMetrics {
     /// 連接段累計滿載秒數。
     #[serde(default)]
     pub link_full_s: PerLink<u32>,
-    /// 交織衝突次數（兩個路口加總）。
+    /// 交織衝突次數（兩個路口加總）。現況改成平面側車道與下匝道分開放行之後恆為 0，欄位與舊紀錄的值保留。
     #[serde(default)]
     pub weaving_conflicts: u64,
+    /// 回堵到國道的秒數（下匝道溢出台數 > 0 的秒數），每個路口各一份。
+    /// 舊紀錄沒有這個指標，讀出來是 0（不代表沒有回堵，只是當時沒有量）。
+    #[serde(default)]
+    pub ramp_overflow_s: PerJunction<u32>,
+    /// 下匝道溢出台數（各車道排隊超過每車道停等區容量的部分加總）的最大值，每個路口各一份。舊紀錄為 0。
+    #[serde(default)]
+    pub max_ramp_overflow: PerJunction<u32>,
     /// 依路線類別的平均等待（只列有定義的 12 類，沒有車的類別 `n = 0`）。
     #[serde(default)]
     pub avg_wait_by_route: Vec<RouteWait>,
@@ -579,6 +607,9 @@ pub struct ExperimentSummary {
     pub link_travel_s: Option<u32>,
     #[serde(default)]
     pub link_storage_per_lane: Option<u32>,
+    /// 這次實驗採用的下匝道停等區每車道可停台數（依這次的車道配置）；舊紀錄沒有就是 `None`。
+    #[serde(default)]
+    pub ramp_storage_per_lane: Option<u32>,
     /// 舊紀錄（單隊伍／單路口模型）才有的車道與轉向設定。
     #[serde(default)]
     pub lanes_per_approach: Option<u8>,
@@ -669,6 +700,9 @@ mod tests {
             max_queue: 12,
             release: ArmSet::of(Arm::Frontage),
             ped_hold_s: 0,
+            ramp_capacity_per_lane: 18,
+            ramp_overflow: 0,
+            ramp_overflow_s: 0,
         }
     }
 
@@ -704,6 +738,7 @@ mod tests {
                 prioritized: true,
                 waited_s: 3,
                 junction: Some(Junction::W),
+                approach_s: 5,
             }),
             last_ambulance_transit_s: Some(21),
             cooldown: Cooldowns::default(),
@@ -798,6 +833,9 @@ mod tests {
                 right_merge_headway_after_s: Some(2),
                 weave_headway_s: Some(4),
                 ped_hold_s: Some(12),
+                ramp_storage_per_lane_before: Some(9),
+                ramp_storage_per_lane_after: Some(18),
+                ambulance_approach_s: Some(8),
             },
         };
         let json = serde_json::to_string(&h).unwrap();
@@ -832,6 +870,8 @@ mod tests {
                 westbound: 0,
             },
             weaving_conflicts: 3,
+            ramp_overflow_s: PerJunction { w: 12, e: 0 },
+            max_ramp_overflow: PerJunction { w: 5, e: 0 },
             avg_wait_by_route: RouteClass::ALL
                 .into_iter()
                 .map(|c| RouteWait::new(c, 4, Some(20.0)))
@@ -883,6 +923,7 @@ mod tests {
             timing: Some(TimingSetting::default()),
             link_travel_s: Some(8),
             link_storage_per_lane: Some(9),
+            ramp_storage_per_lane: Some(9),
             lanes_per_approach: None,
             turn_left: None,
             turn_right: None,

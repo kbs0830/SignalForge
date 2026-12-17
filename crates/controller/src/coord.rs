@@ -9,6 +9,8 @@
 //! - **連接段優先**：被連接段供車的來向（W.Wb、E.Eb）的排隊 ≥ 容量 × `link_priority_ratio` 時才啟動。
 //!   這個來向跨兩個時相（直行在 `main`、左轉在 `left`），優先給**該來向裡關鍵車道較長**的那個時相
 //!   （左轉車道排得比直行車道長就給 `left`，不讓左轉車排滿連接段儲車位；一樣長給 `main`）。
+//! - **下匝道回堵保護**：下匝道任一車道的排隊 ≥ 該配置下的每車道停等區容量 × `ramp_priority_ratio` 時，
+//!   觀測帶上 `off_ramp` 時相的索引（[`Obs::ramp_priority`]），狀態機（只有智慧配時）據此讓它優先。
 
 use signalforge_shared::geo::{self, Arm, Dest, Junction, Layout, Link};
 use signalforge_shared::sim::Interchange;
@@ -70,6 +72,10 @@ pub struct CoordParams {
     pub link_capacity: u32,
     /// 連接段優先的門檻比例（0–1）。
     pub priority_ratio: f64,
+    /// 目前配置下，下匝道停等區每車道可停台數。
+    pub ramp_storage_per_lane: u32,
+    /// 下匝道回堵保護的門檻比例（0–1）。
+    pub ramp_priority_ratio: f64,
 }
 
 /// 救護車進連接段後，提前這麼多秒對下游路口發優先請求（連接段行駛時間再扣掉它就是延遲）。
@@ -145,9 +151,26 @@ fn observe_junction(src: &impl Sensing, p: &CoordParams, j: Junction) -> Obs {
             }
             best.map_or(0, |(i, _)| i)
         });
+
+    // 下匝道回堵保護：任一車道排隊 ≥ 每車道停等區容量 × 比例
+    let ramp_max = queues[Arm::OffRamp.index()]
+        .iter()
+        .copied()
+        .max()
+        .unwrap_or(0);
+    let ramp_threshold = f64::from(p.ramp_storage_per_lane) * p.ramp_priority_ratio;
+    let ramp_priority =
+        (p.ramp_storage_per_lane > 0 && ramp_max > 0 && f64::from(ramp_max) >= ramp_threshold)
+            .then(|| {
+                phases
+                    .iter()
+                    .position(|ph| ph.key == geo::OFF_RAMP_PHASE_KEY)
+            })
+            .flatten();
     Obs {
         demand,
         priority_phase,
+        ramp_priority,
     }
 }
 
@@ -169,6 +192,8 @@ mod tests {
             layout,
             link_capacity: CAP,
             priority_ratio: 0.6,
+            ramp_storage_per_lane: if layout == Layout::Before { 9 } else { 18 },
+            ramp_priority_ratio: 0.7,
         }
     }
 
@@ -224,8 +249,8 @@ mod tests {
         let obs = observe(&report(&[], [0, 0]), &params(Layout::Before));
         assert_eq!(
             obs[0].demand,
-            vec![0, 0, 0],
-            "現況有三個時相：main｜left｜side"
+            vec![0, 0, 0, 0],
+            "現況有四個時相：frontage｜off_ramp｜main｜left"
         );
     }
 
@@ -244,9 +269,9 @@ mod tests {
         let after = observe(&r, &params(Layout::After));
         // main：Eb 最長車道 7、Wb 直行車道 4 → 7；left：沒有左轉車；frontage 9；off_ramp 6
         assert_eq!(after[0].demand, vec![7, 0, 9, 6]);
-        // 現況：side ＝ 平面側車道＋下匝道，取最大
+        // 現況四段輪流放：frontage｜off_ramp｜main｜left
         let before = observe(&r, &params(Layout::Before));
-        assert_eq!(before[0].demand, vec![7, 0, 9]);
+        assert_eq!(before[0].demand, vec![9, 6, 7, 0]);
         assert_eq!(after[1].demand, vec![0, 0, 0, 0], "E 沒有車");
     }
 
@@ -335,7 +360,7 @@ mod tests {
         );
         assert_eq!(
             observe(&left_heavy, &params(Layout::Before))[0].priority_phase,
-            Some(1)
+            Some(3)
         );
         // 一樣長：給直行（main）
         let tie = report(
@@ -365,8 +390,58 @@ mod tests {
         let r = report(&[(Junction::E, Arm::Eb, 1, 20, Dest::East)], [0, 0]);
         assert_eq!(
             observe(&r, &params(Layout::Before))[1].priority_phase,
-            Some(0)
+            Some(2)
         );
+    }
+
+    #[test]
+    fn 匝道回堵保護_任一車道排隊達停等區容量七成才啟動() {
+        // 現況每車道 9 台 × 0.7 = 6.3：6 不到、7 才到；off_ramp 在現況是時相 1、改善後是時相 3
+        let q = |n: u16| {
+            report(
+                &[
+                    (Junction::W, Arm::OffRamp, 1, n, Dest::West),
+                    (Junction::W, Arm::OffRamp, 2, 2, Dest::West),
+                ],
+                [0, 0],
+            )
+        };
+        assert_eq!(
+            observe(&q(6), &params(Layout::Before))[0].ramp_priority,
+            None
+        );
+        assert_eq!(
+            observe(&q(7), &params(Layout::Before))[0].ramp_priority,
+            Some(1)
+        );
+        // 改善後停等區加長（18 × 0.7 = 12.6）：同樣 7 台不啟動，13 台才啟動
+        assert_eq!(
+            observe(&q(7), &params(Layout::After))[0].ramp_priority,
+            None
+        );
+        assert_eq!(
+            observe(&q(12), &params(Layout::After))[0].ramp_priority,
+            None
+        );
+        assert_eq!(
+            observe(&q(13), &params(Layout::After))[0].ramp_priority,
+            Some(3)
+        );
+        // 只看下匝道這個路口自己：E 沒有車就不啟動
+        assert_eq!(
+            observe(&q(20), &params(Layout::Before))[1].ramp_priority,
+            None
+        );
+        // 沒車、或容量設成 0（不啟用）都不啟動
+        assert_eq!(
+            observe(&report(&[], [0, 0]), &params(Layout::Before))[0].ramp_priority,
+            None
+        );
+        let off = CoordParams {
+            ramp_storage_per_lane: 0,
+            ..params(Layout::Before)
+        };
+        assert_eq!(observe(&q(20), &off)[0].ramp_priority, None);
     }
 
     /// 即時（上報）與批次（行程內模擬）算出來的是同一個東西。

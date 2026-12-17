@@ -113,8 +113,12 @@ pub struct TickRow {
     pub link_occupancy: PerLink<u32>,
     /// 到這一秒為止兩條連接段累計滿載秒數（占用 ≥ 容量）。
     pub link_full_s: PerLink<u32>,
-    /// 到這一秒為止累計的交織衝突次數（兩個路口加總）。
+    /// 到這一秒為止累計的交織衝突次數（兩個路口加總）。現況改成平面側車道與下匝道分開放行之後恆為 0。
     pub weaving_conflicts: u64,
+    /// 這一秒結束時兩個路口的下匝道溢出台數（各車道排隊超過每車道停等區容量的部分加總）；大於 0 ＝ 回堵到國道。
+    pub ramp_overflow: PerJunction<u32>,
+    /// 到這一秒為止兩個路口累計的回堵秒數（溢出台數 > 0 的秒數）。
+    pub ramp_overflow_s: PerJunction<u32>,
     /// 這一秒新到達整個系統的一般車輛（6 個進入點加總）。
     pub arrivals: u32,
     /// 到這一秒為止累計離開整個系統的一般車輛（不含救護車）。
@@ -286,6 +290,8 @@ fn run_mode(
         layout,
         link_capacity: sim.link_capacity(),
         priority_ratio: timing.link_priority_ratio,
+        ramp_storage_per_lane: sim_cfg.ramp_storage_per_lane(),
+        ramp_priority_ratio: timing.ramp_priority_ratio,
     };
     let link_travel_s = sim_cfg.link_travel_s;
 
@@ -407,6 +413,14 @@ fn run_mode(
                 westbound: sim.link_full_seconds(Link::Westbound),
             },
             weaving_conflicts: sim.weaving_conflicts(),
+            ramp_overflow: PerJunction {
+                w: out.ramp_overflow[Junction::W.index()],
+                e: out.ramp_overflow[Junction::E.index()],
+            },
+            ramp_overflow_s: PerJunction {
+                w: sim.ramp_overflow_seconds(Junction::W),
+                e: sim.ramp_overflow_seconds(Junction::E),
+            },
             arrivals: out.arrivals.iter().sum(),
             passed,
         });
@@ -423,7 +437,9 @@ fn run_mode(
         .queued_vehicles()
         .into_iter()
         .map(|(_, _, v)| v)
-        .chain(Link::ALL.into_iter().flat_map(|l| sim.link_vehicles(l)));
+        .chain(Link::ALL.into_iter().flat_map(|l| sim.link_vehicles(l)))
+        // 還在路線起點開過來、沒到停止線的救護車
+        .chain(sim.approaching_ambulance().map(|(_, _, v)| v));
     for v in unfinished {
         rows.entry(v.id).or_insert(Acc {
             class: v.class,
@@ -559,6 +575,21 @@ pub fn compute_metrics(run: &ModeRun) -> ModeMetrics {
         },
         link_full_s: last.map(|t| t.link_full_s).unwrap_or_default(),
         weaving_conflicts: last.map_or(0, |t| t.weaving_conflicts),
+        ramp_overflow_s: last.map(|t| t.ramp_overflow_s).unwrap_or_default(),
+        max_ramp_overflow: PerJunction {
+            w: run
+                .ticks
+                .iter()
+                .map(|t| t.ramp_overflow.w)
+                .max()
+                .unwrap_or(0),
+            e: run
+                .ticks
+                .iter()
+                .map(|t| t.ramp_overflow.e)
+                .max()
+                .unwrap_or(0),
+        },
         avg_wait_by_route,
     }
 }
@@ -723,20 +754,46 @@ mod tests {
     }
 
     #[test]
-    fn 現況有交織衝突_改善後結構上為零() {
+    fn 兩種配置的交織衝突都為零_現況改成四個時相輪流放行() {
         let before = run(&req_layout(Layout::Before, 20261222));
         let after = run(&req_layout(Layout::After, 20261222));
-        for m in before.modes() {
-            let w = compute_metrics(m).weaving_conflicts;
-            assert!(w > 0, "現況尖峰 600 秒應有交織衝突：{:?} = {w}", m.mode);
-        }
-        for m in after.modes() {
+        for m in before.modes().into_iter().chain(after.modes()) {
             assert_eq!(
                 compute_metrics(m).weaving_conflicts,
                 0,
-                "改善後兩股右轉動線分開時相：{:?}",
+                "平面側車道與下匝道分開時相、不會同時放行：{:?}",
                 m.mode
             );
+        }
+    }
+
+    #[test]
+    fn 匝道回堵指標_累計秒數與最大溢出台數和逐秒資料一致() {
+        for layout in [Layout::Before, Layout::After] {
+            let b = run(&req_layout(layout, 20261222));
+            for m in b.modes() {
+                let metrics = compute_metrics(m);
+                for j in Junction::ALL {
+                    let secs = m
+                        .ticks
+                        .iter()
+                        .filter(|t| t.ramp_overflow.get(j) > 0)
+                        .count() as u32;
+                    assert_eq!(
+                        metrics.ramp_overflow_s.get(j),
+                        secs,
+                        "{layout:?} {:?} {j:?}",
+                        m.mode
+                    );
+                    let max = m
+                        .ticks
+                        .iter()
+                        .map(|t| t.ramp_overflow.get(j))
+                        .max()
+                        .unwrap();
+                    assert_eq!(metrics.max_ramp_overflow.get(j), max);
+                }
+            }
         }
     }
 
@@ -915,6 +972,8 @@ mod tests {
                 westbound: wb_full,
             },
             weaving_conflicts: weave,
+            ramp_overflow: PerJunction { w: 0, e: 0 },
+            ramp_overflow_s: PerJunction { w: 0, e: 0 },
             arrivals: 0,
             passed: 0,
         };

@@ -1352,13 +1352,14 @@ mod tests {
         assert_eq!(after.smart.weaving_conflicts, 0);
         assert_eq!(after.fixed.avg_wait_by_route.len(), 12);
 
-        // 現況：同種子同情境，交織衝突出現
+        // 現況：同種子同情境（四個時相輪流放行，停等區較短）
         let body = r#"{"scenario":"peak_asymmetric","seed":20261222,"layout":"before"}"#.to_owned();
         let (status, _, bytes) = send(&app, run(body)).await;
         assert_eq!(status, StatusCode::OK);
         let before: ExperimentSummary = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(before.layout, Some(signalforge_shared::geo::Layout::Before));
-        assert!(before.fixed.weaving_conflicts > 0);
+        assert_eq!(before.fixed.weaving_conflicts, 0);
+        assert!(before.ramp_storage_per_lane < after.ramp_storage_per_lane);
         assert_ne!(before.fixed, after.fixed);
         // 兩種配置的到達完全相同（同種子、同情境）
         assert_eq!(before.fixed.arrived, after.fixed.arrived);
@@ -1445,7 +1446,7 @@ mod tests {
         let st = live_state(&app).await;
         assert_eq!(st.traffic_desired, expected);
         assert_eq!(st.layout, signalforge_shared::geo::Layout::Before);
-        assert_eq!(st.intersections[0].phases.len(), 3, "現況三個時相");
+        assert_eq!(st.intersections[0].phases.len(), 4, "現況四個時相");
         assert!(st.cooldown.traffic_s > 0);
 
         // 冷卻中：429 ＋ Retry-After
