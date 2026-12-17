@@ -334,7 +334,7 @@ mod tests {
             (c.sim.offramp_right_pct, c.sim.frontage_onramp_pct),
             (60, 75)
         );
-        assert_eq!((c.sim.link_travel_s, c.sim.link_storage_per_lane), (8, 9));
+        assert_eq!((c.sim.link_travel_s, c.sim.link_storage_per_lane), (8, 18));
         assert_eq!(c.timing.fixed_offset_s, 10);
         assert_eq!(c.timing.link_priority_ratio, 0.6);
         assert_eq!(c.timing.ramp_priority_ratio, 0.7);

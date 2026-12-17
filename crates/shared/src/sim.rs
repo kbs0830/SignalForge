@@ -54,9 +54,9 @@ use std::collections::VecDeque;
 use serde::{Deserialize, Serialize};
 
 use crate::geo::{
-    Arm, ArmSet, Dest, ENTRY_POINTS, Junction, LINK_LANES, Layout, Link, MoveSet, RouteClass,
-    crossing_partner, demand_lanes, entry_index, is_crossing, is_right_merge, lane_count,
-    lane_dests, lanes_for, leads_to_link, phases, primary_lanes, route_class,
+    Arm, ArmSet, Dest, ENTRY_POINTS, Junction, LINK_STORAGE_PER_LANE, Layout, Link, MoveSet,
+    RouteClass, crossing_partner, demand_lanes, entry_index, is_crossing, is_right_merge,
+    lane_count, lane_dests, lanes_for, leads_to_link, phases, primary_lanes, route_class,
 };
 use crate::rng::SimRng;
 use crate::traffic::TrafficSettings;
@@ -139,7 +139,7 @@ impl Default for SimConfig {
             layout: Layout::After,
             ped_hold_s: 12,
             link_travel_s: 8,
-            link_storage_per_lane: 9,
+            link_storage_per_lane: LINK_STORAGE_PER_LANE,
             ramp_storage_per_lane_before: 9,
             ramp_storage_per_lane_after: 18,
             ambulance_approach_s: 8,
@@ -232,9 +232,9 @@ impl SimConfig {
         Ok(())
     }
 
-    /// 連接段容量（台）＝車道數 × 每車道儲車量。
-    pub const fn link_capacity(&self) -> u32 {
-        LINK_LANES as u32 * self.link_storage_per_lane
+    /// 連接段某方向的容量（台）＝該方向車道數 × 每車道儲車量（東行 3 條、西行 4 條）。
+    pub const fn link_capacity(&self, link: Link) -> u32 {
+        link.capacity(self.link_storage_per_lane)
     }
 
     /// 某種配置下，下匝道停等區每車道可停台數。
@@ -673,14 +673,14 @@ impl Interchange {
         self.link_in_transit(link) + self.link_fed_queue(link.to_junction())
     }
 
-    /// 連接段容量（台）。
-    pub const fn link_capacity(&self) -> u32 {
-        self.cfg.link_capacity()
+    /// 連接段某方向的容量（台）。
+    pub const fn link_capacity(&self, link: Link) -> u32 {
+        self.cfg.link_capacity(link)
     }
 
     /// 連接段是否已滿（占用 ≥ 容量）。
     pub fn link_full(&self, link: Link) -> bool {
-        self.link_occupancy(link) >= self.link_capacity()
+        self.link_occupancy(link) >= self.link_capacity(link)
     }
 
     /// 連接段累計滿載秒數。
@@ -978,7 +978,6 @@ impl Interchange {
     fn release(&mut self, signals: &[ReleaseSignal; 2], t: u32, out: &mut TickOutput) {
         let cap = self.cfg.max_headway();
         let layout = self.cfg.layout;
-        let link_capacity = self.link_capacity();
 
         // 每個來向有沒有交織動線的車在排隊：這一秒開始放行前先看，不受同秒放行順序影響
         let crossing_queued: [[bool; 4]; 2] = Junction::ALL.map(|j| {
@@ -1065,7 +1064,7 @@ impl Interchange {
 
                     // 連接段已滿：通往連接段的車不能放行（FIFO，整條車道被擋）
                     if leads_to_link(j, arm, front.dest)
-                        && self.link_occupancy(j.out_link()) >= link_capacity
+                        && self.link_occupancy(j.out_link()) >= self.link_capacity(j.out_link())
                     {
                         continue;
                     }
@@ -1776,7 +1775,9 @@ mod tests {
         assert_eq!(s.link_in_transit(Link::Eastbound), 1);
         assert_eq!(s.link_fed_queue(Junction::E), 3);
         assert_eq!(s.link_occupancy(Link::Eastbound), 4);
-        assert_eq!(s.link_capacity(), 27);
+        // 每車道 120 m ÷ 6.5 m ＝ 18 台（假設值）：東行 3 車道 54 台、西行 4 車道 72 台
+        assert_eq!(s.link_capacity(Link::Eastbound), 54);
+        assert_eq!(s.link_capacity(Link::Westbound), 72);
         assert_eq!(s.link_occupancy(Link::Westbound), 0);
         assert!(!s.link_full(Link::Eastbound));
     }
@@ -1784,8 +1785,8 @@ mod tests {
     #[test]
     fn 連接段滿載時上游通往連接段的車不放行_其他車道照放() {
         let mut s = empty(SimConfig::default());
-        // E.Eb 排 27 台：占用 = 容量
-        for _ in 0..27 {
+        // E.Eb 排 54 台（東行容量）：占用 = 容量
+        for _ in 0..54 {
             s.place(Junction::E, Arm::Eb, Dest::East);
         }
         assert!(s.link_full(Link::Eastbound));
@@ -1843,7 +1844,7 @@ mod tests {
     fn 連接段滿載時不通往連接段的車道照放() {
         // 往平面道路（右轉）的車排在 W.Eb 的右轉專用車道隊首：滿載時照走
         let mut s = empty(SimConfig::default());
-        for _ in 0..27 {
+        for _ in 0..54 {
             s.place(Junction::E, Arm::Eb, Dest::East);
         }
         s.place(Junction::W, Arm::Eb, Dest::Surface);
@@ -2234,13 +2235,13 @@ mod tests {
 
         // 連接段滿載：W.Eb 全是往東（通往連接段）的車道不算 → P0 需求 0；
         // 但 L3 隊首若是往平面道路就仍算
-        for _ in 0..27 {
+        for _ in 0..54 {
             s.place(Junction::E, Arm::Eb, Dest::East);
         }
         assert!(s.link_full(Link::Eastbound));
         assert_eq!(s.phase_demands(Junction::W, Layout::Before)[2], 0);
         // E.Eb 自己的 main（連接段供車的來向）不受影響
-        assert_eq!(s.phase_demands(Junction::E, Layout::Before)[2], 14);
+        assert_eq!(s.phase_demands(Junction::E, Layout::Before)[2], 27);
         // W 的 Wb（被連接段供車）排隊
         s.place(Junction::W, Arm::Wb, Dest::West);
         assert_eq!(s.link_fed_queue(Junction::W), 1);
@@ -2250,7 +2251,7 @@ mod tests {
     #[test]
     fn 隊首往平面道路的車道在連接段滿載時仍計入需求() {
         let mut s = empty(SimConfig::default());
-        for _ in 0..27 {
+        for _ in 0..54 {
             s.place(Junction::E, Arm::Eb, Dest::East);
         }
         // W.Eb：往平面道路（右轉）走 L3、L4，先放 3 台；再放往東的 4 台（L0、L1、L2 各 1，第 4 台回到 L0）
@@ -2798,7 +2799,8 @@ mod tests {
             let err = cfg.validate().unwrap_err();
             assert!(err.contains(expect), "{err}");
         }
-        assert_eq!(SimConfig::default().link_capacity(), 27);
+        assert_eq!(SimConfig::default().link_capacity(Link::Eastbound), 54);
+        assert_eq!(SimConfig::default().link_capacity(Link::Westbound), 72);
     }
 
     #[test]

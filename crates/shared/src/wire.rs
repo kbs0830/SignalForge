@@ -726,7 +726,7 @@ mod tests {
             reports_unanswered: 12,
             layout: Layout::After,
             link_travel_s: 8,
-            link_storage_per_lane: 9,
+            link_storage_per_lane: 18,
             discharge_headway_s: 2,
             right_merge_headway_before_s: 3,
             right_merge_headway_after_s: 2,

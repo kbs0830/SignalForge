@@ -288,7 +288,7 @@ fn run_mode(
     let mut machines = Junction::ALL.map(|j| Machine::new(j, layout, timing.clone(), mode));
     let params = CoordParams {
         layout,
-        link_capacity: sim.link_capacity(),
+        link_capacity: Link::ALL.map(|l| sim.link_capacity(l)),
         priority_ratio: timing.link_priority_ratio,
         ramp_storage_per_lane: sim_cfg.ramp_storage_per_lane(),
         ramp_priority_ratio: timing.ramp_priority_ratio,
@@ -825,7 +825,7 @@ mod tests {
             assert!(metrics.link_full_s.eastbound <= 600 && metrics.link_full_s.westbound <= 600);
         }
         // 滿的那一秒占用要真的 ≥ 容量
-        let cap = small.link_capacity();
+        let cap = small.link_capacity(Link::Eastbound);
         let full_ticks = tight
             .fixed
             .ticks

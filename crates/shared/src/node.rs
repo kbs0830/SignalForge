@@ -491,7 +491,7 @@ mod tests {
         assert!(departed > 0, "40 秒的綠燈應該有車駛離");
         let h = n.health(1, 2, "x");
         assert_eq!(h.layout, Layout::After);
-        assert_eq!((h.link_travel_s, h.link_storage_per_lane), (8, 9));
+        assert_eq!((h.link_travel_s, h.link_storage_per_lane), (8, 18));
         assert_eq!(h.weave_headway_s, 4);
         assert_eq!(
             (

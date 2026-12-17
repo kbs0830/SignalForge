@@ -2312,6 +2312,35 @@ impl Scene {
                         }
                     }
                 }
+                // 連接段開來、順著綠燈尾巴一路開過西側路口方框的車（後端讓它「到了就直接過」，畫面上還是行駛中，
+                // 不是排隊車）：行人上了斑馬線就停在斑馬線東緣，等人走完。連接段容量加大後排在方框前的車變多，
+                // 這種車在綠燈最後幾秒才進方框、行人時相開始時還在路口裡慢慢開，會從行人身上穿過去。
+                if !ped_bands.is_empty()
+                    && let Mode::Transit { dir, .. } = &self.movers[i].mode
+                    && *dir < 0.0
+                    && !self.movers[i].amb
+                {
+                    let m = &self.movers[i];
+                    for b in &ped_bands {
+                        // 只管橫跨車道的南北向斑馬線帶，而且車在帶子東側、y 落在帶子範圍內
+                        if m.y < b.y0 - CAR_W || m.y > b.y1 + CAR_W {
+                            continue;
+                        }
+                        let to = m.x - CAR_L / 2.0 - b.x1;
+                        if to > -0.5 && m.v * m.v / (2.0 * to.max(0.5)) <= B_MAX {
+                            let wall = Lead {
+                                gap: to + 4.0,
+                                v: 0.0,
+                                idx: i,
+                                fixed: false,
+                                exact: false,
+                            };
+                            if lead.is_none_or(|l| wall.gap < l.gap) {
+                                lead = Some(wall);
+                            }
+                        }
+                    }
+                }
                 // 左轉車放行後還沒進方框：對向直行車還在方框裡就先停在方框外（虛擬的牆），
                 // 不是開進去跟它同時在路口裡；放行後最多等 LEFT_HOLD_S 秒，不會卡死
                 let c = &self.movers[i];
@@ -2673,7 +2702,8 @@ impl Scene {
         let band = ped_bands(ped_phase)[k];
         if self.movers.iter().any(|m| {
             !m.amb
-                && matches!(m.mode, Mode::Depart { rot: false, .. })
+                && (matches!(m.mode, Mode::Depart { rot: false, .. })
+                    || matches!(m.mode, Mode::Transit { dir, .. } if dir < 0.0))
                 && band.contains(m.x, m.y, CAR_L / 2.0 + 3.0 + m.v * 0.8)
         }) {
             self.ped_timer = 0.2;
@@ -3238,7 +3268,7 @@ pub mod tests {
             link: l,
             in_transit: 0,
             occupancy: 0,
-            capacity: 27,
+            capacity: l.capacity(signalforge_shared::geo::LINK_STORAGE_PER_LANE),
             full_s: 0,
         };
         LiveState {
