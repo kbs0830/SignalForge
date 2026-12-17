@@ -2001,6 +2001,7 @@ impl LabSim {
                 turn: v.turn,
                 finished: true,
                 kind: v.kind,
+                arm: entry_arm(&self.net, &v),
             });
         }
     }
@@ -2110,6 +2111,7 @@ impl LabSim {
                 turn: v.turn,
                 finished: false,
                 kind: v.kind,
+                arm: entry_arm(&self.net, v),
             });
         }
         for e in &self.entries {
@@ -2141,6 +2143,11 @@ impl LabSim {
         );
         m.ring_changes = f64::from(self.ring_changes);
         m.ring_changes_risky = f64::from(self.ring_changes_risky);
+        for c in self.ctl.iter().flatten() {
+            m.left_skips += f64::from(c.left_skips);
+            m.left_saved_s += c.left_saved_s;
+            m.left_extra_s += c.left_extra_s;
+        }
         if let Some(c) = &self.curb {
             m.curb_stops = f64::from(c.stops_done);
             m.blocked_by_stop = f64::from(c.blocked);
@@ -2337,5 +2344,13 @@ impl LabSim {
             SegKind::Approach { arm, .. } => Some(arm),
             _ => None,
         }
+    }
+}
+
+/// 車進來的來向（路線第一段的進口來向）。
+fn entry_arm(net: &super::net::Net, v: &Veh) -> u8 {
+    match net.segs[v.route[0].0].kind {
+        SegKind::Approach { arm, .. } => arm as u8,
+        _ => 0,
     }
 }

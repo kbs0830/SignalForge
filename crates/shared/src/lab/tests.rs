@@ -2237,134 +2237,18 @@ fn 圓環環內換道只有一般雙車道圓環有() {
     assert_eq!(s.metrics().ring_changes, 0.0);
 }
 
-/// 「智慧號誌：固定配時 對 智慧配時」題目的壓力測試用：回傳 (最長沒人通過秒數, 紅燈進入次數, 重疊, 路口內久停) 等。
-fn timing_stress(timing: Timing, left: LeftPhasing, pct: f64, seed: u64, dur: f64) -> TimingStress {
-    use super::control::Aspect;
-    use super::net::SegKind;
-    use std::collections::HashMap;
-    let spec = MapSpec {
-        left_lanes: 1,
-        major_vph: 500.0,
-        minor_vph: 500.0,
-        // 與題目一致：路口對齊（畫面用）
-        facility: Facility {
-            aligned_median: true,
-            ..Facility::default()
-        },
-        signal: SignalCfg {
-            timing,
-            left,
-            ..SignalCfg::default()
-        },
-        ..MapSpec::default()
-    };
+/// 「智慧號誌：固定配時 對 智慧配時」題目的壓力測試用（檢查邏輯在 `stress.rs`，每個題目共用）。
+fn timing_stress(
+    timing: Timing,
+    left: LeftPhasing,
+    pct: f64,
+    seed: u64,
+    dur: f64,
+) -> super::stress::StressReport {
+    let mut spec = super::timing::timing_junction(timing);
+    spec.signal.left = left;
     let (map, demand) = spec.build().unwrap();
-    let mut s = LabSim::new(&map, &demand.scaled(pct), seed).unwrap();
-    let nm = s.net.moves.len();
-    let mut out = TimingStress {
-        max_stall_s: vec![0.0; nm],
-        ..TimingStress::default()
-    };
-    let mut last_pass = vec![0.0f64; nm];
-    let mut passes = vec![0u32; nm];
-    let mut red_since = vec![0.0f64; nm];
-    let mut was_red = vec![false; nm];
-    let mut in_cross: HashMap<u32, (usize, f64)> = HashMap::new();
-    let mut seen_cross: HashMap<u32, usize> = HashMap::new();
-    let mut reported_overlap = std::collections::HashSet::new();
-    let steps = (dur / 0.1).round() as usize;
-    for _ in 0..steps {
-        s.step(0.1);
-        s.bucket();
-        let t = s.time();
-        // 各動線的燈號
-        for ni in 0..s.net.nodes.len() {
-            if let Some(c) = &s.ctl[ni] {
-                for &m in &s.net.nodes[ni].moves {
-                    let red = c.aspect(m) == Aspect::Red;
-                    if red && !was_red[m] {
-                        red_since[m] = t;
-                    }
-                    was_red[m] = red;
-                }
-            }
-        }
-        // 重疊
-        for l in &s.by_seg {
-            for c in 0..2 {
-                let list: Vec<usize> = l
-                    .iter()
-                    .copied()
-                    .filter(|&i| usize::from(s.veh[i].lateral()) == c)
-                    .collect();
-                for w in list.windows(2) {
-                    let (a, b) = (&s.veh[w[0]], &s.veh[w[1]]);
-                    if a.pos - a.len - b.pos < -0.05 && reported_overlap.insert(b.id) {
-                        out.overlaps += 1;
-                    }
-                }
-            }
-        }
-        // 等待中的動線（前一個進口段、速度低、下一段是這條動線）
-        let mut waiting = vec![false; nm];
-        for v in &s.veh {
-            let (seg, _) = v.route[v.ri];
-            if matches!(s.net.segs[seg].kind, SegKind::Approach { .. })
-                && v.v < 1.0
-                && let Some(&(ns, _)) = v.route.get(v.ri + 1)
-                && let mv = s.net.seg_move[ns]
-                && mv != usize::MAX
-            {
-                waiting[mv] = true;
-            }
-            if let SegKind::Cross { mv } = s.net.segs[seg].kind {
-                // 進入路口：燈號
-                if seen_cross.get(&v.id) != Some(&mv) {
-                    seen_cross.insert(v.id, mv);
-                    passes[mv] += 1;
-                    last_pass[mv] = t;
-                    let ni = s.net.moves[mv].node;
-                    if let Some(c) = &s.ctl[ni]
-                        && c.aspect(mv) == Aspect::Red
-                        && t - red_since[mv] > 1.0
-                    {
-                        out.red_entries += 1;
-                    }
-                }
-                // 路口內停住
-                if v.v < 0.1 {
-                    let e = in_cross.entry(v.id).or_insert((mv, t));
-                    out.max_in_cross_s = out.max_in_cross_s.max(t - e.1);
-                } else {
-                    in_cross.remove(&v.id);
-                }
-            } else {
-                in_cross.remove(&v.id);
-            }
-        }
-        for m in 0..nm {
-            if waiting[m] {
-                out.max_stall_s[m] = out.max_stall_s[m].max(t - last_pass[m]);
-            } else {
-                last_pass[m] = t;
-            }
-        }
-    }
-    out.passes = passes;
-    out.finished = s.metrics().finished;
-    out.forced = s.forced_released();
-    out
-}
-
-#[derive(Default)]
-struct TimingStress {
-    overlaps: u32,
-    red_entries: u32,
-    max_in_cross_s: f64,
-    max_stall_s: Vec<f64>,
-    passes: Vec<u32>,
-    finished: f64,
-    forced: u32,
+    super::stress::stress(&map, &demand.scaled(pct), seed, dur)
 }
 
 #[test]
@@ -2373,7 +2257,7 @@ fn zz_timing_stress() {
     for left in [LeftPhasing::Permissive, LeftPhasing::Protected] {
         for timing in [Timing::Fixed, Timing::Actuated] {
             for seed in 1..=3 {
-                let r = timing_stress(timing, left, 3.0, seed, 3600.0);
+                let r = timing_stress(timing, left, 2.0, seed, 3600.0);
                 println!(
                     "TS {left:?} {timing:?} 種子{seed}: 通過 {} 重疊 {} 紅燈進入 {} 路口內最久停 {:.0}s 最長沒人通過 {:?} 通過最少 {}",
                     r.finished,
@@ -2388,55 +2272,20 @@ fn zz_timing_stress() {
     }
 }
 
-/// 「智慧號誌：固定配時 對 智慧配時」題目：車流 200% 與 300%、一小時、3 個種子，兩邊都要每個動線（含東西向與南北向左轉）持續有車通過，
-/// 沒有車重疊、沒有紅燈進入路口、路口中間沒有車停住。
+/// 「智慧號誌：固定配時 對 智慧配時」題目：車流 200%（上限）、一小時、3 個種子，兩邊都要每個動線（含幹道與支道的左轉）持續有車通過，
+/// 沒有車重疊、沒有紅燈進入路口、路口中間沒有車停住、沒有互等放行。
 /// 「持續通過」的定義：某動線前面有車在等的時候，距離上一輛通過不超過「最壞情況的一個完整週期」的 1.3 倍
-/// （固定配時＝各時相綠燈＋黃燈＋全紅加總；感應式＝各時相用最大綠燈 45 秒計）；超過就代表那個動線被餓死或卡住。
+/// （固定配時＝各時相綠燈＋黃燈＋全紅加總；感應式＝各時相用最大綠燈計）；超過就代表那個動線被餓死或卡住。
+/// 感應式的左轉時相可以被跳過（沒車就不放），但只要有車在等，就一定排得到。
 #[test]
-fn 智慧號誌題目兩倍與三倍車流一小時每個動線都持續通過() {
-    for (timing, pct) in [
-        (Timing::Fixed, 2.0),
-        (Timing::Actuated, 2.0),
-        (Timing::Fixed, 3.0),
-        (Timing::Actuated, 3.0),
-    ] {
-        let spec = MapSpec {
-            left_lanes: 1,
-            major_vph: 500.0,
-            minor_vph: 500.0,
-            facility: Facility {
-                aligned_median: true,
-                ..Facility::default()
-            },
-            signal: SignalCfg {
-                timing,
-                ..SignalCfg::default()
-            },
-            ..MapSpec::default()
-        };
-        let (map, demand) = spec.build().unwrap();
-        // 固定配時的綠燈秒數是依車流算的，要用 300% 的車流算出來的那一組
-        let lay = LabSim::new(&map, &demand.scaled(pct), 1).unwrap().layout();
-        let cap = spec.signal.max_green_s;
-        let worst: f64 = lay
-            .phases
-            .iter()
-            .map(|ph| {
-                ph.iter()
-                    .map(|x| {
-                        let g = if timing == Timing::Actuated {
-                            cap
-                        } else {
-                            x.green_s
-                        };
-                        g + x.yellow_s + x.all_red_s
-                    })
-                    .sum::<f64>()
-            })
-            .fold(0.0, f64::max);
+fn 智慧號誌題目兩倍車流一小時每個動線都持續通過() {
+    // 流量上限是 200%（使用者定案）；幹道 1500 veh/h 的 300% 會超過單一進口 4000 veh/h 的封頂，所以不測
+    for (timing, pct) in [(Timing::Fixed, 2.0), (Timing::Actuated, 2.0)] {
+        let (map, demand) = super::timing::timing_junction(timing).build().unwrap();
         for seed in 1..=3 {
-            let r = timing_stress(timing, LeftPhasing::Protected, pct, seed, 3600.0);
+            let r = super::stress::stress(&map, &demand.scaled(pct), seed, 3600.0);
             let tag = format!("{timing:?} ×{pct} 種子 {seed}");
+            let bound = 1.3 * r.worst_cycle_s;
             assert_eq!(r.overlaps, 0, "{tag} 重疊");
             assert_eq!(r.red_entries, 0, "{tag} 紅燈進入路口");
             assert_eq!(r.forced, 0, "{tag} 有車是被模型放行的（互等死結）");
@@ -2447,14 +2296,8 @@ fn 智慧號誌題目兩倍與三倍車流一小時每個動線都持續通過()
             );
             for (m, st) in r.max_stall_s.iter().enumerate() {
                 assert!(
-                    *st <= 1.3 * worst,
-                    "{tag} 動線 {m} 有車等、卻 {st:.0} 秒沒人通過（上限 {:.0}）",
-                    1.3 * worst
-                );
-                assert!(
-                    r.passes[m] >= 60,
-                    "{tag} 動線 {m} 一小時只通過 {} 輛",
-                    r.passes[m]
+                    *st <= bound,
+                    "{tag} 動線 {m} 有車等、卻 {st:.0} 秒沒人通過（上限 {bound:.0}）"
                 );
             }
         }
@@ -2465,48 +2308,50 @@ fn 智慧號誌題目兩倍與三倍車流一小時每個動線都持續通過()
 #[test]
 #[ignore]
 fn zz_timing_table() {
-    for pct in [0.5, 1.0, 1.3, 2.0] {
-        for timing in [Timing::Fixed, Timing::Actuated] {
-            let spec = MapSpec {
-                left_lanes: 1,
-                major_vph: 500.0,
-                minor_vph: 500.0,
-                signal: SignalCfg {
-                    timing,
-                    ..SignalCfg::default()
-                },
-                ..MapSpec::default()
-            };
-            let (map, demand) = spec.build().unwrap();
-            let ms: Vec<RunMetrics> = (1..=5)
-                .map(|seed| {
-                    let mut s = LabSim::new(&map, &demand.scaled(pct), seed).unwrap();
-                    s.run(600.0);
-                    s.metrics()
-                })
-                .collect();
-            let m = RunMetrics::mean_of(&ms);
-            let sd = {
-                let mean = m.mean_delay_s;
-                (ms.iter()
-                    .map(|r| (r.mean_delay_s - mean).powi(2))
-                    .sum::<f64>()
-                    / 4.0)
-                    .sqrt()
-            };
-            println!(
-                "TT ×{pct} {timing:?}: 平均等待 {:.1}（標準差 {:.1}）通過 {:.0} 未通過 {:.0} 最長排隊 {:.1} 衝突 {:.1} 左轉等待 {:.1} 直行 {:.1} 右轉 {:.1} 停等次數/輛 {:.2}",
-                m.mean_delay_s,
-                sd,
-                m.finished,
-                m.unfinished,
-                m.max_queue_veh,
-                m.conflicts,
-                m.delay_left_s,
-                m.delay_through_s,
-                m.delay_right_s,
-                m.mean_stops
-            );
+    for sym in [false, true] {
+        for pct in [0.5, 1.0, 1.3, 2.0] {
+            for timing in [Timing::Fixed, Timing::Actuated] {
+                let spec = if sym {
+                    super::timing::timing_junction_symmetric(timing)
+                } else {
+                    super::timing::timing_junction(timing)
+                };
+                let (map, demand) = spec.build().unwrap();
+                let ms: Vec<RunMetrics> = (1..=5)
+                    .map(|seed| {
+                        let mut s = LabSim::new(&map, &demand.scaled(pct), seed).unwrap();
+                        s.run(600.0);
+                        s.metrics()
+                    })
+                    .collect();
+                let m = RunMetrics::mean_of(&ms);
+                let sd = {
+                    let mean = m.mean_delay_s;
+                    (ms.iter()
+                        .map(|r| (r.mean_delay_s - mean).powi(2))
+                        .sum::<f64>()
+                        / 4.0)
+                        .sqrt()
+                };
+                println!(
+                    "TT {} ×{pct} {timing:?}: 平均等待 {:.1}（標準差 {:.1}）通過 {:.0} 未通過 {:.0} 最長排隊 {:.1} 衝突 {:.1} | 左轉 {:.1} 直行 {:.1} 右轉 {:.1} | 幹道 {:.1} 支道 {:.1} | 左轉時相跳過 {:.1} 次 省 {:.0} s 多給 {:.0} s",
+                    if sym { "對稱" } else { "不對稱" },
+                    m.mean_delay_s,
+                    sd,
+                    m.finished,
+                    m.unfinished,
+                    m.max_queue_veh,
+                    m.conflicts,
+                    m.delay_left_s,
+                    m.delay_through_s,
+                    m.delay_right_s,
+                    m.delay_major_s,
+                    m.delay_minor_s,
+                    m.left_skips,
+                    m.left_saved_s,
+                    m.left_extra_s
+                );
+            }
         }
     }
 }

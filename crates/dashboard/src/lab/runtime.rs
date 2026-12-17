@@ -169,6 +169,11 @@ pub struct SideLive {
     pub curb_blocked_wait_s: f64,
     /// 圓環題目：到目前為止環道內換車道的次數（其他題目是 0）。
     pub ring_changes: u32,
+    /// 智慧號誌題目：左轉車平均延滯、感應式左轉時相被跳過的次數、縮短省下與延長多給的綠燈秒數（固定配時全是 0）。
+    pub left_delay_s: f64,
+    pub left_skips: u32,
+    pub left_saved_s: f64,
+    pub left_extra_s: f64,
 }
 
 impl SideLive {
@@ -184,7 +189,7 @@ impl SideLive {
     /// 差距句用的累計數字：機車那一組只算機車。
     pub fn tally(&self, focus: Focus) -> Tally {
         match focus {
-            Focus::All | Focus::Curb | Focus::Ring => Tally {
+            Focus::All | Focus::Curb | Focus::Ring | Focus::Timing => Tally {
                 passed: self.passed,
                 delay_s: self.delay_s,
                 conflicts: self.conflicts,
@@ -461,6 +466,10 @@ impl SimCtl {
                         curb_bypass: m.bypass_changes as u32,
                         curb_blocked_wait_s: m.blocked_wait_s,
                         ring_changes: m.ring_changes as u32,
+                        left_delay_s: m.delay_left_s,
+                        left_skips: m.left_skips as u32,
+                        left_saved_s: m.left_saved_s,
+                        left_extra_s: m.left_extra_s,
                     }
                 };
                 let live = Live {

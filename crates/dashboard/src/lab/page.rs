@@ -473,6 +473,12 @@ fn SideView(ctl: SimCtl, idx: usize) -> impl IntoView {
             (Focus::Moto, 1) => ("機車平均延滯", "秒"),
             (Focus::Moto, 2) => ("機車排隊", "輛"),
             (Focus::Moto, _) => ("涉機車衝突", "次"),
+            (Focus::Timing, 0) => ("已通過", "輛"),
+            (Focus::Timing, 1) => ("平均延滯", "秒"),
+            (Focus::Timing, 2) => ("目前排隊", "輛"),
+            (Focus::Timing, 3) => ("左轉車平均延滯", "秒"),
+            (Focus::Timing, 4) => ("左轉時相被跳過", "次"),
+            (Focus::Timing, _) => ("左轉綠燈縮短省下", "秒"),
             (Focus::Curb, 0) => ("已通過", "輛"),
             (Focus::Curb, 1) => ("平均延滯", "秒"),
             (Focus::Curb, 2) => ("目前排隊", "輛"),
@@ -493,6 +499,12 @@ fn SideView(ctl: SimCtl, idx: usize) -> impl IntoView {
             (Focus::Moto, 1) => format!("{:.1}", s.moto_delay_s),
             (Focus::Moto, 2) => s.moto_queue.to_string(),
             (Focus::Moto, _) => s.moto_conflicts.to_string(),
+            (Focus::Timing, 0) => s.passed.to_string(),
+            (Focus::Timing, 1) => format!("{:.1}", s.delay_s),
+            (Focus::Timing, 2) => s.queue.to_string(),
+            (Focus::Timing, 3) => format!("{:.1}", s.left_delay_s),
+            (Focus::Timing, 4) => s.left_skips.to_string(),
+            (Focus::Timing, _) => format!("{:.0}", s.left_saved_s),
             (Focus::Curb, 0) => s.passed.to_string(),
             (Focus::Curb, 1) => format!("{:.1}", s.delay_s),
             (Focus::Curb, 2) => s.queue.to_string(),
@@ -530,7 +542,7 @@ fn SideView(ctl: SimCtl, idx: usize) -> impl IntoView {
             </div>
             <div class="mt-2 grid grid-cols-2 gap-x-4 gap-y-2 sm:grid-cols-4">
                 {move || {
-                    let n = if ctl.titles.with(|t| t.focus) == Focus::Curb { 6 } else { 4 };
+                    let n = if matches!(ctl.titles.with(|t| t.focus), Focus::Curb | Focus::Timing) { 6 } else { 4 };
                     (0..n).map(kpi).collect_view()
                 }}
             </div>
@@ -563,6 +575,14 @@ fn GapStrip(ctl: SimCtl) -> impl IntoView {
                 })
             });
             return super::curb::live_sentence(&t.names[0], &t.names[1], &a, &b, live_t);
+        }
+        if t.focus == Focus::Timing {
+            let (live_t, a, b) = ctl.live.with(|l| {
+                l.map_or((0.0, SideLive::default(), SideLive::default()), |l| {
+                    (l.t, l.a, l.b)
+                })
+            });
+            return super::timing::live_sentence(&t.names[0], &t.names[1], &a, &b, live_t);
         }
         let (live_t, a, b) = ctl.live.with(|l| {
             l.map_or((0.0, Tally::default(), Tally::default()), |l| {
