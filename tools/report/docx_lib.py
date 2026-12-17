@@ -136,7 +136,11 @@ def table(doc, header, rows, widths_cm, size=10.5, align=None, keep=None):
         p.paragraph_format.line_spacing = 1.15
         p.paragraph_format.space_after = Pt(1)
         p.paragraph_format.space_before = Pt(1)
-        add_text(p, str(text), size, bold)
+        parts = str(text).split("\n")
+        for k, part in enumerate(parts):
+            add_text(p, part, size, bold)
+            if k < len(parts) - 1:
+                p.add_run().add_break()
 
     for i, h in enumerate(header):
         fill(t.rows[0].cells[i], h, True, "c")
