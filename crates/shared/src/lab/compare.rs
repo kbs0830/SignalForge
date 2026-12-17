@@ -122,7 +122,11 @@ fn base_signal() -> MapSpec {
         left_lanes: 1,
         major_vph: 500.0,
         minor_vph: 500.0,
-        signal: SignalCfg::default(),
+        // 舊的比較頁 A／B／C 組維持許可式（它們的結果有逐位元鎖定）
+        signal: SignalCfg {
+            left: LeftPhasing::Permissive,
+            ..SignalCfg::default()
+        },
         ..MapSpec::default()
     }
 }
@@ -228,15 +232,29 @@ pub fn preset_group_a() -> Vec<Scenario> {
     v
 }
 
+/// 比較頁是階段二以前的固定對照（數字鎖在 docs/LAB-MODEL.md），機車模板在階段二改成保護式左轉，
+/// 這裡把它們改回當時的許可式，比較頁的數字才不變。路口實驗室的題目用的是新的保護式。
+fn legacy_left(tpl: &str, mut map: LabMap) -> LabMap {
+    if tpl.starts_with("tw_moto_") {
+        for n in &mut map.nodes {
+            if let super::map::Control::Signal(c) = &mut n.control {
+                c.left = LeftPhasing::Permissive;
+            }
+        }
+    }
+    map
+}
+
 fn from_template(name: &str, group: &str, sub: &str, tpl: &str) -> Option<Scenario> {
     let p = LabMap::template(tpl).ok()?;
-    let label = p.map.name.clone();
+    let map = legacy_left(tpl, p.map);
+    let label = map.name.clone();
     Some(Scenario {
         name: name.into(),
         group: group.into(),
         subgroup: sub.into(),
         label,
-        map: p.map,
+        map,
         demand: p.demand,
     })
 }
@@ -249,7 +267,7 @@ fn from_template(name: &str, group: &str, sub: &str, tpl: &str) -> Option<Scenar
 pub fn preset_group_b() -> Vec<Scenario> {
     let mut v = Vec::new();
     let sig = |f: &dyn Fn(&mut SignalCfg)| {
-        let mut s = SignalCfg::default();
+        let mut s = base_signal().signal;
         f(&mut s);
         MapSpec {
             signal: s,
@@ -362,13 +380,14 @@ pub fn preset_group_c() -> Vec<Scenario> {
         .iter()
         .filter_map(|(name, tpl, sub)| {
             let p = LabMap::template(tpl).ok()?;
-            let label = p.map.name.clone();
+            let map = legacy_left(tpl, p.map);
+            let label = map.name.clone();
             Some(Scenario {
                 name: (*name).into(),
                 group: "C".into(),
                 subgroup: (*sub).into(),
                 label,
-                map: p.map,
+                map,
                 demand: p.demand,
             })
         })

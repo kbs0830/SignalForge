@@ -77,6 +77,30 @@ pub struct RunMetrics {
     /// 被擋住的車換到旁邊車道繞過臨停車的次數。
     #[serde(default)]
     pub bypass_changes: f64,
+    /// 避車灣滿了、沒停成而照常往前開的臨停車數。
+    #[serde(default)]
+    pub curb_skipped: f64,
+    /// 被臨停車擋住的車在連鎖裡停滯的車輛秒數（總和；紅燈本來就要等的部分也在內，所以是上限）。
+    #[serde(default)]
+    pub blocked_wait_s: f64,
+    /// 圓環環道內換車道的次數（一般雙車道圓環：內側車道的車出環前切到外側車道；渦輪式不換道，為 0）。
+    #[serde(default)]
+    pub ring_changes: f64,
+    /// 其中換進去的當下，目標車道上有車太近（上游來車 3 秒內到、或車身蓋住）的次數；模型不讓換道的車等空檔，這項只量不管。
+    #[serde(default)]
+    pub ring_changes_risky: f64,
+    /// 十字路口：主要道路（來向 0、2）與次要道路（來向 1、3）的車平均延滯（秒）。
+    #[serde(default)]
+    pub delay_major_s: f64,
+    #[serde(default)]
+    pub delay_minor_s: f64,
+    /// 感應式的左轉專用時相：被跳過的次數、比固定配時給的綠燈省下的秒數、多給的秒數（固定配時全是 0）。
+    #[serde(default)]
+    pub left_skips: f64,
+    #[serde(default)]
+    pub left_saved_s: f64,
+    #[serde(default)]
+    pub left_extra_s: f64,
 }
 
 pub(crate) fn percentile(sorted: &[f64], p: f64) -> f64 {
@@ -95,6 +119,8 @@ pub(crate) struct VehRecord {
     pub turn: Turn,
     pub finished: bool,
     pub kind: VehicleKind,
+    /// 進入的來向（十字路口：偶數是主要道路、奇數是次要道路）。
+    pub arm: u8,
 }
 
 impl RunMetrics {
@@ -148,6 +174,18 @@ impl RunMetrics {
         let (n_car, delay_car_s) = by_kind(VehicleKind::Car);
         let (n_moto, delay_moto_s) = by_kind(VehicleKind::Motorcycle);
         let (n_bike, delay_bike_s) = by_kind(VehicleKind::Bicycle);
+        let by_road = |odd: bool| {
+            let v: Vec<f64> = recs
+                .iter()
+                .filter(|r| (r.arm % 2 == 1) == odd)
+                .map(|r| r.delay)
+                .collect();
+            if v.is_empty() {
+                0.0
+            } else {
+                v.iter().sum::<f64>() / v.len() as f64
+            }
+        };
         Self {
             duration_s,
             spawned: n as f64,
@@ -187,6 +225,15 @@ impl RunMetrics {
             max_queue_curb_arm: 0.0,
             delay_curb_arm_s: 0.0,
             bypass_changes: 0.0,
+            curb_skipped: 0.0,
+            blocked_wait_s: 0.0,
+            ring_changes: 0.0,
+            ring_changes_risky: 0.0,
+            delay_major_s: by_road(false),
+            delay_minor_s: by_road(true),
+            left_skips: 0.0,
+            left_saved_s: 0.0,
+            left_extra_s: 0.0,
         }
     }
 
@@ -229,6 +276,15 @@ impl RunMetrics {
             max_queue_curb_arm: avg(|r| r.max_queue_curb_arm),
             delay_curb_arm_s: avg(|r| r.delay_curb_arm_s),
             bypass_changes: avg(|r| r.bypass_changes),
+            curb_skipped: avg(|r| r.curb_skipped),
+            blocked_wait_s: avg(|r| r.blocked_wait_s),
+            ring_changes: avg(|r| r.ring_changes),
+            ring_changes_risky: avg(|r| r.ring_changes_risky),
+            delay_major_s: avg(|r| r.delay_major_s),
+            delay_minor_s: avg(|r| r.delay_minor_s),
+            left_skips: avg(|r| r.left_skips),
+            left_saved_s: avg(|r| r.left_saved_s),
+            left_extra_s: avg(|r| r.left_extra_s),
         }
     }
 }

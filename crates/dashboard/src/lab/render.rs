@@ -377,6 +377,12 @@ impl RScene {
                     ctx.set_line_width(0.15);
                     ctx.stroke();
                 }
+                ZoneKind::RingWeave => {
+                    // 一般雙車道圓環：模型讓內側車道的車切到外側車道的位置（示意）
+                    poly_path(ctx, &z.poly);
+                    ctx.set_fill_style_str("rgba(244,180,0,0.22)");
+                    ctx.fill();
+                }
                 ZoneKind::Island | ZoneKind::CornerIsland | ZoneKind::CentralIsland => {
                     poly_path(ctx, &z.poly);
                     ctx.set_fill_style_str(GRASS);
@@ -431,6 +437,17 @@ impl RScene {
                     ctx.stroke();
                     dash(ctx, &[]);
                 }
+                LineKind::RaisedDivider => {
+                    // 渦輪式圓環的實體車道分隔：白邊、灰心的矮緣石（示意）
+                    ctx.set_stroke_style_str(PAINT);
+                    ctx.set_line_width(0.9);
+                    trace(ctx, &l.pts);
+                    ctx.stroke();
+                    ctx.set_stroke_style_str(KERB);
+                    ctx.set_line_width(0.6);
+                    trace(ctx, &l.pts);
+                    ctx.stroke();
+                }
                 LineKind::LaneSolid | LineKind::Edge | LineKind::FlushEdge => {
                     ctx.set_stroke_style_str(PAINT);
                     ctx.set_line_width(hair);
@@ -484,6 +501,13 @@ impl RScene {
     // ------------------------------------------------------------ 號誌燈
 
     fn draw_lamps(&self, ctx: &CanvasRenderingContext2d, frame: &LabFrame, s: f64) {
+        // 有獨立的左轉時相（保護式）：左轉箭頭燈永遠畫出來，不只在跟直行燈不同色的時候
+        let split_left = self
+            .layout
+            .phases
+            .iter()
+            .flatten()
+            .any(|p| p.label.contains("左轉"));
         for lamp in &self.lamps {
             let lane_state = |lane: Option<usize>| {
                 lane.and_then(|ln| {
@@ -504,9 +528,9 @@ impl RScene {
             if let Some(st) = main {
                 draw_lamp(ctx, lamp.p, lamp.d, st, false, s);
             }
-            // 左轉燈與直行燈同色時只畫一顆；不同色才另畫左轉箭頭燈
+            // 沒有獨立左轉時相：左轉燈與直行燈同色時只畫一顆；不同色才另畫左轉箭頭燈
             if let Some(st) = bay
-                && main.is_none_or(|m| m.0 != st.0)
+                && (split_left || main.is_none_or(|m| m.0 != st.0))
             {
                 let p = [lamp.p[0] + lamp.d[0] * 2.8, lamp.p[1] + lamp.d[1] * 2.8];
                 draw_lamp(ctx, p, lamp.d, st, true, s);
@@ -678,6 +702,7 @@ fn aspect_color(a: Aspect) -> &'static str {
 }
 
 /// 一組號誌燈：深色燈箱、三顆燈泡亮目前那顆；縮得很小時只畫一顆亮燈。
+/// `arrow` 為真時畫左轉箭頭燈：方形燈箱裡一個左轉箭頭，箭頭的顏色就是目前的燈色（綠箭頭亮時左轉車才走）。
 fn draw_lamp(
     ctx: &CanvasRenderingContext2d,
     p: P,
@@ -690,7 +715,9 @@ fn draw_lamp(
     ctx.save();
     let _ = ctx.translate(p[0], p[1]);
     let _ = ctx.rotate(d[1].atan2(d[0]));
-    if s < 7.0 {
+    if arrow {
+        left_arrow_lamp(ctx, color, s);
+    } else if s < 7.0 {
         // 遠看：一顆大亮點，外圍深色環
         ctx.fill_circle(OUTLINE, 0.0, 0.0, 0.95);
         ctx.fill_circle(color, 0.0, 0.0, 0.65);
@@ -716,25 +743,28 @@ fn draw_lamp(
             }
         }
     }
-    if arrow {
-        small_arrow(ctx);
-    }
     ctx.restore();
 }
 
-/// 左轉箭頭燈的記號：燈旁一個小白箭頭（局部座標，+x 是離開路口的方向）。
-fn small_arrow(ctx: &CanvasRenderingContext2d) {
-    ctx.set_stroke_style_str("#FFFFFF");
-    ctx.set_fill_style_str("#FFFFFF");
-    ctx.set_line_width(0.2);
+/// 左轉箭頭燈（局部座標：+x 離開路口、−y 是駕駛的左手邊，與畫布的 y 軸方向一致）：深色方箱，裡面一個彎成「先直走再往左」的箭頭。
+/// 縮得小時整個放大一點，才看得出是箭頭。
+fn left_arrow_lamp(ctx: &CanvasRenderingContext2d, color: &str, s: f64) {
+    let k = if s < 7.0 { 1.5 } else { 1.0 };
+    ctx.scale(k, k).ok();
+    ctx.fill_rrect(OUTLINE, -0.95, -0.95, 1.9, 1.9, 0.35);
+    ctx.set_stroke_style_str(color);
+    ctx.set_fill_style_str(color);
+    ctx.set_line_width(0.28);
+    // 車往 -x 走：從路口外側（+x）進來，轉向 -y（左）
     ctx.begin_path();
-    ctx.move_to(0.0, -0.9);
-    ctx.line_to(0.0, -1.6);
+    ctx.move_to(0.55, 0.0);
+    ctx.line_to(-0.2, 0.0);
+    ctx.line_to(-0.2, -0.25);
     ctx.stroke();
     ctx.begin_path();
-    ctx.move_to(0.0, -2.1);
-    ctx.line_to(-0.45, -1.5);
-    ctx.line_to(0.45, -1.5);
+    ctx.move_to(-0.2, -0.75);
+    ctx.line_to(-0.58, -0.2);
+    ctx.line_to(0.18, -0.2);
     ctx.close_path();
     ctx.fill();
 }

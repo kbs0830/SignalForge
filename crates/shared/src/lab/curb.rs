@@ -4,7 +4,8 @@
 //! 每個參數的來源與簡化見 `docs/LAB-MODEL.md` 第 15 節；頻率與停留秒數是本專題的假設，沒有出處。
 
 use super::map::{
-    ControlKind, CurbStop, Demand, Facility, JunctionKind, LabError, LabMap, MapSpec,
+    ControlKind, CurbStop, Demand, Facility, JunctionKind, LabError, LabMap, LeftPhasing, MapSpec,
+    SignalCfg,
 };
 
 /// 臨停所在的來向：0＝東向來（往西行駛的幹道進口）。
@@ -18,10 +19,15 @@ pub const CURB_DWELL_S: f64 = 20.0;
 /// 100% 的每個進口流量（veh/h）：幹道（東西向）與次要道路（南北向）。
 /// 取法見 LAB-MODEL.md §15.3：先把沒有臨停的路口流量逐步加大、量出 600 秒內最多通過約 340 輛（四個進口合計），
 /// 100% 取其中約七成多（與六岔路口題目相同的規則）。量出來再取整的值，不是公式。
-pub const CURB_MAJOR_VPH: f64 = 520.0;
-pub const CURB_MINOR_VPH: f64 = 220.0;
+pub const CURB_MAJOR_VPH: f64 = 600.0;
+pub const CURB_MINOR_VPH: f64 = 250.0;
+/// 避車灣的停車格數。**本專題假設**。
+pub const CURB_BAY_SLOTS: u32 = 3;
 /// 進口段長度（公尺）。
 pub const CURB_APPROACH_M: f64 = 150.0;
+
+/// 幹道每個方向的直行車道數（主要情境：一條，臨停車後面的直行車繞不過去）。
+pub const CURB_THROUGH_LANES: u8 = 1;
 
 /// 避車灣題目的路口與 100% 車流。`bay`＝`true` 是停進避車灣，`false` 是直接停在外側車道上。
 /// 臨停次數與停留秒數可以調（單位：次／小時、秒），給測試與敏感度分析用。
@@ -30,22 +36,39 @@ pub fn curb_junction_with(
     per_hour: f64,
     dwell_s: f64,
 ) -> Result<(LabMap, Demand), LabError> {
+    curb_junction_lanes(bay, CURB_THROUGH_LANES, per_hour, dwell_s)
+}
+
+/// 同上，幹道每個方向的直行車道數也可以指定（兩車道對照用）。
+pub fn curb_junction_lanes(
+    bay: bool,
+    through_lanes: u8,
+    per_hour: f64,
+    dwell_s: f64,
+) -> Result<(LabMap, Demand), LabError> {
     let spec = MapSpec {
         kind: JunctionKind::Cross,
         control: ControlKind::Signal,
-        major_through_lanes: 2,
+        major_through_lanes: through_lanes,
         minor_through_lanes: 1,
         left_lanes: 1,
+        left_offset: true,
+        signal: SignalCfg {
+            left: LeftPhasing::Protected,
+            ..SignalCfg::default()
+        },
         major_vph: CURB_MAJOR_VPH,
         minor_vph: CURB_MINOR_VPH,
         approach_len_m: CURB_APPROACH_M,
         facility: Facility {
+            aligned_median: true,
             curb_stop: Some(CurbStop {
                 arm: CURB_ARM,
                 from_line_m: CURB_FROM_LINE_M,
                 per_hour,
                 dwell_s,
                 bay,
+                bay_slots: CURB_BAY_SLOTS,
             }),
             ..Facility::default()
         },

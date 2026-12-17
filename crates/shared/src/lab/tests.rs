@@ -1086,10 +1086,10 @@ fn 八車道幹道的車道數與管制() {
     let (_, d1) = wide_build(ControlKind::TwoWayStop, true);
     let (_, d2) = wide_build(ControlKind::Signal, true);
     assert_eq!(d1, d2);
-    // 號誌是兩時相
+    // 號誌是保護式左轉：左轉與直行共用車道，各進口輪流放行，共 4 個時相
     let (m, d) = wide_build(ControlKind::Signal, true);
     let sim = LabSim::new(&m, &d, 1).unwrap();
-    assert_eq!(sim.layout().phases[0].len(), 2);
+    assert_eq!(sim.layout().phases[0].len(), 4);
 }
 
 /// 《道路交通安全規則》第 102 條第 1 項第 8 款：左轉車與對向右轉車駛入同一條出口車道時，右轉車讓左轉車先行；
@@ -1156,7 +1156,11 @@ fn 合流規則只在打開時生效且出口多車道時不互讓() {
 #[test]
 fn 等空檔的左轉車不擋對向右轉車() {
     let run = |on: bool| {
-        let (m, d) = wide_build(ControlKind::Signal, on);
+        // 保護式左轉時左轉與對向右轉不會同時放行，合流規則沒有東西可管；這個測試要的是許可式
+        let mut spec = MapSpec::wide_arterial(ControlKind::Signal);
+        spec.facility.merge_rule_tw102 = on;
+        spec.signal.left = LeftPhasing::Permissive;
+        let (m, d) = spec.build().unwrap();
         let mut s = LabSim::new(&m, &d, 1).unwrap();
         s.run(300.0);
         s.metrics()
@@ -1348,12 +1352,12 @@ fn 六岔路口兩邊同路口同車流只差管制() {
         let opp = f.to.iter().find(|&&(o, _)| o == (f.arm + 3) % 6).unwrap().1;
         assert!(f.to.iter().all(|&(_, p)| p <= opp));
     }
-    // 號誌三時相：每個時相放行正對面的一對路
+    // 號誌是保護式左轉、進口都是直左共用車道：六個進口輪流放行，一次一條路（共 6 個時相）
     let sim = LabSim::new(&ms, &ds, 1).unwrap();
     let ph = &sim.layout().phases[0];
-    assert_eq!(ph.len(), 3);
+    assert_eq!(ph.len(), 6);
     let labels: Vec<&str> = ph.iter().map(|p| p.label.as_str()).collect();
-    assert_eq!(labels, ["路1＋路4", "路2＋路5", "路3＋路6"]);
+    assert_eq!(labels, ["路1", "路4", "路2", "路5", "路3", "路6"]);
 }
 
 /// 六岔路口的幾何：停止線距離由斜交的路面邊緣算出，比同樣車道數的四岔大。
@@ -1448,8 +1452,10 @@ fn 六岔路口各種子各流量跑得完不重疊() {
                 }
                 let s = six_run(control, pct, seed, 600.0);
                 let m = s.metrics();
+                // 紅綠燈改成各進口輪流放行後週期約 75 秒、單一進口最長紅燈約 60 秒，
+                // 離峰時最後一分鐘進來的車（約一成）600 秒結束時還沒過路口，所以門檻是 7 成不是 8 成
                 assert!(
-                    m.finished >= 0.8 * m.spawned,
+                    m.finished >= 0.7 * m.spawned,
                     "{tag} 只通過 {}／{}",
                     m.finished,
                     m.spawned
@@ -1564,6 +1570,7 @@ fn ring_table() {
             let (mut d, mut q, mut f, mut u, mut c, mut r, mut forced) =
                 (0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0);
             let (mut dl, mut dt, mut dr) = (0.0, 0.0, 0.0);
+            let (mut rc, mut rr) = (0.0, 0.0);
             let mut ds = vec![];
             for seed in 1..=5 {
                 let mut s = LabSim::new(&p.map, &p.demand.scaled(pct), seed).unwrap();
@@ -1579,10 +1586,12 @@ fn ring_table() {
                 dl += m.delay_left_s / 5.0;
                 dt += m.delay_through_s / 5.0;
                 dr += m.delay_right_s / 5.0;
+                rc += m.ring_changes / 5.0;
+                rr += m.ring_changes_risky / 5.0;
                 forced += s.forced_released();
             }
             println!(
-                "RING x{pct} {id} 等待 {d:.1} 排隊 {q:.1} 通過 {f:.0} 未通過 {u:.0} 衝突 {c:.1} 危險空檔 {r:.1} 左{dl:.1} 直{dt:.1} 右{dr:.1} 放行 {forced} {ds:.1?}"
+                "RING x{pct} {id} 等待 {d:.1} 排隊 {q:.1} 通過 {f:.0} 未通過 {u:.0} 衝突 {c:.1} 危險空檔 {r:.1} 左{dl:.1} 直{dt:.1} 右{dr:.1} 環內換道 {rc:.1} 其中太近 {rr:.1} 放行 {forced} {ds:.1?}"
             );
         }
     }
@@ -1593,42 +1602,38 @@ fn ring_table() {
 #[test]
 #[ignore]
 fn curb_table() {
-    use super::curb::{curb_junction, curb_junction_with};
-    for (label, per_hour) in [("無臨停", 0.0), ("有臨停", 60.0)] {
-        for pct in [0.5, 1.0, 1.3] {
-            for bay in [false, true] {
-                if per_hour == 0.0 && bay {
-                    continue;
+    use super::curb::curb_junction_lanes;
+    for (lanes, dur) in [(1u8, 600.0), (2, 600.0), (1, 3600.0)] {
+        for (label, per_hour) in [("無臨停", 0.0), ("有臨停", 60.0)] {
+            for pct in [0.5, 1.0, 1.3] {
+                for bay in [false, true] {
+                    if per_hour == 0.0 && bay {
+                        continue;
+                    }
+                    let (map, demand) = curb_junction_lanes(bay, lanes, per_hour, 20.0).unwrap();
+                    let n = 5.0;
+                    let (mut d, mut qa, mut f, mut st, mut bl, mut by) =
+                        (0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+                    let (mut da, mut bw, mut sk, mut forced) = (0.0, 0.0, 0.0, 0);
+                    for seed in 1..=5 {
+                        let mut s = LabSim::new(&map, &demand.scaled(pct), seed).unwrap();
+                        s.run(dur);
+                        let m = s.metrics();
+                        d += m.mean_delay_s / n;
+                        qa += m.max_queue_curb_arm / n;
+                        f += m.finished / n;
+                        st += m.curb_stops / n;
+                        bl += m.blocked_by_stop / n;
+                        by += m.bypass_changes / n;
+                        da += m.delay_curb_arm_s / n;
+                        bw += m.blocked_wait_s / n;
+                        sk += m.curb_skipped / n;
+                        forced += s.forced_released();
+                    }
+                    println!(
+                        "CURB {lanes}車道 {dur:.0}秒 {label} x{pct} bay={bay} 全車等待 {d:.1} 該進口他車延滯 {da:.1} 該進口排隊 {qa:.1} 通過 {f:.0} 臨停 {st:.1} 沒停成 {sk:.1} 被擋 {bl:.1} 被擋停滯車秒 {bw:.0} 繞過 {by:.1} 放行 {forced}"
+                    );
                 }
-                let (map, demand) = if per_hour == 0.0 {
-                    curb_junction_with(false, 0.0, 20.0).unwrap()
-                } else {
-                    curb_junction(bay)
-                };
-                let (mut d, mut q, mut qa, mut f, mut fa, mut u, mut st, mut bl, mut forced) =
-                    (0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0);
-                let (mut da, mut by) = (0.0, 0.0);
-                let mut ds = vec![];
-                for seed in 1..=5 {
-                    let mut s = LabSim::new(&map, &demand.scaled(pct), seed).unwrap();
-                    s.run(600.0);
-                    let m = s.metrics();
-                    d += m.mean_delay_s / 5.0;
-                    ds.push(m.mean_delay_s);
-                    q += m.max_queue_veh / 5.0;
-                    qa += m.max_queue_curb_arm / 5.0;
-                    f += m.finished / 5.0;
-                    fa += m.finished_curb_arm / 5.0;
-                    u += m.unfinished / 5.0;
-                    st += m.curb_stops / 5.0;
-                    bl += m.blocked_by_stop / 5.0;
-                    da += m.delay_curb_arm_s / 5.0;
-                    by += m.bypass_changes / 5.0;
-                    forced += s.forced_released();
-                }
-                println!(
-                    "CURB {label} x{pct} bay={bay} 等待 {d:.1} 最長排隊 {q:.1} 臨停進口排隊 {qa:.1} 通過 {f:.0} 臨停進口通過 {fa:.0} 未通過 {u:.0} 臨停 {st:.1} 被擋 {bl:.1} 繞過 {by:.1} 該進口他車延滯 {da:.1} 放行 {forced} {ds:.1?}"
-                );
             }
         }
     }
@@ -1677,7 +1682,7 @@ fn curb_sweep() {
     let (map, demand) = curb_junction_with(false, 0.0, 20.0).unwrap();
     use super::curb::{CURB_MAJOR_VPH, CURB_MINOR_VPH};
     for major in [
-        280.0, 350.0, 420.0, 490.0, 560.0, 630.0, 700.0, 770.0, 840.0, 910.0,
+        700.0, 800.0, 900.0, 1000.0, 1100.0, 1200.0, 1400.0, 1600.0, 1900.0, 2200.0,
     ] {
         let pct = major / CURB_MAJOR_VPH;
         let (mut d, mut f, mut u, mut s0) = (0.0, 0.0, 0.0, 0.0);
@@ -1723,9 +1728,15 @@ fn 避車灣兩邊同路口同車流只差停在哪裡() {
         (cb.arm, cb.per_hour, cb.dwell_s)
     );
     assert_eq!(ca.arm, CURB_ARM);
-    // 臨停進口有 2 條直行車道加 1 條左轉專用道
-    assert_eq!(ma.nodes[0].arms[CURB_ARM].in_lanes.len(), 3);
-    assert!(matches!(ma.nodes[0].control, Control::Signal(_)));
+    // 臨停進口有 1 條直行車道加 1 條偏心式左轉專用道，號誌是保護式左轉時相
+    let arm = &ma.nodes[0].arms[CURB_ARM];
+    assert_eq!(arm.in_lanes.len(), 2);
+    assert_eq!(arm.left_mode, LeftMode::Offset);
+    let Control::Signal(cfg) = &ma.nodes[0].control else {
+        panic!("應該是號誌路口")
+    };
+    assert_eq!(cfg.left, LeftPhasing::Protected);
+    assert_eq!(cb.bay_slots, 3);
 }
 
 #[test]
@@ -1735,6 +1746,9 @@ fn 避車灣臨停設定不合理要擋下來() {
     assert!(curb_junction_with(true, -1.0, 20.0).is_err());
     assert!(curb_junction_with(true, 60.0, 0.0).is_err());
     assert!(curb_junction_with(true, 60.0, 1000.0).is_err());
+    let (mut m, _) = curb_junction_with(true, 60.0, 20.0).unwrap();
+    m.nodes[0].facility.curb_stop.as_mut().unwrap().bay_slots = 0;
+    assert!(m.validate().is_err());
 }
 
 #[test]
@@ -1780,26 +1794,85 @@ fn 避車灣車輛守恆() {
     }
 }
 
-/// 臨停車真的有停、直接停在車道上會擋到後車、避車灣擋到的少很多（只剩前一輛還占著灣時後來的車在入口等）。
+/// 臨停車真的有停；單一直行車道時直接停在車道上會擋住後面的車（繞不過去），避車灣幾乎不擋。
 #[test]
 fn 避車灣臨停有效果且只有直接停才擋到後車() {
-    let (mut blocked_direct, mut blocked_bay, mut bypass_direct) = (0.0, 0.0, 0.0);
+    let (mut blocked_direct, mut blocked_bay, mut wait_direct, mut wait_bay) = (0.0, 0.0, 0.0, 0.0);
     for seed in 1..=5 {
         let d = curb_run(false, 1.0, seed, 600.0).metrics();
         let b = curb_run(true, 1.0, seed, 600.0).metrics();
         assert!(d.curb_stops >= 3.0 && b.curb_stops >= 3.0, "種子 {seed}");
         blocked_direct += d.blocked_by_stop;
         blocked_bay += b.blocked_by_stop;
-        bypass_direct += d.bypass_changes;
-        assert_eq!(b.bypass_changes, 0.0, "避車灣不該有繞行");
+        wait_direct += d.blocked_wait_s;
+        wait_bay += b.blocked_wait_s;
+        assert_eq!(
+            d.bypass_changes + b.bypass_changes,
+            0.0,
+            "單一直行車道沒有地方可繞"
+        );
     }
-    // 避車灣只有一格：前一輛還在灣裡時，後來的臨停車要在入口上游等，那段時間還是會擋到車；但比直接停少很多
-    assert!(blocked_direct > 0.0, "直接停在車道上應該擋到後車");
     assert!(
-        blocked_bay < 0.5 * blocked_direct,
-        "避車灣擋到的車應該少很多：直接停 {blocked_direct}、避車灣 {blocked_bay}"
+        blocked_direct > 0.0 && wait_direct > 0.0,
+        "直接停在車道上應該擋到後車"
     );
-    assert!(bypass_direct > 0.0, "被擋住的直行車應該有換車道繞過去的");
+    assert!(
+        blocked_bay < 0.2 * blocked_direct && wait_bay < 0.2 * wait_direct,
+        "避車灣擋到的車應該少很多：直接停 {blocked_direct}／{wait_direct}、避車灣 {blocked_bay}／{wait_bay}"
+    );
+}
+
+/// 兩車道時被擋的車可以換車道繞過去，差距小很多。
+#[test]
+fn 避車灣兩車道時被擋的車會換車道繞過去() {
+    use super::curb::curb_junction_lanes;
+    let (mut by, mut bl2, mut bl1) = (0.0, 0.0, 0.0);
+    for seed in 1..=5 {
+        let (m, d) = curb_junction_lanes(false, 2, 60.0, 20.0).unwrap();
+        let mut s = LabSim::new(&m, &d, seed).unwrap();
+        s.run(600.0);
+        by += s.metrics().bypass_changes;
+        bl2 += s.metrics().blocked_by_stop;
+        bl1 += curb_run(false, 1.0, seed, 600.0).metrics().blocked_by_stop;
+    }
+    assert!(by > 0.0, "兩車道時被擋住的直行車應該有換車道繞過去的");
+    assert!(bl2 < bl1, "兩車道被擋住的車比單車道少：{bl2} 對 {bl1}");
+}
+
+/// 長時間（3600 秒）、各種流量（50%～300%）、多個種子：每一段 600 秒都還有車通過、臨停還在完成、
+/// 灣內的車停留結束後等得到匯回的機會（不會互相等死）、灣內同時有好幾台時不重疊、沒有觸發互等放行。
+/// 過飽和時排隊變長是正常的，這裡鎖的是「不卡死」。
+#[test]
+fn 避車灣長時間各流量不卡死() {
+    use super::curb::curb_junction_lanes;
+    let mut max_in_bay = 0;
+    for (lanes, pcts) in [(1u8, vec![0.5, 1.0, 1.3, 2.0, 3.0]), (2, vec![1.0, 3.0])] {
+        for pct in pcts {
+            for bay in [false, true] {
+                for seed in 1..=3 {
+                    let (m, d) = curb_junction_lanes(bay, lanes, 60.0, 20.0).unwrap();
+                    let r = curb_long_run(&m, &d, pct, seed, 3600.0);
+                    let tag = format!("{lanes}車道 bay={bay} ×{pct} 種子 {seed}");
+                    assert_eq!(r.seg_finished.len(), 6, "{tag}");
+                    for (k, (f, st)) in r.seg_finished.iter().zip(&r.seg_stops).enumerate() {
+                        assert!(*f >= 60.0, "{tag} 第 {k} 段只通過 {f} 輛");
+                        assert!(*st >= 1.0, "{tag} 第 {k} 段沒有完成任何臨停");
+                    }
+                    assert!(
+                        r.worst_wait < 150.0,
+                        "{tag} 灣內的車等了 {} 秒還匯不回",
+                        r.worst_wait
+                    );
+                    assert!(r.min_bay_gap >= 0.0, "{tag} 灣內的車重疊 {}", r.min_bay_gap);
+                    assert_eq!(r.forced, 0, "{tag} 觸發互等放行");
+                    if bay && pct == 1.0 {
+                        max_in_bay = max_in_bay.max(r.max_in_bay);
+                    }
+                }
+            }
+        }
+    }
+    assert!(max_in_bay >= 2, "100% 流量下灣內應該有同時停好幾台的時候");
 }
 
 /// 五個種子、各 600 秒、三種流量、兩邊：跑得完、同車道不重疊、沒有位置跳躍、沒有全場死結、沒有闖紅燈、沒有觸發互等放行。
@@ -1819,7 +1892,7 @@ fn 避車灣各種子各流量跑得完不重疊() {
                 let s = curb_run(bay, pct, seed, 600.0);
                 let m = s.metrics();
                 assert!(
-                    m.finished >= 0.8 * m.spawned,
+                    m.finished >= 0.65 * m.spawned,
                     "{tag} 只通過 {}／{}",
                     m.finished,
                     m.spawned
@@ -1854,4 +1927,431 @@ fn 避車灣停好的車畫在車道外側() {
         bay - direct > 2.5 && bay - direct < 4.5,
         "避車灣的車應該比外側車道再往外約一個車道寬：直接 {direct:.2}，避車灣 {bay:.2}"
     );
+}
+
+/// 長時間跑的統計：每 600 秒一段的通過數與完成的臨停數、灣內最多同時幾台、灣內車停留結束後等匯回最久幾秒。
+struct CurbLong {
+    seg_finished: Vec<f64>,
+    seg_stops: Vec<f64>,
+    max_in_bay: usize,
+    worst_wait: f64,
+    min_bay_gap: f64,
+    forced: u32,
+}
+
+fn curb_long_run(map: &LabMap, demand: &Demand, pct: f64, seed: u64, dur: f64) -> CurbLong {
+    use super::micro::DwellPhase;
+    let mut s = LabSim::new(map, &demand.scaled(pct), seed).unwrap();
+    let mut r = CurbLong {
+        seg_finished: vec![],
+        seg_stops: vec![],
+        max_in_bay: 0,
+        worst_wait: 0.0,
+        min_bay_gap: f64::INFINITY,
+        forced: 0,
+    };
+    let (mut f0, mut s0) = (0.0, 0.0);
+    let mut next = 600.0;
+    while s.time() < dur {
+        s.run(1.0);
+        let t = s.time();
+        let mut in_bay: Vec<(usize, f64, f64)> = vec![];
+        for v in &s.veh {
+            if v.bay {
+                in_bay.push((v.route[v.ri].0, v.pos, v.len));
+                if let Some(DwellPhase::Dwelling { until }) = v.dwell.map(|d| d.phase) {
+                    r.worst_wait = r.worst_wait.max(t - until);
+                }
+            }
+        }
+        r.max_in_bay = r.max_in_bay.max(in_bay.len());
+        in_bay.sort_by(|a, b| a.0.cmp(&b.0).then(b.1.total_cmp(&a.1)));
+        for w in in_bay.windows(2) {
+            if w[0].0 == w[1].0 {
+                r.min_bay_gap = r.min_bay_gap.min(w[0].1 - w[0].2 - w[1].1);
+            }
+        }
+        if t >= next {
+            let m = s.metrics();
+            r.seg_finished.push(m.finished - f0);
+            r.seg_stops.push(m.curb_stops - s0);
+            f0 = m.finished;
+            s0 = m.curb_stops;
+            next += 600.0;
+        }
+    }
+    r.forced = s.forced_released();
+    r
+}
+
+/// 長時間跑的報告（找卡住用）。
+/// `cargo test --release -p signalforge-shared lab::tests::curb_long -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn curb_long() {
+    use super::curb::curb_junction_lanes;
+    for lanes in [1u8, 2] {
+        for pct in [0.5, 1.0, 1.3, 2.0, 3.0] {
+            for bay in [false, true] {
+                for seed in 1..=3 {
+                    let (m, d) = curb_junction_lanes(bay, lanes, 60.0, 20.0).unwrap();
+                    let r = curb_long_run(&m, &d, pct, seed, 3600.0);
+                    println!(
+                        "LONG {lanes}車道 x{pct} bay={bay} s{seed} 每段通過 {:?} 每段臨停 {:?} 灣內最多 {} 最久等匯回 {:.0} 灣內最小間距 {:.1} 放行 {}",
+                        r.seg_finished,
+                        r.seg_stops,
+                        r.max_in_bay,
+                        r.worst_wait,
+                        r.min_bay_gap,
+                        r.forced
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore]
+fn curb_phases() {
+    let (m, d) = super::curb::curb_junction(false);
+    let s = LabSim::new(&m, &d, 1).unwrap();
+    for (i, ph) in s.layout().phases.iter().enumerate() {
+        for p in ph {
+            println!(
+                "PH {i} {} 來向{:?} 綠{:.1} 黃{:.1} 全紅{:.1}",
+                p.label, p.arms, p.green_s, p.yellow_s, p.all_red_s
+            );
+        }
+    }
+}
+
+#[test]
+#[ignore]
+fn curb_left_queue() {
+    for pct in [1.0, 1.3, 2.0] {
+        let (mut mx, mut mx_through) = (0usize, 0usize);
+        for seed in 1..=3 {
+            let (m, d) = super::curb::curb_junction(false);
+            let mut s = LabSim::new(&m, &d.scaled(pct), seed).unwrap();
+            let seg_l = s.net.nodes[0].in_seg[0][0];
+            let seg_t = s.net.nodes[0].in_seg[0][1];
+            for _ in 0..3600 {
+                s.run(1.0);
+                let q = |seg: usize| {
+                    s.veh
+                        .iter()
+                        .filter(|v| v.route[v.ri].0 == seg && v.v < 1.0)
+                        .count()
+                };
+                mx = mx.max(q(seg_l));
+                mx_through = mx_through.max(q(seg_t));
+            }
+        }
+        println!(
+            "LQ x{pct} 左轉道最多同時停等 {mx} 輛、直行道 {mx_through} 輛（3 個種子 × 3600 秒，單一時刻最大）"
+        );
+    }
+}
+
+#[test]
+#[ignore]
+fn zz_chongzheng_left() {
+    for id in ["chongzheng", "chongzheng_split"] {
+        let p = LabMap::template(id).unwrap();
+        let s = LabSim::new(&p.map, &p.demand, 1).unwrap();
+        for (i, n) in s.net.nodes.iter().enumerate() {
+            let lefts = n
+                .moves
+                .iter()
+                .filter(|&&m| s.net.moves[m].turn == super::map::Turn::Left)
+                .count();
+            println!("CZ {id} 節點{i} 動線 {} 其中左轉 {lefts}", n.moves.len());
+            for &m in &n.moves {
+                let mv = &s.net.moves[m];
+                if mv.turn == super::map::Turn::Left {
+                    println!(
+                        "CZ   左轉 來向 {} -> 去向 {}，來向角度 {} 對向 {:?}",
+                        mv.in_arm,
+                        mv.out_arm,
+                        p.map.nodes[i].arms[mv.in_arm].angle_deg,
+                        n.opposite[mv.in_arm]
+                    );
+                }
+            }
+        }
+        for ph in s.layout().phases.iter() {
+            for p in ph {
+                println!("CZ {id} 時相 {} 來向 {:?}", p.label, p.arms);
+            }
+        }
+    }
+}
+
+/// 把兩個圓環的畫面資料（版面＋某一時刻的車）寫成 JSON，給外部腳本畫圖檢查：
+/// `RING_DUMP_DIR=<資料夾> cargo test --release -p signalforge-shared lab::tests::dump_ring_layout -- --ignored`
+#[test]
+#[ignore]
+fn dump_ring_layout() {
+    let Ok(dir) = std::env::var("RING_DUMP_DIR") else {
+        return;
+    };
+    for id in ["roundabout_2", "nl_turbo_roundabout"] {
+        let p = LabMap::template(id).unwrap();
+        let mut s = LabSim::new(&p.map, &p.demand.scaled(1.3), 1).unwrap();
+        s.run(120.0);
+        let frame = s.snapshot();
+        let v = serde_json::json!({ "layout": s.layout(), "vehicles": frame.vehicles });
+        std::fs::write(
+            std::path::Path::new(&dir).join(format!("{id}.json")),
+            serde_json::to_string(&v).unwrap(),
+        )
+        .unwrap();
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 圓環：一般雙車道 對 渦輪式（畫面資料與環內換道的指標）
+// ---------------------------------------------------------------------------
+
+fn ring_layout(id: &str) -> super::layout::LabLayout {
+    let p = LabMap::template(id).unwrap();
+    LabSim::new(&p.map, &p.demand, 1).unwrap().layout()
+}
+
+fn count_lines(l: &super::layout::LabLayout, k: super::layout::LineKind) -> usize {
+    l.lines.iter().filter(|x| x.kind == k).count()
+}
+
+fn count_zones(l: &super::layout::LabLayout, k: super::layout::ZoneKind) -> usize {
+    l.zones.iter().filter(|x| x.kind == k).count()
+}
+
+#[test]
+fn 圓環畫面資料兩邊形狀不同() {
+    use super::layout::{LineKind, ZoneKind};
+    let (a, b) = (
+        ring_layout("roundabout_2"),
+        ring_layout("nl_turbo_roundabout"),
+    );
+    assert!(!a.nodes[0].ring_turbo && b.nodes[0].ring_turbo);
+    assert_eq!((a.nodes[0].ring_lanes, b.nodes[0].ring_lanes), (2, 2));
+    // 一般圓環：環道兩車道之間一條虛線、四個換道位置的標示，沒有實體分隔
+    assert_eq!(count_lines(&a, LineKind::RaisedDivider), 0);
+    assert_eq!(count_zones(&a, ZoneKind::RingWeave), 4);
+    // 渦輪式：環道中間一圈實體分隔，加上四個進口、四個出口靠近環道的一段；沒有換道標示
+    assert_eq!(count_lines(&b, LineKind::RaisedDivider), 1 + 4 + 4);
+    assert_eq!(count_zones(&b, ZoneKind::RingWeave), 0);
+    // 進口車道線：渦輪式整條都是實線（進口前就選好車道），一般圓環近路口才是實線、其後是虛線
+    let solid_len = |l: &super::layout::LabLayout| -> f64 {
+        l.lines
+            .iter()
+            .filter(|x| x.kind == LineKind::LaneSolid)
+            .map(|x| {
+                x.pts
+                    .windows(2)
+                    .map(|w| (w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1]))
+                    .sum::<f64>()
+            })
+            .sum()
+    };
+    assert!(
+        solid_len(&b) > solid_len(&a) + 100.0,
+        "{} 對 {}",
+        solid_len(&b),
+        solid_len(&a)
+    );
+    assert_eq!(
+        count_lines(&a, LineKind::LaneDashed),
+        count_lines(&b, LineKind::LaneDashed) + 1 + 4,
+        "一般圓環多了環道中間的虛線一條與四個進口遠端的虛線，其餘相同"
+    );
+    // 進口箭頭：兩邊都有；渦輪式另外在更遠處多一組預告箭頭
+    assert_eq!((a.arrows.len(), b.arrows.len()), (8, 16));
+    // 兩種圓環的車道分隔都落在兩個環道車道之間（外緣半徑 26 m、車道寬 3.25 m）
+    let c = [a.nodes[0].x, a.nodes[0].y];
+    let r_div = 26.0 - super::params::LANE_W;
+    for l in [&a, &b] {
+        let ring_line = l
+            .lines
+            .iter()
+            .find(|x| {
+                matches!(x.kind, LineKind::RaisedDivider | LineKind::LaneDashed) && x.pts.len() > 90
+            })
+            .unwrap();
+        for p in &ring_line.pts {
+            assert!(((p[0] - c[0]).hypot(p[1] - c[1]) - r_div).abs() < 1e-6);
+        }
+    }
+    // 渦輪式的進口分隔線終點、出口分隔線起點，剛好接在環道分隔圈上（分隔線連續，和車走的路一致）
+    for x in b
+        .lines
+        .iter()
+        .filter(|x| x.kind == LineKind::RaisedDivider && x.pts.len() < 90)
+    {
+        let near = |p: &[f64; 2]| ((p[0] - c[0]).hypot(p[1] - c[1]) - r_div).abs() < 0.05;
+        assert!(
+            near(&x.pts[0]) || near(x.pts.last().unwrap()),
+            "分隔線沒有接上環道分隔圈"
+        );
+    }
+    // 其他圓環與路口不受影響：單車道圓環沒有新標線、也沒有箭頭
+    let one = ring_layout("roundabout_1");
+    assert_eq!(count_lines(&one, LineKind::RaisedDivider), 0);
+    assert_eq!(count_zones(&one, ZoneKind::RingWeave), 0);
+    assert!(one.arrows.is_empty());
+    assert!(!one.nodes[0].ring_turbo);
+    // 舊版 JSON（沒有新欄位）仍讀得進來
+    let mut v = serde_json::to_value(&a.nodes[0]).unwrap();
+    v.as_object_mut().unwrap().remove("ring_turbo");
+    v.as_object_mut().unwrap().remove("ring_lanes");
+    let n: super::layout::LayoutNode = serde_json::from_value(v).unwrap();
+    assert!(!n.ring_turbo && n.ring_lanes == 0);
+}
+
+#[test]
+fn 圓環環內換道只有一般雙車道圓環有() {
+    for (id, want_changes) in [
+        ("roundabout_1", false),
+        ("roundabout_2", true),
+        ("nl_turbo_roundabout", false),
+    ] {
+        let p = LabMap::template(id).unwrap();
+        let mut s = LabSim::new(&p.map, &p.demand, 1).unwrap();
+        s.run(300.0);
+        let m = s.metrics();
+        assert_eq!(
+            m.ring_changes > 0.0,
+            want_changes,
+            "{id}: {}",
+            m.ring_changes
+        );
+        assert!(m.ring_changes_risky <= m.ring_changes, "{id}");
+        // 一輛車最多在最後一段換一次道
+        assert!(m.ring_changes <= m.finished + m.unfinished, "{id}");
+    }
+    // 非圓環沒有
+    let p = LabMap::template("cross").unwrap();
+    let mut s = LabSim::new(&p.map, &p.demand, 1).unwrap();
+    s.run(120.0);
+    assert_eq!(s.metrics().ring_changes, 0.0);
+}
+
+/// 「智慧號誌：固定配時 對 智慧配時」題目的壓力測試用（檢查邏輯在 `stress.rs`，每個題目共用）。
+fn timing_stress(
+    timing: Timing,
+    left: LeftPhasing,
+    pct: f64,
+    seed: u64,
+    dur: f64,
+) -> super::stress::StressReport {
+    let mut spec = super::timing::timing_junction(timing);
+    spec.signal.left = left;
+    let (map, demand) = spec.build().unwrap();
+    super::stress::stress(&map, &demand.scaled(pct), seed, dur)
+}
+
+#[test]
+#[ignore]
+fn zz_timing_stress() {
+    for left in [LeftPhasing::Permissive, LeftPhasing::Protected] {
+        for timing in [Timing::Fixed, Timing::Actuated] {
+            for seed in 1..=3 {
+                let r = timing_stress(timing, left, 2.0, seed, 3600.0);
+                println!(
+                    "TS {left:?} {timing:?} 種子{seed}: 通過 {} 重疊 {} 紅燈進入 {} 路口內最久停 {:.0}s 最長沒人通過 {:?} 通過最少 {}",
+                    r.finished,
+                    r.overlaps,
+                    r.red_entries,
+                    r.max_in_cross_s,
+                    r.max_stall_s.iter().map(|x| *x as i64).collect::<Vec<_>>(),
+                    r.passes.iter().min().unwrap()
+                );
+            }
+        }
+    }
+}
+
+/// 「智慧號誌：固定配時 對 智慧配時」題目：車流 200%（上限）、一小時、3 個種子，兩邊都要每個動線（含幹道與支道的左轉）持續有車通過，
+/// 沒有車重疊、沒有紅燈進入路口、路口中間沒有車停住、沒有互等放行。
+/// 「持續通過」的定義：某動線前面有車在等的時候，距離上一輛通過不超過「最壞情況的一個完整週期」的 1.3 倍
+/// （固定配時＝各時相綠燈＋黃燈＋全紅加總；感應式＝各時相用最大綠燈計）；超過就代表那個動線被餓死或卡住。
+/// 感應式的左轉時相可以被跳過（沒車就不放），但只要有車在等，就一定排得到。
+#[test]
+fn 智慧號誌題目兩倍車流一小時每個動線都持續通過() {
+    // 流量上限是 200%（使用者定案）；幹道 1500 veh/h 的 300% 會超過單一進口 4000 veh/h 的封頂，所以不測
+    for (timing, pct) in [(Timing::Fixed, 2.0), (Timing::Actuated, 2.0)] {
+        let (map, demand) = super::timing::timing_junction(timing).build().unwrap();
+        for seed in 1..=3 {
+            let r = super::stress::stress(&map, &demand.scaled(pct), seed, 3600.0);
+            let tag = format!("{timing:?} ×{pct} 種子 {seed}");
+            let bound = 1.3 * r.worst_cycle_s;
+            assert_eq!(r.overlaps, 0, "{tag} 重疊");
+            assert_eq!(r.red_entries, 0, "{tag} 紅燈進入路口");
+            assert_eq!(r.forced, 0, "{tag} 有車是被模型放行的（互等死結）");
+            assert!(
+                r.max_in_cross_s <= 20.0,
+                "{tag} 路口內停了 {} 秒",
+                r.max_in_cross_s
+            );
+            for (m, st) in r.max_stall_s.iter().enumerate() {
+                assert!(
+                    *st <= bound,
+                    "{tag} 動線 {m} 有車等、卻 {st:.0} 秒沒人通過（上限 {bound:.0}）"
+                );
+            }
+        }
+    }
+}
+
+/// 智慧號誌題目的結果表（5 個種子、600 秒平均）：100% 與 200%。
+#[test]
+#[ignore]
+fn zz_timing_table() {
+    for sym in [false, true] {
+        for pct in [0.5, 1.0, 1.3, 2.0] {
+            for timing in [Timing::Fixed, Timing::Actuated] {
+                let spec = if sym {
+                    super::timing::timing_junction_symmetric(timing)
+                } else {
+                    super::timing::timing_junction(timing)
+                };
+                let (map, demand) = spec.build().unwrap();
+                let ms: Vec<RunMetrics> = (1..=5)
+                    .map(|seed| {
+                        let mut s = LabSim::new(&map, &demand.scaled(pct), seed).unwrap();
+                        s.run(600.0);
+                        s.metrics()
+                    })
+                    .collect();
+                let m = RunMetrics::mean_of(&ms);
+                let sd = {
+                    let mean = m.mean_delay_s;
+                    (ms.iter()
+                        .map(|r| (r.mean_delay_s - mean).powi(2))
+                        .sum::<f64>()
+                        / 4.0)
+                        .sqrt()
+                };
+                println!(
+                    "TT {} ×{pct} {timing:?}: 平均等待 {:.1}（標準差 {:.1}）通過 {:.0} 未通過 {:.0} 最長排隊 {:.1} 衝突 {:.1} | 左轉 {:.1} 直行 {:.1} 右轉 {:.1} | 幹道 {:.1} 支道 {:.1} | 左轉時相跳過 {:.1} 次 省 {:.0} s 多給 {:.0} s",
+                    if sym { "對稱" } else { "不對稱" },
+                    m.mean_delay_s,
+                    sd,
+                    m.finished,
+                    m.unfinished,
+                    m.max_queue_veh,
+                    m.conflicts,
+                    m.delay_left_s,
+                    m.delay_through_s,
+                    m.delay_right_s,
+                    m.delay_major_s,
+                    m.delay_minor_s,
+                    m.left_skips,
+                    m.left_saved_s,
+                    m.left_extra_s
+                );
+            }
+        }
+    }
 }

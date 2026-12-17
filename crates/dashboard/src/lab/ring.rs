@@ -1,8 +1,9 @@
 //! 「圓環：一般圓環 對 渦輪式圓環」：兩側、結論用的情境與結論文字。
 //!
 //! 兩邊是同樣的雙車道圓環（外緣半徑 26 m、四個來向、每個來向 500 veh/h），只差環道的規則：
-//! 一般圓環（`roundabout_2`）進口車道可以去任何環道車道、環道內可以換車道；
-//! 渦輪式（`nl_turbo_roundabout`）進口車道決定環道車道、環道內不換車道（簡化版，見 LAB-MODEL.md §4、§14）。
+//! 一般圓環（`roundabout_2`）：要繞過一個以上出口的車走內側環道、最後一段才切到外側環道出環（環內換道）；
+//! 渦輪式（`nl_turbo_roundabout`）：進口車道決定環道車道、環道內不換車道（簡化版，見 LAB-MODEL.md §4、§14）。
+//! 模型量得到的差別是等待、排隊與環內換道次數（`RunMetrics::ring_changes`）；畫面上的實體分隔、預告箭頭是示意。
 
 use signalforge_shared::lab::ScenarioResult;
 use signalforge_shared::lab::compare::Scenario;
@@ -10,7 +11,7 @@ use signalforge_shared::lab::compare::Scenario;
 use super::conclusion::f1;
 use super::headline::Claim;
 use super::pairs::Side;
-use super::topics::{PairCfg, Topic, no_extra, pair_claim, pair_scenarios};
+use super::topics::{PairCfg, Topic, pair_claim, pair_scenarios};
 
 pub const PRESET_ID: &str = "ring_turbo";
 
@@ -30,7 +31,7 @@ const CFG: PairCfg = PairCfg {
     a: "一般圓環",
     b: "渦輪式",
     notes,
-    level_extra: no_extra,
+    level_extra,
 };
 
 /// 預設組的兩側：左邊一般雙車道圓環、右邊渦輪式。
@@ -48,6 +49,15 @@ pub fn scenarios() -> Vec<Scenario> {
     }
 }
 
+/// 每個流量檔那一句後面補的話：環內換道次數（模型量到的）。
+fn level_extra(a: &ScenarioResult, b: &ScenarioResult) -> Option<String> {
+    Some(format!(
+        "環內換道：一般圓環 {} 次、渦輪式 {} 次。",
+        f1(a.mean.ring_changes),
+        f1(b.mean.ring_changes)
+    ))
+}
+
 fn notes(a: &ScenarioResult, b: &ScenarioResult) -> Vec<String> {
     vec![
         format!(
@@ -60,12 +70,20 @@ fn notes(a: &ScenarioResult, b: &ScenarioResult) -> Vec<String> {
             f1(b.mean.delay_right_s),
         ),
         format!(
-            "平常流量下進環時接受小於 3 秒空檔的次數（次／10 分鐘）：一般圓環 {}、渦輪式 {}；衝突 一般圓環 {}、渦輪式 {}。這個模型不把環道內的併入與交織算成衝突點，所以衝突次數看不出兩者在交織上的差別（兩邊都是 0），這一題只能比等待與排隊。",
+            "平常流量下進環時接受小於 3 秒空檔的次數（次／10 分鐘）：一般圓環 {}、渦輪式 {}；衝突 一般圓環 {}、渦輪式 {}。這個模型不把環道內的併入與交織算成衝突點，所以衝突次數看不出兩者在交織上的差別（兩邊都是 0），這一題只能比等待、排隊與環內換道次數。",
             f1(a.mean.risky_gaps),
             f1(b.mean.risky_gaps),
             f1(a.mean.conflicts),
             f1(b.mean.conflicts),
         ),
+        format!(
+            "環內換道（模型量到的）：平常流量下一般圓環每 10 分鐘 {} 次（通過 {} 輛，內側車道的車出環前切到外側車道），渦輪式 {} 次。其中換進去的當下、外側車道 3 秒內有來車或車身蓋住的只有 {} 次：模型的外側環道只給「下一個出口要出環」的車用、沒有繞圈的車流，而且換道不用等空檔，所以這個次數不能當成「一般圓環交織很安全」，真實圓環的外側車道有繞圈車流，交織的代價在模型裡被低估了（對一般圓環有利的方向）。",
+            f1(a.mean.ring_changes),
+            f1(a.mean.finished),
+            f1(b.mean.ring_changes),
+            f1(a.mean.ring_changes_risky),
+        ),
+        "畫面上的實體車道分隔（灰白相間的帶）、進口的預告箭頭與整條實線、琥珀色的換道位置都是示意：渦輪式沒有畫螺旋，因為模型的環道車道是同心圓、車也是照同心圓走。".to_string(),
         "渦輪式是簡化版：兩車道環道、進口車道決定環道車道、環道內不換道；沒有依荷蘭設計準則（Fortuijn）的容量或安全數據校正，也沒有實體的分隔線與導流島。幾何與流量（每個來向 500 veh/h、外緣半徑 26 公尺）是兩邊相同的本專題假設，不是實測。".to_string(),
     ]
 }
@@ -122,7 +140,26 @@ mod tests {
         }
         let c = claim(&rs).unwrap();
         assert!(c.text.contains("最長排隊"));
+        assert!(c.text.contains("環內換道"));
         assert_eq!(c.details.len(), 2);
+        // 說明文字交代「量不到換道的危險」與「畫面只是示意」
+        assert!(c.notes.iter().any(|n| n.contains("低估")));
+        assert!(c.notes.iter().any(|n| n.contains("示意")));
+    }
+
+    #[test]
+    fn 這一題的數字列看環內換道() {
+        use crate::lab::pairs::{Focus, preset};
+        assert_eq!(preset(PRESET_ID).map(|p| p.focus), Some(Focus::Ring));
+        // 渦輪式的環內換道（模型）是 0，一般圓環不是：同一個種子跑 120 秒
+        let (a, b) = sides().unwrap();
+        let run = |s: &Side| {
+            let mut sim = LabSim::new(&s.map, &s.demand, 1).unwrap();
+            sim.run(120.0);
+            sim.metrics().ring_changes
+        };
+        assert!(run(&a) > 0.0);
+        assert_eq!(run(&b), 0.0);
     }
 
     /// 結論用的三個流量檔 × 兩邊 × 種子 1–5：互等放行都沒有介入。

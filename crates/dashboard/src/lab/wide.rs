@@ -275,7 +275,7 @@ mod tests {
         assert!(matches!(b.map.nodes[0].control, Control::Signal(_)));
         // 號誌兩時相
         let sim = LabSim::new(&b.map, &b.demand, LIVE_SEED).unwrap();
-        assert_eq!(sim.layout().phases[0].len(), 2);
+        assert_eq!(sim.layout().phases[0].len(), 4);
     }
 
     #[test]

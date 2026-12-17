@@ -123,8 +123,10 @@ pub(crate) enum DwellPhase {
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Dwell {
-    /// 停位在進口路段上的位置（車頭，m）。
+    /// 停位在進口路段上的位置（車頭，m）。避車灣有好幾格時，這是最前面那一格。
     pub(crate) stop_pos: f64,
+    /// 這輛車實際要停的位置：直接停在車道上＝`stop_pos`；避車灣＝挑到的那一格（開始往旁邊移以後就固定）。
+    pub(crate) target: f64,
     pub(crate) dwell_s: f64,
     pub(crate) phase: DwellPhase,
 }
@@ -149,6 +151,15 @@ struct CurbState {
     delay_sum_arm: f64,
     delay_n_arm: u32,
     bypass: u32,
+    /// 避車灣的格數；臨停那條外側車道的路段編號。
+    slots: u32,
+    seg: usize,
+    /// 灣內已停留結束、等不到空檔超過 `BAY_YIELD_AFTER_S` 的車：它的車尾位置（每步重算），車道上的後車要在它後面停下來禮讓。
+    yields: Vec<f64>,
+    /// 灣滿了、沒停成而照常往前開的車數。
+    skipped: u32,
+    /// 被擋住的車在連鎖裡停滯的車輛秒數（每步連鎖長度 × `DT` 的總和；紅燈本來就要等的部分也在內，是上限）。
+    blocked_wait_s: f64,
 }
 
 impl Veh {
@@ -295,6 +306,9 @@ pub struct LabSim {
     conflicts_by_kind: [u32; 3],
     red_entries: u32,
     risky_gaps: u32,
+    /// 圓環環道內換車道的次數，與換進去時目標車道上有車太近的次數（只量不管，見 `note_ring_change`）。
+    ring_changes: u32,
+    ring_changes_risky: u32,
     overlap_active: Vec<(u32, u32)>,
     /// 同車種的前一台（同一路段、同一類車；沒有為 NONE）。
     ahead: Vec<usize>,
@@ -366,6 +380,11 @@ impl LabSim {
                     per_hour: c.per_hour,
                     dwell_s: c.dwell_s,
                     bay: c.bay,
+                    slots: c.bay_slots,
+                    seg: net.nodes[ni].in_seg[c.arm][map.nodes[ni].arms[c.arm].in_lanes.len() - 1],
+                    yields: Vec::new(),
+                    skipped: 0,
+                    blocked_wait_s: 0.0,
                     rng,
                     next_t: first,
                     pending: 0,
@@ -401,6 +420,8 @@ impl LabSim {
             ahead: Vec::new(),
             red_entries: 0,
             risky_gaps: 0,
+            ring_changes: 0,
+            ring_changes_risky: 0,
             overlap_active: Vec::new(),
             sneak_used: vec![0; total + 16],
             arm_offset,
@@ -723,6 +744,7 @@ impl LabSim {
                 if let Some(v) = self.veh.last_mut() {
                     v.dwell = Some(Dwell {
                         stop_pos,
+                        target: stop_pos,
                         dwell_s: c.dwell_s,
                         phase: DwellPhase::Approach,
                     });
@@ -894,6 +916,9 @@ impl LabSim {
         let mut changed = false;
         // 1、2：臨停車的階段
         let mut done = 0u32;
+        let mut skipped = 0u32;
+        let c_slots = self.curb.as_ref().map_or(1, |c| c.slots);
+        let mut yields: Vec<f64> = Vec::new();
         for i in 0..self.veh.len() {
             let Some(dw) = self.veh[i].dwell else {
                 continue;
@@ -901,11 +926,27 @@ impl LabSim {
             let v = &self.veh[i];
             match dw.phase {
                 DwellPhase::Approach => {
-                    // 避車灣：走到入口、而且避車灣那一段前方沒有車，才開始往旁邊移；完全移出車道才算進灣（後車看不到它）
+                    let mut target = dw.target;
+                    if c_bay && !v.bay && v.shift <= 0.0 {
+                        // 還沒開始往旁邊移：挑格子（停在灣內最後面那台車的後面；灣滿了就不停，照常往前開）
+                        let rear = dw.stop_pos - f64::from(c_slots - 1) * BAY_SLOT_M;
+                        match self.bay_next_slot(i, dw.stop_pos, c_slots) {
+                            Some(k) => target = dw.stop_pos - f64::from(k) * BAY_SLOT_M,
+                            None if v.pos >= rear - BAY_TAPER_M => {
+                                self.veh[i].dwell = None;
+                                skipped += 1;
+                                continue;
+                            }
+                            None => {}
+                        }
+                        self.veh[i].dwell = Some(Dwell { target, ..dw });
+                    }
+                    let v = &self.veh[i];
+                    // 避車灣：走到入口、而且前方車道上的車都已經開過這一格，才開始往旁邊移；完全移出車道才算進灣（後車看不到它）
                     if c_bay
                         && !v.bay
-                        && v.pos >= dw.stop_pos - BAY_TAPER_M
-                        && self.bay_entry_clear(i, dw.stop_pos)
+                        && v.pos >= target - BAY_TAPER_M
+                        && (v.shift > 0.0 || self.bay_entry_clear(i, target))
                     {
                         let v = &mut self.veh[i];
                         v.shift = (v.shift + LANE_SHIFT_MPS * DT).min(BAY_W);
@@ -915,12 +956,12 @@ impl LabSim {
                         }
                     }
                     let v = &self.veh[i];
-                    if dw.stop_pos - v.pos < 3.0 && v.v < 0.3 && (!c_bay || v.bay) {
+                    if target - v.pos < 3.0 && v.v < 0.3 && (!c_bay || v.bay) {
                         self.veh[i].dwell = Some(Dwell {
                             phase: DwellPhase::Dwelling {
                                 until: t + dw.dwell_s,
                             },
-                            ..dw
+                            ..self.veh[i].dwell.unwrap_or(dw)
                         });
                     }
                 }
@@ -928,7 +969,11 @@ impl LabSim {
                     if t < until {
                         continue;
                     }
+                    // 避車灣：只有灣內最前面那台能匯回（後面的車等它走）；而且車道上要有夠大的空檔
                     if c_bay && !self.bay_can_merge(i) {
+                        if t >= until + BAY_YIELD_AFTER_S && self.bay_front_most(i) {
+                            yields.push(v.pos - v.len);
+                        }
                         continue;
                     }
                     let v = &mut self.veh[i];
@@ -949,6 +994,8 @@ impl LabSim {
         }
         if let Some(cs) = &mut self.curb {
             cs.stops_done += done;
+            cs.skipped += skipped;
+            cs.yields = yields;
         }
         for v in &mut self.veh {
             let settled = v.dwell.is_none_or(|d| d.phase == DwellPhase::Done);
@@ -975,9 +1022,7 @@ impl LabSim {
             // 停著的臨停車：已經停好在計時的，或已經停在停位上、或在入口上游等避車灣空出來的
             let stopper = u.dwell.is_some_and(|d| match d.phase {
                 DwellPhase::Dwelling { .. } => true,
-                DwellPhase::Approach => {
-                    u.v < 0.3 && (d.stop_pos - u.pos < 3.0 || self.bay_occupied(a))
-                }
+                DwellPhase::Approach => u.v < 0.3 && d.target - u.pos < 3.0,
                 DwellPhase::Done => false,
             });
             if (stopper || (in_chain[a] && u.v < STOP_CHAIN_V))
@@ -998,6 +1043,7 @@ impl LabSim {
         }
         if let Some(cs) = &mut self.curb {
             cs.blocked += newly;
+            cs.blocked_wait_s += DT * chain.len() as f64;
         }
         // 4：繞過（直接停在車道上的情況才會有被擋住的車；每步最多一輛）
         if n_lanes >= 2 {
@@ -1056,32 +1102,105 @@ impl LabSim {
         changed
     }
 
-    /// 避車灣裡（或正在進灣）已經有別的臨停車在這輛車前面。
-    fn bay_occupied(&self, i: usize) -> bool {
-        if !self.curb.as_ref().is_some_and(|c| c.bay) {
-            return false;
+    /// 圓環環道內換車道（出環前從內側切到外側車道）：車剛從環道的上一段 `prev_seg` 換到下一段，兩段車道不同就算一次。
+    /// 只量不管：模型裡這個換道不用等空檔（見 LAB-MODEL.md §14），這裡另外數「換進去的當下，目標車道上有沒有車太近」——
+    /// 上游來車（不是要離開環道的）依 `ring_guard` 同樣的算法，到達時間小於 `SAFE_GAP_S` 秒，或目標路段上有車的車身（含 3 公尺餘裕）蓋住我的位置。
+    /// 進環（進口車道接到環道）不算環內換道。
+    fn note_ring_change(&mut self, i: usize, prev_seg: usize) {
+        let v = &self.veh[i];
+        let (cur, _) = v.route[v.ri];
+        let (SegKind::Ring { lane: l0, .. }, SegKind::Ring { node, k, lane: l1 }) =
+            (self.net.segs[prev_seg].kind, self.net.segs[cur].kind)
+        else {
+            return;
+        };
+        if l0 == l1 {
+            return;
         }
+        let ring = self.net.nodes[node]
+            .ring
+            .as_ref()
+            .unwrap_or_else(|| unreachable!());
+        let n = ring.order.len();
+        let upstream_seg = ring.segs[(k + n - 1) % n][l1];
+        let on_seg = |u: &Veh, s: usize| u.route[u.ri].0 == s;
+        let mut risky = false;
+        for (s, upstream) in [(upstream_seg, true), (cur, false)] {
+            for &ui in &self.by_seg[s] {
+                if ui == i {
+                    continue;
+                }
+                let u = &self.veh[ui];
+                if !on_seg(u, s) {
+                    continue;
+                }
+                if upstream {
+                    let leaves = u.route.get(u.ri + 1).is_some_and(|&(ns, _)| {
+                        !matches!(self.net.segs[ns].kind, SegKind::Ring { .. })
+                    });
+                    if leaves {
+                        continue;
+                    }
+                    let dist = self.net.segs[s].len - u.pos + v.pos;
+                    if dist / u.v.max(V_MIN_ARRIVE) < SAFE_GAP_S {
+                        risky = true;
+                    }
+                } else if u.pos > v.pos - v.len && u.pos - u.len < v.pos + 3.0 {
+                    risky = true;
+                }
+            }
+        }
+        self.ring_changes += 1;
+        if risky {
+            self.ring_changes_risky += 1;
+        }
+    }
+
+    /// 避車灣下一台車該停哪一格（0＝最前面那一格）：停在灣內（或正在進灣）最後面那台車的後面；灣滿了回傳 `None`。
+    fn bay_next_slot(&self, i: usize, stop_pos: f64, slots: u32) -> Option<u32> {
         let v = &self.veh[i];
         let (seg, _) = v.route[v.ri];
-        self.by_seg[seg].iter().any(|&u| {
+        let mut next = 0u32;
+        for &u in &self.by_seg[seg] {
+            let o = &self.veh[u];
+            if u == i {
+                continue;
+            }
+            let Some(d) = o.dwell else { continue };
+            if d.phase == DwellPhase::Done || !(o.bay || o.shift > 0.0) {
+                continue;
+            }
+            let k = libm::round((stop_pos - d.target) / BAY_SLOT_M).max(0.0) as u32;
+            next = next.max(k + 1);
+        }
+        (next < slots).then_some(next)
+    }
+
+    /// 灣內（或正在進灣）沒有別的臨停車在這輛車的前面。
+    fn bay_front_most(&self, i: usize) -> bool {
+        let v = &self.veh[i];
+        let (seg, _) = v.route[v.ri];
+        !self.by_seg[seg].iter().any(|&u| {
             let o = &self.veh[u];
             u != i && o.bay && o.pos > v.pos
         })
     }
 
-    /// 臨停車要進避車灣：車道上、在它前面的車（還在車道上的）都已經開過停位（車尾過了停位），灣前才是空的。
-    fn bay_entry_clear(&self, i: usize, stop_pos: f64) -> bool {
+    /// 臨停車要進避車灣：車道上、在它前面的車（還在車道上的）都已經開過這一格（車尾過了停位），灣前才是空的。
+    fn bay_entry_clear(&self, i: usize, target: f64) -> bool {
         let v = &self.veh[i];
         let (seg, _) = v.route[v.ri];
         self.by_seg[seg].iter().all(|&u| {
             let o = &self.veh[u];
-            // 避車灣只有一格：前面已經有車停在灣裡（或正在進灣）時，要等它走；等的時候還在車道上
-            u == i || o.pos <= v.pos || (!o.lateral() && o.pos - o.len >= stop_pos + 0.5)
+            u == i || o.pos <= v.pos || o.bay || (!o.lateral() && o.pos - o.len >= target + 0.5)
         })
     }
 
     /// 避車灣裡的臨停車能不能匯回車道：車道上最近的後車離車尾夠遠、前方車長範圍內沒有車。
     fn bay_can_merge(&self, i: usize) -> bool {
+        if !self.bay_front_most(i) {
+            return false;
+        }
         let v = &self.veh[i];
         let (seg, _) = v.route[v.ri];
         for &u in &self.by_seg[seg] {
@@ -1671,18 +1790,26 @@ impl LabSim {
             match dw.phase {
                 DwellPhase::Approach => {
                     // 避車灣被前一輛臨停車占著時，後來的車在入口上游等（不開到停位旁邊，否則前一輛匯不回車道）
-                    let target = if !v.bay && self.bay_occupied(vi) {
-                        dw.stop_pos - BAY_TAPER_M - 3.0
-                    } else {
-                        dw.stop_pos
-                    };
-                    a = a.min(idm((target - v.pos).max(0.0) + v.s0 - 0.5, 0.0));
+                    a = a.min(idm((dw.target - v.pos).max(0.0) + v.s0 - 0.5, 0.0));
                 }
                 DwellPhase::Dwelling { .. } => {
                     a = if v.v > 0.0 { -A_BRAKE_MAX } else { 0.0 };
                     dwelling = true;
                 }
                 DwellPhase::Done => {}
+            }
+        }
+        // 避車灣：灣內有車停留結束、等不到空檔時，車道上來不及錯過的後車在它車尾後面停下來禮讓
+        if let Some(cs) = &self.curb
+            && !cs.yields.is_empty()
+            && !v.lateral()
+            && v.route[v.ri].0 == cs.seg
+        {
+            for &y in &cs.yields {
+                let d = y - BAY_MERGE_MIN_M - v.pos;
+                if d > 0.0 && d > v.v * v.v / 7.0 {
+                    a = a.min(idm(d + v.s0 - 0.5, 0.0));
+                }
             }
         }
         let a = a.clamp(-A_BRAKE_MAX, v.a_max);
@@ -1846,6 +1973,7 @@ impl LabSim {
                 v.pos -= len;
                 v.ri += 1;
                 v.pos += v.route[v.ri].1;
+                self.note_ring_change(i, s);
             }
         }
         if !finished.is_empty() {
@@ -1873,6 +2001,7 @@ impl LabSim {
                 turn: v.turn,
                 finished: true,
                 kind: v.kind,
+                arm: entry_arm(&self.net, &v),
             });
         }
     }
@@ -1982,6 +2111,7 @@ impl LabSim {
                 turn: v.turn,
                 finished: false,
                 kind: v.kind,
+                arm: entry_arm(&self.net, v),
             });
         }
         for e in &self.entries {
@@ -2011,6 +2141,13 @@ impl LabSim {
             avg_cycle,
             self.conflicts_by_kind,
         );
+        m.ring_changes = f64::from(self.ring_changes);
+        m.ring_changes_risky = f64::from(self.ring_changes_risky);
+        for c in self.ctl.iter().flatten() {
+            m.left_skips += f64::from(c.left_skips);
+            m.left_saved_s += c.left_saved_s;
+            m.left_extra_s += c.left_extra_s;
+        }
         if let Some(c) = &self.curb {
             m.curb_stops = f64::from(c.stops_done);
             m.blocked_by_stop = f64::from(c.blocked);
@@ -2022,6 +2159,8 @@ impl LabSim {
                 0.0
             };
             m.bypass_changes = f64::from(c.bypass);
+            m.curb_skipped = f64::from(c.skipped);
+            m.blocked_wait_s = c.blocked_wait_s;
         }
         m
     }
@@ -2098,7 +2237,7 @@ impl LabSim {
                         let rl = |l: usize| {
                             radius_m - (f64::from(ring_lanes) - l as f64) * LANE_W + LANE_W / 2.0
                         };
-                        let f = 1.0 - ((v.pos - st) / 8.0).clamp(0.0, 1.0);
+                        let f = 1.0 - ((v.pos - st) / RING_BLEND_M).clamp(0.0, 1.0);
                         let c = self.net.nodes[node].center;
                         let (dx, dy) = (x - c[0], y - c[1]);
                         let d = dx.hypot(dy).max(1e-9);
@@ -2205,5 +2344,13 @@ impl LabSim {
             SegKind::Approach { arm, .. } => Some(arm),
             _ => None,
         }
+    }
+}
+
+/// 車進來的來向（路線第一段的進口來向）。
+fn entry_arm(net: &super::net::Net, v: &Veh) -> u8 {
+    match net.segs[v.route[0].0].kind {
+        SegKind::Approach { arm, .. } => arm as u8,
+        _ => 0,
     }
 }
