@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::map::{Demand, LabMap, LeftPhasing, SignalCfg, Timing, Turn};
+use super::map::{Demand, LabMap, LeftPhasing, SignalCfg, Timing, Turn, classify_turn};
 use super::net::Net;
 use super::params::*;
 
@@ -243,8 +243,36 @@ impl SigCtl {
                     .collect();
                 let split = !left.is_empty() && !thru.is_empty();
                 let name = label_of(&g);
+                // 有左轉動線、但進口沒有左轉專用道（直左共用車道）：保護式的做法是各進口輪流放行，
+                // 左轉車不必穿越對向直行車流，也不會在共用車道前頭擋住同時放行的直行車。
+                let shared_left = g.iter().any(|&a| {
+                    let arm = &map.nodes[node].arms[a];
+                    let has_left = all
+                        .iter()
+                        .any(|&m| net.moves[m].in_arm == a && net.moves[m].turn == Turn::Left);
+                    has_left
+                        && !arm.in_lanes.iter().any(|l| {
+                            !l.to.is_empty()
+                                && l.to.iter().all(|&o| {
+                                    classify_turn(arm.angle_deg, map.nodes[node].arms[o].angle_deg)
+                                        == Turn::Left
+                                })
+                        })
+                });
                 match cfg.left {
                     LeftPhasing::Permissive => sets.push((name, all)),
+                    LeftPhasing::Protected if split && g.len() == 2 && shared_left => {
+                        for &a in &g {
+                            let ms: Vec<usize> = all
+                                .iter()
+                                .copied()
+                                .filter(|&m| net.moves[m].in_arm == a)
+                                .collect();
+                            if !ms.is_empty() {
+                                sets.push((label_of(&[a]), ms));
+                            }
+                        }
+                    }
                     LeftPhasing::Protected if split && g.len() == 2 => {
                         sets.push((format!("{name}直行右轉"), thru));
                         sets.push((format!("{name}左轉"), left));

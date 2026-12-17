@@ -1086,10 +1086,10 @@ fn 八車道幹道的車道數與管制() {
     let (_, d1) = wide_build(ControlKind::TwoWayStop, true);
     let (_, d2) = wide_build(ControlKind::Signal, true);
     assert_eq!(d1, d2);
-    // 號誌是兩時相
+    // 號誌是保護式左轉：左轉與直行共用車道，各進口輪流放行，共 4 個時相
     let (m, d) = wide_build(ControlKind::Signal, true);
     let sim = LabSim::new(&m, &d, 1).unwrap();
-    assert_eq!(sim.layout().phases[0].len(), 2);
+    assert_eq!(sim.layout().phases[0].len(), 4);
 }
 
 /// 《道路交通安全規則》第 102 條第 1 項第 8 款：左轉車與對向右轉車駛入同一條出口車道時，右轉車讓左轉車先行；
@@ -1156,7 +1156,11 @@ fn 合流規則只在打開時生效且出口多車道時不互讓() {
 #[test]
 fn 等空檔的左轉車不擋對向右轉車() {
     let run = |on: bool| {
-        let (m, d) = wide_build(ControlKind::Signal, on);
+        // 保護式左轉時左轉與對向右轉不會同時放行，合流規則沒有東西可管；這個測試要的是許可式
+        let mut spec = MapSpec::wide_arterial(ControlKind::Signal);
+        spec.facility.merge_rule_tw102 = on;
+        spec.signal.left = LeftPhasing::Permissive;
+        let (m, d) = spec.build().unwrap();
         let mut s = LabSim::new(&m, &d, 1).unwrap();
         s.run(300.0);
         s.metrics()
@@ -1348,12 +1352,12 @@ fn 六岔路口兩邊同路口同車流只差管制() {
         let opp = f.to.iter().find(|&&(o, _)| o == (f.arm + 3) % 6).unwrap().1;
         assert!(f.to.iter().all(|&(_, p)| p <= opp));
     }
-    // 號誌三時相：每個時相放行正對面的一對路
+    // 號誌是保護式左轉、進口都是直左共用車道：六個進口輪流放行，一次一條路（共 6 個時相）
     let sim = LabSim::new(&ms, &ds, 1).unwrap();
     let ph = &sim.layout().phases[0];
-    assert_eq!(ph.len(), 3);
+    assert_eq!(ph.len(), 6);
     let labels: Vec<&str> = ph.iter().map(|p| p.label.as_str()).collect();
-    assert_eq!(labels, ["路1＋路4", "路2＋路5", "路3＋路6"]);
+    assert_eq!(labels, ["路1", "路4", "路2", "路5", "路3", "路6"]);
 }
 
 /// 六岔路口的幾何：停止線距離由斜交的路面邊緣算出，比同樣車道數的四岔大。
@@ -2042,5 +2046,39 @@ fn curb_left_queue() {
         println!(
             "LQ x{pct} 左轉道最多同時停等 {mx} 輛、直行道 {mx_through} 輛（3 個種子 × 3600 秒，單一時刻最大）"
         );
+    }
+}
+
+#[test]
+#[ignore]
+fn zz_chongzheng_left() {
+    for id in ["chongzheng", "chongzheng_split"] {
+        let p = LabMap::template(id).unwrap();
+        let s = LabSim::new(&p.map, &p.demand, 1).unwrap();
+        for (i, n) in s.net.nodes.iter().enumerate() {
+            let lefts = n
+                .moves
+                .iter()
+                .filter(|&&m| s.net.moves[m].turn == super::map::Turn::Left)
+                .count();
+            println!("CZ {id} 節點{i} 動線 {} 其中左轉 {lefts}", n.moves.len());
+            for &m in &n.moves {
+                let mv = &s.net.moves[m];
+                if mv.turn == super::map::Turn::Left {
+                    println!(
+                        "CZ   左轉 來向 {} -> 去向 {}，來向角度 {} 對向 {:?}",
+                        mv.in_arm,
+                        mv.out_arm,
+                        p.map.nodes[i].arms[mv.in_arm].angle_deg,
+                        n.opposite[mv.in_arm]
+                    );
+                }
+            }
+        }
+        for ph in s.layout().phases.iter() {
+            for p in ph {
+                println!("CZ {id} 時相 {} 來向 {:?}", p.label, p.arms);
+            }
+        }
     }
 }

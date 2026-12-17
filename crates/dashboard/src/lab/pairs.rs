@@ -585,4 +585,34 @@ mod tests {
             }
         }
     }
+
+    /// 階段二前後對照用：每個預設組兩邊，100% 流量、種子 1–5、600 秒的平均。
+    #[test]
+    #[ignore]
+    fn zz_p2_numbers() {
+        for id in PRESETS.iter().map(|p| p.id).filter(|id| *id != "custom") {
+            let (a, b) = build_preset(id).unwrap();
+            for s in [&a, &b] {
+                let (mut d, mut f, mut q, mut c, mut md, mut mn, mut mq, mut mc) =
+                    (0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+                for seed in 1..=5 {
+                    let mut sim = LabSim::new(&s.map, &s.demand, seed).unwrap();
+                    sim.run(600.0);
+                    let m = sim.metrics();
+                    d += m.mean_delay_s / 5.0;
+                    f += m.finished / 5.0;
+                    q += m.max_queue_veh / 5.0;
+                    c += m.conflicts / 5.0;
+                    md += m.delay_moto_s / 5.0;
+                    mn += m.n_moto / 5.0;
+                    mq += 0.0 * m.max_queue_veh;
+                    mc += m.conflicts_moto / 5.0;
+                }
+                println!(
+                    "P2 {id} [{}] 等待 {d:.1} 通過 {f:.0} 最長排隊 {q:.1} 衝突 {c:.1} | 機車 {mn:.0} 輛 延滯 {md:.1} 排隊 {mq:.1} 衝突 {mc:.1}",
+                    s.label
+                );
+            }
+        }
+    }
 }

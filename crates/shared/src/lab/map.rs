@@ -145,7 +145,10 @@ impl Default for SignalCfg {
     fn default() -> Self {
         Self {
             timing: Timing::Fixed,
-            left: LeftPhasing::Permissive,
+            // 預設保護式左轉（2026-12-17 起）：左轉車有自己的綠燈，不必在對向車流裡找空檔。
+            // 沒有左轉專用道的進口，保護式的做法是各進口輪流放行（見 control.rs）。
+            // 要比「許可式」的題目與模板（左轉時相比較、偏心式左轉道）自己明寫 `Permissive`。
+            left: LeftPhasing::Protected,
             cycle_s: None,
             yellow_s: None,
             all_red_s: None,
@@ -1222,7 +1225,7 @@ fn spec_template(id: &str) -> Option<(MapSpec, f64)> {
                     two_stage_left: true,
                     ..Facility::default()
                 },
-                signal: sig(LeftPhasing::Permissive),
+                signal: sig(LeftPhasing::Protected),
                 ..base
             },
             500.0,
@@ -1234,7 +1237,7 @@ fn spec_template(id: &str) -> Option<(MapSpec, f64)> {
                     advance_stop_m: 3.0,
                     ..Facility::default()
                 },
-                signal: sig(LeftPhasing::Permissive),
+                signal: sig(LeftPhasing::Protected),
                 ..base
             },
             500.0,
@@ -1242,7 +1245,7 @@ fn spec_template(id: &str) -> Option<(MapSpec, f64)> {
         "tw_moto_none" => (
             MapSpec {
                 moto_share: 0.4,
-                signal: sig(LeftPhasing::Permissive),
+                signal: sig(LeftPhasing::Protected),
                 ..base
             },
             500.0,

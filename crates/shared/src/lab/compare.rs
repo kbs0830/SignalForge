@@ -122,7 +122,11 @@ fn base_signal() -> MapSpec {
         left_lanes: 1,
         major_vph: 500.0,
         minor_vph: 500.0,
-        signal: SignalCfg::default(),
+        // 舊的比較頁 A／B／C 組維持許可式（它們的結果有逐位元鎖定）
+        signal: SignalCfg {
+            left: LeftPhasing::Permissive,
+            ..SignalCfg::default()
+        },
         ..MapSpec::default()
     }
 }
@@ -249,7 +253,7 @@ fn from_template(name: &str, group: &str, sub: &str, tpl: &str) -> Option<Scenar
 pub fn preset_group_b() -> Vec<Scenario> {
     let mut v = Vec::new();
     let sig = |f: &dyn Fn(&mut SignalCfg)| {
-        let mut s = SignalCfg::default();
+        let mut s = base_signal().signal;
         f(&mut s);
         MapSpec {
             signal: s,
