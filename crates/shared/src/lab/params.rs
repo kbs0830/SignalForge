@@ -144,6 +144,12 @@ pub const CURB_R: f64 = 6.0;
 pub const NO_LANE_CHANGE_M: f64 = 30.0;
 /// 車道指向箭頭離停止線的距離（m）。模型假設。
 pub const ARROW_DIST_M: f64 = 12.0;
+/// 圓環畫面：進環與環內換道時，從上一段車道平順換到這一段車道所用的長度（m）。純顯示，不影響模擬。
+pub const RING_BLEND_M: f64 = 8.0;
+/// 渦輪式圓環的實體車道分隔（示意）：進口、出口各畫多長（m），與進口預告箭頭離停止線的距離（m）。模型假設。
+pub const TURBO_DIVIDER_IN_M: f64 = 30.0;
+pub const TURBO_DIVIDER_OUT_M: f64 = 20.0;
+pub const TURBO_ARROW_FAR_M: f64 = 40.0;
 /// 畫面預設視角：路口中心往四周各取的距離（m）。
 pub const FOCUS_R_M: f64 = 60.0;
 

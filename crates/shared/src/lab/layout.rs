@@ -57,6 +57,12 @@ pub struct LayoutNode {
     /// 圓環中心島半徑（公尺）；非圓環為 0。
     #[serde(default)]
     pub island_radius: f64,
+    /// 圓環是渦輪式（進口車道決定環道車道、環內不換道）；非圓環與一般圓環為 false。
+    #[serde(default)]
+    pub ring_turbo: bool,
+    /// 圓環的環道車道數；非圓環為 0。
+    #[serde(default)]
+    pub ring_lanes: u8,
 }
 
 /// 路段種類（畫面用）。
@@ -149,6 +155,8 @@ pub enum LineKind {
     Edge,
     /// 槽化區（出口側讓出對向專用道的空間）的邊線。
     FlushEdge,
+    /// 渦輪式圓環的實體車道分隔（示意，不可跨越）：環道內兩個車道之間，與進口、出口靠近環道的一段。
+    RaisedDivider,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -221,6 +229,8 @@ pub enum ZoneKind {
     CentralIsland,
     /// 路邊避車灣（避車灣題目）：進口外側車道旁讓出的停車空間。
     CurbBay,
+    /// 一般雙車道圓環：模型讓內側車道的車切到外側車道（出環前）的位置，每一段環道的起點、長 `RING_BLEND_M`（示意）。
+    RingWeave,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -317,6 +327,11 @@ pub(crate) fn build(map: &LabMap, net: &Net, phases: Vec<Vec<PhaseInfo>>) -> Lab
                 } => (radius_m - f64::from(ring_lanes) * LANE_W - 0.5).max(1.0),
                 _ => 0.0,
             },
+            ring_turbo: matches!(n.control, Control::Roundabout { turbo: true, .. }),
+            ring_lanes: match n.control {
+                Control::Roundabout { ring_lanes, .. } => ring_lanes,
+                _ => 0,
+            },
         })
         .collect();
 
@@ -369,6 +384,8 @@ pub(crate) fn build(map: &LabMap, net: &Net, phases: Vec<Vec<PhaseInfo>>) -> Lab
     for (ni, (n, g)) in map.nodes.iter().zip(&net.geo).enumerate() {
         let c = g.center;
         let round = g.round.is_some();
+        let ring_turbo = matches!(n.control, Control::Roundabout { turbo: true, .. });
+        let ring2 = matches!(n.control, Control::Roundabout { ring_lanes: 2, .. });
         for (ai, (a, ga)) in n.arms.iter().zip(&g.arms).enumerate() {
             let len = ga.length;
             let tl = taper_len(len);
@@ -468,7 +485,8 @@ pub(crate) fn build(map: &LabMap, net: &Net, phases: Vec<Vec<PhaseInfo>>) -> Lab
             for l in 0..ga.n_in.saturating_sub(1) {
                 let near = (ga.in_near[l] + ga.in_near[l + 1]) / 2.0;
                 let far = (ga.in_far[l] + ga.in_far[l + 1]) / 2.0;
-                if l < ga.bay {
+                if l < ga.bay || (ring_turbo && ring2) {
+                    // 渦輪式圓環：進口前就選好車道，整條進口的車道線都是實線（不可換道）
                     push_line(LineKind::LaneSolid, line(0.0, len, near, far, 1.0));
                 } else {
                     let s_solid = NO_LANE_CHANGE_M.min(len);
@@ -605,8 +623,8 @@ pub(crate) fn build(map: &LabMap, net: &Net, phases: Vec<Vec<PhaseInfo>>) -> Lab
                     poly: fv(&poly),
                 });
             }
-            // 指向箭頭
-            if !round {
+            // 指向箭頭（雙車道圓環也畫：兩邊的進口車道去向相同；渦輪式另外在更遠處多畫一組預告箭頭）
+            if !round || ring2 {
                 for (l, lane) in a.in_lanes.iter().enumerate() {
                     let turns: Vec<Turn> = lane
                         .to
@@ -626,6 +644,20 @@ pub(crate) fn build(map: &LabMap, net: &Net, phases: Vec<Vec<PhaseInfo>>) -> Lab
                             pos: fx(pos),
                             heading_deg: heading(fx(pos), fx(ahead)),
                         });
+                        if ring_turbo && len > TURBO_ARROW_FAR_M + 5.0 {
+                            let s = TURBO_ARROW_FAR_M;
+                            let pos = pt(s, taper_off(ga.in_near[l], ga.in_far[l], s, tl));
+                            let ahead =
+                                pt(s - 1.0, taper_off(ga.in_near[l], ga.in_far[l], s - 1.0, tl));
+                            arrows.push(LaneArrow {
+                                node: ni,
+                                arm: ai,
+                                lane: l,
+                                kind,
+                                pos: fx(pos),
+                                heading_deg: heading(fx(pos), fx(ahead)),
+                            });
+                        }
                     }
                 }
             }
@@ -676,6 +708,9 @@ pub(crate) fn build(map: &LabMap, net: &Net, phases: Vec<Vec<PhaseInfo>>) -> Lab
                 arm: 0,
                 poly: fv(&poly),
             });
+        }
+        if ring2 {
+            ring_marks(ni, n, net, &fx, &mut lines, &mut zones);
         }
         // 轉角護島（荷蘭保護型路口）
         if g.signal && n.facility.protected_corner && n.facility.bike_lane {
@@ -782,6 +817,130 @@ pub(crate) fn build(map: &LabMap, net: &Net, phases: Vec<Vec<PhaseInfo>>) -> Lab
         zones,
         paths,
         focus: f,
+    }
+}
+
+/// 取折線上離起點（`from_start`）或終點 `d` 公尺處的點。
+fn at_dist(seg: &super::net::Seg, d: f64, from_start: bool) -> Pt {
+    let pos = if from_start { d } else { seg.len - d };
+    let (x, y, _) = seg.at(pos);
+    [x, y]
+}
+
+/// 兩條車道中心線之間的中線：由各自離起點（或終點）相同距離的點取中點，最長取到 `max_m` 公尺。
+/// 回傳的點依行車方向排列（進口：由遠到近；出口：由近到遠）。
+fn lane_pair_mid(
+    a: &super::net::Seg,
+    b: &super::net::Seg,
+    max_m: f64,
+    from_start: bool,
+) -> Vec<Pt> {
+    let max = max_m.min(a.len).min(b.len);
+    let steps = (max / 1.5).ceil().max(1.0) as usize;
+    let mut pts: Vec<Pt> = (0..=steps)
+        .map(|i| {
+            let d = max * i as f64 / steps as f64;
+            let (p, q) = (at_dist(a, d, from_start), at_dist(b, d, from_start));
+            [(p[0] + q[0]) / 2.0, (p[1] + q[1]) / 2.0]
+        })
+        .collect();
+    if !from_start {
+        pts.reverse();
+    }
+    pts
+}
+
+/// 雙車道圓環的環道標線與示意：
+/// - 一般圓環：兩個環道車道之間畫白色虛線（可以換道），並標出模型讓內側車道的車切到外側車道的位置（`RingWeave`）。
+/// - 渦輪式：車道之間是連續的實體分隔（`RaisedDivider`，不可跨越），從進口一路接進環道、再接到出口，沿用實際的車道中心線，
+///   所以分隔線和車走的路一致。環道與中央島仍是同心圓，因為模型的環道車道是同心圓（沒有畫螺旋）。
+fn ring_marks(
+    ni: usize,
+    n: &super::map::Node,
+    net: &Net,
+    fx: &dyn Fn(Pt) -> Pt,
+    lines: &mut Vec<LayoutLine>,
+    zones: &mut Vec<LayoutZone>,
+) {
+    let Control::Roundabout {
+        radius_m, turbo, ..
+    } = n.control
+    else {
+        return;
+    };
+    let nn = &net.nodes[ni];
+    let Some(ring) = &nn.ring else { return };
+    let c = nn.center;
+    let r_div = radius_m - LANE_W;
+    let circle = |r: f64, a0: f64, a1: f64, steps: usize| -> Vec<Pt> {
+        (0..=steps)
+            .map(|i| {
+                let a = a0 + (a1 - a0) * i as f64 / steps as f64;
+                fx([c[0] + r * libm::cos(a), c[1] + r * libm::sin(a)])
+            })
+            .collect()
+    };
+    lines.push(LayoutLine {
+        kind: if turbo {
+            LineKind::RaisedDivider
+        } else {
+            LineKind::LaneDashed
+        },
+        node: ni,
+        arm: 0,
+        pts: circle(r_div, 0.0, std::f64::consts::TAU, 96),
+    });
+    if turbo {
+        for ai in 0..n.arms.len() {
+            let (a_in, a_out) = (&nn.in_seg[ai], &nn.out_seg[ai]);
+            if a_in.len() == 2 && a_in.iter().all(|&s| s != super::net::NONE) {
+                let pts = lane_pair_mid(
+                    &net.segs[a_in[0]],
+                    &net.segs[a_in[1]],
+                    TURBO_DIVIDER_IN_M,
+                    false,
+                );
+                lines.push(LayoutLine {
+                    kind: LineKind::RaisedDivider,
+                    node: ni,
+                    arm: ai,
+                    pts: pts.iter().map(|&p| fx(p)).collect(),
+                });
+            }
+            if a_out.len() == 2 && a_out.iter().all(|&s| s != super::net::NONE) {
+                let pts = lane_pair_mid(
+                    &net.segs[a_out[0]],
+                    &net.segs[a_out[1]],
+                    TURBO_DIVIDER_OUT_M,
+                    true,
+                );
+                lines.push(LayoutLine {
+                    kind: LineKind::RaisedDivider,
+                    node: ni,
+                    arm: ai,
+                    pts: pts.iter().map(|&p| fx(p)).collect(),
+                });
+            }
+        }
+    } else {
+        // 模型的環內換道在每一段環道的起點（見 `micro.rs` 的路線：內側走到最後一段才切到外側）
+        let (r_in, r_out) = (radius_m - 2.0 * LANE_W, radius_m);
+        for (k, segs) in ring.segs.iter().enumerate() {
+            let Some(&s0) = segs.first() else { continue };
+            let p = net.segs[s0].pts[0];
+            let a0 = libm::atan2(p[1] - c[1], p[0] - c[0]);
+            let da = RING_BLEND_M / r_div;
+            let mut poly = circle(r_out, a0, a0 + da, 6);
+            let mut inner = circle(r_in, a0, a0 + da, 6);
+            inner.reverse();
+            poly.extend(inner);
+            zones.push(LayoutZone {
+                kind: ZoneKind::RingWeave,
+                node: ni,
+                arm: ring.order[k],
+                poly,
+            });
+        }
     }
 }
 

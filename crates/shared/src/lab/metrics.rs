@@ -83,6 +83,12 @@ pub struct RunMetrics {
     /// 被臨停車擋住的車在連鎖裡停滯的車輛秒數（總和；紅燈本來就要等的部分也在內，所以是上限）。
     #[serde(default)]
     pub blocked_wait_s: f64,
+    /// 圓環環道內換車道的次數（一般雙車道圓環：內側車道的車出環前切到外側車道；渦輪式不換道，為 0）。
+    #[serde(default)]
+    pub ring_changes: f64,
+    /// 其中換進去的當下，目標車道上有車太近（上游來車 3 秒內到、或車身蓋住）的次數；模型不讓換道的車等空檔，這項只量不管。
+    #[serde(default)]
+    pub ring_changes_risky: f64,
 }
 
 pub(crate) fn percentile(sorted: &[f64], p: f64) -> f64 {
@@ -195,6 +201,8 @@ impl RunMetrics {
             bypass_changes: 0.0,
             curb_skipped: 0.0,
             blocked_wait_s: 0.0,
+            ring_changes: 0.0,
+            ring_changes_risky: 0.0,
         }
     }
 
@@ -239,6 +247,8 @@ impl RunMetrics {
             bypass_changes: avg(|r| r.bypass_changes),
             curb_skipped: avg(|r| r.curb_skipped),
             blocked_wait_s: avg(|r| r.blocked_wait_s),
+            ring_changes: avg(|r| r.ring_changes),
+            ring_changes_risky: avg(|r| r.ring_changes_risky),
         }
     }
 }
