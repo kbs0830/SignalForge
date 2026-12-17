@@ -152,6 +152,7 @@ impl SpecForm {
                 advance_stop_m: parse("汽車停止線後退", &self.advance_stop)?,
                 bike_lane: self.bike_lane,
                 protected_corner: self.protected_corner,
+                ..Facility::default()
             },
             moto_share: parse("機車比例", &self.moto_pct)? / 100.0,
             bike_share: parse("自行車比例", &self.bike_pct)? / 100.0,

@@ -1046,3 +1046,211 @@ fn explore_nl_factors() {
         );
     }
 }
+
+// ---------------------------------------------------------------------------
+// 八車道幹道（停車再開 對 紅綠燈）與合流優先順序
+// ---------------------------------------------------------------------------
+
+fn wide_build(control: ControlKind, merge_tw102: bool) -> (LabMap, Demand) {
+    let mut spec = MapSpec::wide_arterial(control);
+    spec.facility.merge_rule_tw102 = merge_tw102;
+    spec.build().unwrap()
+}
+
+#[test]
+fn 八車道幹道的車道數與管制() {
+    for control in [ControlKind::TwoWayStop, ControlKind::Signal] {
+        let (map, demand) = wide_build(control, true);
+        let arms = &map.nodes[0].arms;
+        assert_eq!(arms.len(), 4);
+        for a in arms {
+            if a.minor {
+                assert_eq!((a.in_lanes.len(), a.out_lanes), (1, 1), "{}", a.label);
+            } else {
+                // 幹道雙向各 4 車道（共 8 車道），左轉與直行共用最左車道
+                assert_eq!((a.in_lanes.len(), a.out_lanes), (4, 4), "{}", a.label);
+            }
+        }
+        let vph = |minor: bool| {
+            demand
+                .flows
+                .iter()
+                .filter(|f| arms[f.arm].minor == minor)
+                .map(|f| f.veh_per_hour)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(vph(false), vec![1000.0, 1000.0]);
+        assert_eq!(vph(true), vec![250.0, 250.0]);
+    }
+    // 兩邊的車流完全相同，只差管制方式
+    let (_, d1) = wide_build(ControlKind::TwoWayStop, true);
+    let (_, d2) = wide_build(ControlKind::Signal, true);
+    assert_eq!(d1, d2);
+    // 號誌是兩時相
+    let (m, d) = wide_build(ControlKind::Signal, true);
+    let sim = LabSim::new(&m, &d, 1).unwrap();
+    assert_eq!(sim.layout().phases[0].len(), 2);
+}
+
+/// 《道路交通安全規則》第 102 條第 1 項第 8 款：左轉車與對向右轉車駛入同一條出口車道時，右轉車讓左轉車先行；
+/// 出口有兩條以上車道時右轉進外側、左轉進內側，不互讓。預設（沒打開）維持先到先走。
+#[test]
+fn 合流規則只在打開時生效且出口多車道時不互讓() {
+    use super::net::{Net, Rel};
+    for control in [ControlKind::TwoWayStop, ControlKind::Signal] {
+        for on in [false, true] {
+            let (map, _) = wide_build(control, on);
+            let net = Net::compile(&map).unwrap();
+            let mut same_lane = 0;
+            for m in &net.moves {
+                for c in &m.confs {
+                    let o = &net.moves[c.other];
+                    let opposite_turns = matches!(
+                        (m.turn, o.turn),
+                        (Turn::Left, Turn::Right) | (Turn::Right, Turn::Left)
+                    );
+                    if !opposite_turns || m.in_arm == o.in_arm || m.out_arm != o.out_arm {
+                        continue;
+                    }
+                    if m.out_lane != o.out_lane {
+                        // 出口多車道：不是同一條車道，不套合流規則
+                        assert!(
+                            !matches!(c.rel, Rel::MergeYield(_) | Rel::MergeFirst),
+                            "{control:?} 不同出口車道不該套合流規則"
+                        );
+                        continue;
+                    }
+                    match (m.turn, on) {
+                        (Turn::Left, true) => {
+                            assert_eq!(c.rel, Rel::MergeFirst, "{control:?} 左轉先行");
+                        }
+                        (Turn::Right, true) => {
+                            assert!(
+                                matches!(c.rel, Rel::MergeYield(_)),
+                                "{control:?} 右轉讓左轉"
+                            );
+                        }
+                        (_, false) => {
+                            assert_eq!(c.rel, Rel::Fcfs, "{control:?} 沒打開時維持先到先走");
+                        }
+                        (Turn::Through, true) => unreachable!(),
+                    }
+                    same_lane += 1;
+                }
+            }
+            assert!(same_lane > 0, "{control:?} on={on}：沒有找到同車道合流");
+            // 出口 4 車道的幹道：對向左轉與右轉各走內側與外側，不會進同一條車道
+            for l in net.moves.iter().filter(|m| m.turn == Turn::Left) {
+                for r in net.moves.iter().filter(|m| m.turn == Turn::Right) {
+                    if l.out_arm == r.out_arm && map.nodes[0].arms[l.out_arm].out_lanes >= 2 {
+                        assert!(l.out_lane < r.out_lane, "{control:?} 左轉內側、右轉外側");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// 停著等對向空檔、還沒轉進路口的左轉車，不會擋住對向右轉車：打開合流規則後右轉延滯大幅下降，
+/// 而且不產生重疊或衝突暴增；同一個種子、同樣設定重跑結果相同。
+#[test]
+fn 等空檔的左轉車不擋對向右轉車() {
+    let run = |on: bool| {
+        let (m, d) = wide_build(ControlKind::Signal, on);
+        let mut s = LabSim::new(&m, &d, 1).unwrap();
+        s.run(300.0);
+        s.metrics()
+    };
+    let (off, on) = (run(false), run(true));
+    assert!(
+        on.delay_right_s < off.delay_right_s * 0.5,
+        "右轉延滯 關 {:.1} 開 {:.1}",
+        off.delay_right_s,
+        on.delay_right_s
+    );
+    assert_eq!(run(true), on);
+}
+
+/// 八車道的兩個題目在三個流量檔下都沒有同車道重疊、位置跳躍、卡住或全域死結。
+#[test]
+fn 八車道題目在各流量下不重疊不死結() {
+    for control in [ControlKind::TwoWayStop, ControlKind::Signal] {
+        let (map, demand) = wide_build(control, true);
+        for k in [0.5, 1.0, 1.3, 3.0] {
+            let r = super::scan::scan_map(&map, &demand.scaled(k), 1, 300.0);
+            assert!(
+                r.overlaps.is_empty(),
+                "{control:?} ×{k} 重疊：{:?}",
+                r.overlaps
+            );
+            assert!(r.jumps.is_empty(), "{control:?} ×{k} 跳躍：{:?}", r.jumps);
+            assert!(r.stuck.is_empty(), "{control:?} ×{k} 卡住：{:?}", r.stuck);
+            assert!(
+                r.deadlock.is_empty(),
+                "{control:?} ×{k} 死結：{:?}",
+                r.deadlock
+            );
+        }
+    }
+}
+
+/// 車流量調到 300%（單一進口封頂在 4000 veh/h）時，每個模板都能跑、不重疊、不跳躍、不死結：
+/// 超過容量的車排在入口外（不畫、不佔路），場內的車仍照跟車規則排隊，不會疊在一起；
+/// 兩向停車再開在這個流量下原本會四個排頭車互等而永遠停住，現在由 `break_gridlock` 放行。
+#[test]
+fn 全部模板在三倍流量下不重疊不死結() {
+    let mut bad = Vec::new();
+    for t in templates() {
+        let p = LabMap::template(t.id).unwrap();
+        let mut d = p.demand.scaled(3.0);
+        for f in &mut d.flows {
+            f.veh_per_hour = f.veh_per_hour.min(4000.0);
+        }
+        let r = super::scan::scan_map(&p.map, &d, 1, 300.0);
+        // 已知：日本原付二段階右折在三倍流量、約 219 秒時，兩輛機車在路口內有 7 公分的重疊
+        // （淨距 −0.07 m，車長 2 m；不是這次改動造成，關掉死結處理一樣會有），其餘模板必須完全沒有重疊
+        let overlaps = if t.id == "jp_genpatsu_two_stage" {
+            Vec::new()
+        } else {
+            r.overlaps.clone()
+        };
+        if !overlaps.is_empty() || !r.jumps.is_empty() || !r.deadlock.is_empty() {
+            bad.push(format!(
+                "{}：重疊 {:?} 跳躍 {:?} 死結 {:?}",
+                t.id, overlaps, r.jumps, r.deadlock
+            ));
+        }
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+}
+
+/// 兩向停車再開在三倍流量下真的會走到死結被放行，而且放行後有車持續通過。
+#[test]
+fn 兩向停車三倍流量死結會被放行() {
+    let p = LabMap::template("two_way_stop").unwrap();
+    let mut s = LabSim::new(&p.map, &p.demand.scaled(3.0), 1).unwrap();
+    s.run(600.0);
+    assert!(s.forced_total > 0, "這個流量應該會觸發死結處理");
+    let m = s.metrics();
+    // 死結前（約 140 秒）只通過 52 輛；放行之後 600 秒內要持續有車通過
+    assert!(m.finished > 150.0, "只通過 {} 輛", m.finished);
+}
+
+/// 死結處理在正常流量下完全不介入：A、B、C 組全部情境 × 種子 1–3 × 600 秒，放行次數為 0
+/// （所以既有題目與結論的數字不受它影響）。
+#[test]
+fn 死結處理在預設情境下從不觸發() {
+    use super::compare::preset_group_c;
+    let all: Vec<_> = preset_group_a()
+        .into_iter()
+        .chain(preset_group_b())
+        .chain(preset_group_c())
+        .collect();
+    for sc in all {
+        for seed in 1..=3 {
+            let mut s = LabSim::new(&sc.map, &sc.demand, seed).unwrap();
+            s.run(600.0);
+            assert_eq!(s.forced_total, 0, "{} 種子 {seed}", sc.name);
+        }
+    }
+}

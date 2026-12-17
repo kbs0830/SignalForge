@@ -672,10 +672,10 @@ fn GroupBars(group: Group, max: f64) -> impl IntoView {
         ("固定", "bar bar-fixed", group.fixed_wait),
         ("智慧", "bar bar-smart", group.smart_wait),
     ];
-    let conflicts = format!(
-        "{:.0}／{:.0}",
-        group.fixed_conflicts.round(),
-        group.smart_conflicts.round()
+    let ramp = format!(
+        "{:.0}／{:.0} 秒",
+        group.fixed_ramp_s.round(),
+        group.smart_ramp_s.round()
     );
     view! {
         <li class="border-t border-kerb py-3">
@@ -684,8 +684,8 @@ fn GroupBars(group: Group, max: f64) -> impl IntoView {
                     {group.label()}
                     <span class=format!("num ml-3 {tone}")>{signed(change)}</span>
                 </p>
-                <p class="note" title="每次實驗的交織衝突次數平均，固定配時對智慧配時">
-                    "交織衝突 " <span class="num font-bold text-asphalt">{conflicts}</span>
+                <p class="note" title="每次實驗下匝道排隊超過停等區（回堵到國道）的秒數平均，固定配時對智慧配時">
+                    "匝道回堵 " <span class="num font-bold text-asphalt">{ramp}</span>
                 </p>
             </div>
             <div class="mt-1.5 grid grid-cols-[2.5rem_minmax(0,1fr)_4.5rem] items-center gap-x-3 gap-y-1">

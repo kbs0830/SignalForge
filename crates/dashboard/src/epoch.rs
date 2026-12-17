@@ -1,10 +1,29 @@
 //! 「本情境累計」：後端的通過數、等待秒數是從啟動（或重置）起累計，切換情境不歸零。
-//! 交織衝突不在這裡：它由 controller 依「目前設定（道路配置＋車流情境）」算好，前端直接顯示。
+//! 交織衝突與匝道回堵秒數不在這裡：它們由 controller 依「目前設定（道路配置＋車流情境）」算好，前端直接顯示。
 //! 前端在偵測到情境切換的那一刻記下基準，之後顯示「目前值 − 基準」，並另外保留全部累計。
 //! 後端沒有提供分情境的累計欄位，所以這裡只用既有的 `LiveState`，不改後端。
 
 use signalforge_shared::api::LiveState;
 use signalforge_shared::types::Scenario;
+
+/// 兩個路口累計的匝道回堵秒數（從啟動或重置起算）。
+pub fn ramp_total(st: &LiveState) -> u64 {
+    st.intersections
+        .iter()
+        .map(|i| u64::from(i.ramp_overflow_s))
+        .sum()
+}
+
+/// 目前下匝道溢出停等區的車輛數（兩個路口加總）；大於 0 就是正在回堵到國道。
+pub fn ramp_overflow_now(st: &LiveState) -> u32 {
+    st.intersections.iter().map(|i| i.ramp_overflow).sum()
+}
+
+/// 目前設定下累計的匝道回堵秒數：controller 算好（道路配置或車流情境一變就歸零），
+/// 首頁 KPI 與地圖膠囊都讀它，兩處一定一樣。
+pub fn ramp_secs(st: &LiveState) -> u64 {
+    ramp_total(st)
+}
 
 /// 從某一刻起算的基準。
 #[derive(Debug, Clone, PartialEq)]
@@ -117,6 +136,16 @@ mod tests {
         assert_eq!(s.passed, 30);
         assert!((s.avg_wait_s.unwrap() - 2.0).abs() < 1e-9);
         assert_eq!(e.secs(&st), 30);
+    }
+
+    #[test]
+    fn 匝道回堵秒數是兩個路口後端累計的加總() {
+        let mut st = live(1, 2, vec![]);
+        st.intersections[0].ramp_overflow_s = 40;
+        st.intersections[1].ramp_overflow_s = 5;
+        st.intersections[0].ramp_overflow = 3;
+        assert_eq!(ramp_secs(&st), 45);
+        assert_eq!(ramp_overflow_now(&st), 3);
     }
 
     #[test]

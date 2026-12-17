@@ -16,10 +16,14 @@ use super::fields::CiteBox;
 use super::form_ui::CustomForm;
 use super::gap::{Tally, gap_sentence};
 use super::headline::{Claim, headline, headline_scenarios};
-use super::pairs::{Focus, PRESETS, Peak, TPL_GROUPS, preset, template_label};
+use super::pairs::{
+    FLOW_MAX_PCT, FLOW_MIN_PCT, FLOW_STEP_PCT, Focus, PRESETS, Peak, TPL_GROUPS, pct_factor,
+    preset, step_pct, template_label,
+};
 use super::runner::{AliveSv, Cmp, run_scenarios};
 use super::runtime::{Live, SideLive, SimCtl, drop_sim};
 use super::sources::tpl_key;
+use super::wide;
 use crate::gesture;
 
 /// 頁首：與即時頁同一個綠底白框路名牌與導覽；這一頁是離線的，沒有連線狀態。
@@ -61,6 +65,10 @@ pub fn LabPage() -> impl IntoView {
     let results: RwSignal<Vec<ScenarioResult>> = RwSignal::new(Vec::new());
     let head_status = RwSignal::new(Cmp::Idle);
     let head_alive: AliveSv = StoredValue::new_local(Arc::new(AtomicBool::new(true)));
+    // 八車道題目的結論：選到那一題才算（5 個種子 × 3 個流量檔 × 2 邊）
+    let wide_results: RwSignal<Vec<ScenarioResult>> = RwSignal::new(Vec::new());
+    let wide_status = RwSignal::new(Cmp::Idle);
+    let wide_alive: AliveSv = StoredValue::new_local(Arc::new(AtomicBool::new(true)));
 
     let alive = Arc::new(AtomicBool::new(true));
     {
@@ -68,6 +76,7 @@ pub fn LabPage() -> impl IntoView {
         on_cleanup(move || {
             a.store(false, Ordering::Relaxed);
             let _ = head_alive.try_with_value(|h| h.store(false, Ordering::Relaxed));
+            let _ = wide_alive.try_with_value(|h| h.store(false, Ordering::Relaxed));
             drop_sim(ctl);
         });
     }
@@ -79,6 +88,13 @@ pub fn LabPage() -> impl IntoView {
         move || run_scenarios(headline_scenarios(), results, head_status, head_alive),
         Duration::from_millis(400),
     );
+
+    // 選到八車道題目時才在背景算它的結論（只算一次；算過的情境會略過）
+    Effect::new(move |_| {
+        if ctl.preset.get() == wide::PRESET_ID && matches!(wide_status.get_untracked(), Cmp::Idle) {
+            run_scenarios(wide::scenarios(), wide_results, wide_status, wide_alive);
+        }
+    });
 
     // 兩個畫布掛上之後各掛一次手勢（拖曳、滾輪、雙指）；兩張圖共用同一個視角，一起動
     for canvas in [ctl.canvas_a, ctl.canvas_b] {
@@ -117,7 +133,11 @@ pub fn LabPage() -> impl IntoView {
                         <LegendLine ctl=ctl />
                     </div>
                 </section>
-                <Conclusion results=results status=head_status peak=ctl.peak />
+                <Conclusion results=results status=head_status flow_pct=ctl.flow_pct />
+                {move || {
+                    (ctl.preset.get() == wide::PRESET_ID)
+                        .then(|| view! { <WideConclusion results=wide_results status=wide_status /> })
+                }}
                 <Folds ctl=ctl results=results />
             </main>
         </div>
@@ -173,7 +193,7 @@ fn PresetRow(ctl: SimCtl) -> impl IntoView {
                         .then(|| view! { <option value="form">"自己設計的路口"</option> })
                 }}
             </select>
-            <div class="hidden grid-cols-2 gap-2 sm:grid lg:grid-cols-4 xl:grid-cols-7">
+            <div class="hidden grid-cols-2 gap-2 sm:grid lg:grid-cols-4">
                 {PRESETS.iter().map(|p| btn(p.id, p.label)).collect_view()}
             </div>
             <p class="mt-2 text-body">
@@ -240,16 +260,22 @@ const COLOR_B: &str = "#114b9b";
 
 // ---------------------------------------------------------------- 控制列
 
+fn flow_note() -> String {
+    format!(
+        "離峰＝模板流量 ×0.5、尖峰＝×1.3，是假設的倍率，不是實測。車流量可以用 －／＋ 自己調，{FLOW_MIN_PCT}% 到 {FLOW_MAX_PCT}%，一格 {FLOW_STEP_PCT}%；兩邊用同一個倍率。"
+    )
+}
+
 #[component]
 fn ControlRow(ctl: SimCtl) -> impl IntoView {
     let peak_btn = move |p: Peak| {
         view! {
             <button
                 type="button"
-                class=move || if ctl.peak.get() == p { "sw sw-on" } else { "sw" }
-                aria-pressed=move || (ctl.peak.get() == p).to_string()
+                class=move || if ctl.flow_pct.get() == p.pct() { "sw sw-on" } else { "sw" }
+                aria-pressed=move || (ctl.flow_pct.get() == p.pct()).to_string()
                 on:click=move |_| {
-                    ctl.peak.set(p);
+                    ctl.flow_pct.set(p.pct());
                     ctl.reload();
                 }
             >
@@ -269,6 +295,18 @@ fn ControlRow(ctl: SimCtl) -> impl IntoView {
             </button>
         }
     };
+    // 車流量一次增減一格；到範圍的兩端就停住
+    let step = move |up: bool| {
+        let cur = ctl.flow_pct.get_untracked();
+        let next = step_pct(cur, up);
+        if next != cur {
+            ctl.flow_pct.set(next);
+            ctl.reload();
+        }
+    };
+    // 比較運算寫在 view! 外面（`>=` 放在屬性裡會被巨集當成標籤結尾）
+    let at_min = move || ctl.flow_pct.get() <= FLOW_MIN_PCT;
+    let at_max = move || ctl.flow_pct.get() >= FLOW_MAX_PCT;
     view! {
         <div class="mt-3 flex flex-wrap items-center gap-x-6 gap-y-2">
             <div class="flex items-center gap-2 max-sm:w-full">
@@ -277,10 +315,41 @@ fn ControlRow(ctl: SimCtl) -> impl IntoView {
                     {Peak::ALL.into_iter().map(peak_btn).collect_view()}
                 </div>
             </div>
+            <div class="max-sm:w-full">
+                <div class="sw-group" style="flex-wrap:nowrap" role="group" aria-label="車流量">
+                    <button
+                        type="button"
+                        class="sw"
+                        style="flex:0 0 3.25rem"
+                        aria-label=format!("車流量減 {FLOW_STEP_PCT}%")
+                        disabled=at_min
+                        on:click=move |_| step(false)
+                    >
+                        "－"
+                    </button>
+                    <span
+                        class="sw num"
+                        style="display:inline-flex;align-items:center;justify-content:center;flex:1 0 9.5rem;cursor:default;font-weight:700"
+                        role="status"
+                    >
+                        {move || format!("車流量 {}%", ctl.flow_pct.get())}
+                    </span>
+                    <button
+                        type="button"
+                        class="sw"
+                        style="flex:0 0 3.25rem"
+                        aria-label=format!("車流量加 {FLOW_STEP_PCT}%")
+                        disabled=at_max
+                        on:click=move |_| step(true)
+                    >
+                        "＋"
+                    </button>
+                </div>
+            </div>
             <div class="flex items-center gap-2">
                 <span class="text-body font-bold max-sm:hidden">"速度"</span>
                 <div class="sw-group sw-big" role="group" aria-label="速度">
-                    {speed_btn("1×", 1.0)} {speed_btn("4×", 4.0)} {speed_btn("16×", 16.0)}
+                    {speed_btn("1×", 1.0)} {speed_btn("4×", 4.0)} {speed_btn("16×", 16.0)} {speed_btn("32×", 32.0)}
                 </div>
             </div>
             <div class="flex flex-wrap gap-2">
@@ -312,10 +381,29 @@ fn ControlRow(ctl: SimCtl) -> impl IntoView {
                 </button>
             </div>
             <p class="note min-w-[16rem] flex-1 max-sm:hidden">
-                "離峰＝模板流量 ×0.5、尖峰＝×1.3，是假設的倍率，不是實測。兩邊同一個種子、同一組車流、同步的模擬時間。"
+                {flow_note()} "兩邊同一個種子、同一組車流、同步的模擬時間。"
             </p>
         </div>
-        <p class="note mt-2 sm:hidden">"離峰＝模板流量 ×0.5、尖峰＝×1.3，是假設的倍率，不是實測。"</p>
+        <p class="note mt-2 sm:hidden">{flow_note()}</p>
+        // 裝置算不過來時照實說：實際推進的倍速低於按鈕上的倍速，就在這裡寫出實際值
+        {move || {
+            ctl.perf
+                .get()
+                .and_then(|p| {
+                    p.eff_speed
+                        .filter(|e| *e < p.speed * 0.9)
+                        .map(|e| (e, p.speed))
+                })
+                .map(|(e, nominal)| {
+                    view! {
+                        <p class="note mt-2" role="status">
+                            {format!(
+                                "這台裝置算不過來：選了 {nominal:.0}×，實際只推進到約 {e:.1}×（畫面幀率不到 10 fps 時，每幀最多推進 0.1 秒真實時間的量）。",
+                            )}
+                        </p>
+                    }
+                })
+        }}
     }
 }
 
@@ -397,6 +485,19 @@ fn SideView(ctl: SimCtl, idx: usize) -> impl IntoView {
             <div class="mt-2 grid grid-cols-2 gap-x-4 gap-y-2 sm:grid-cols-4">
                 {move || (0..4).map(kpi).collect_view()}
             </div>
+            {move || {
+                let n = ctl.live.with(|l| l.as_ref().map_or(0, |l| side_of(l, idx).forced));
+                (n > 0)
+                    .then(|| {
+                        view! {
+                            <p class="note mt-2" role="status">
+                                {format!(
+                                    "這次有 {n} 輛車是互相等待太久、誰也走不了，才由模型放行的（本專題的假設，不是實際的交通規則）。"
+                                )}
+                            </p>
+                        }
+                    })
+            }}
         </div>
     }
 }
@@ -478,7 +579,7 @@ fn LegendLine(ctl: SimCtl) -> impl IntoView {
 fn Conclusion(
     results: RwSignal<Vec<ScenarioResult>>,
     status: RwSignal<Cmp>,
-    peak: RwSignal<Peak>,
+    flow_pct: RwSignal<u32>,
 ) -> impl IntoView {
     view! {
         <section class="blk" aria-labelledby="lab-conclusion">
@@ -509,13 +610,16 @@ fn Conclusion(
             }}
             // 上面的車流切到離峰或尖峰時，這裡的數字不會跟著變
             <p class="note mt-3">
-                {move || match peak.get() {
-                    Peak::Normal => "結論用平常流量（×1.0）算。".to_string(),
+                {move || match flow_pct.get() {
+                    100 => "結論用平常流量（×1.0）算。".to_string(),
                     p => {
+                        let name = Peak::ALL
+                            .into_iter()
+                            .find(|k| k.pct() == p)
+                            .map_or_else(|| "車流量".to_string(), |k| k.label().to_string());
                         format!(
-                            "上面的車流現在是{}（×{}），畫面和數字列用這個流量；這裡的結論仍然用平常流量（×1.0）算，不會跟著變。",
-                            p.label(),
-                            p.factor(),
+                            "上面的{name}現在是 {p}%（×{}），畫面和數字列用這個流量；這裡的結論仍然用平常流量（×1.0）算，不會跟著變。",
+                            pct_factor(p),
                         )
                     }
                 }}
@@ -529,6 +633,56 @@ fn Conclusion(
                     </div>
                 }
             }}
+            <p class="note mt-6">
+                "模型結果：5 個固定種子（1–5）各跑 600 秒的平均，數字是這台裝置剛剛算出來的，不是實地量測。"
+                {move || match status.get() {
+                    Cmp::Done { secs, runs } if runs > 0 => format!("這一批花了 {secs:.1} 秒。"),
+                    _ => String::new(),
+                }}
+            </p>
+        </section>
+    }
+}
+
+/// 八車道題目的結論：停車再開 對 紅綠燈，離峰、平常、尖峰各一組（固定種子 1–5、各 600 秒的平均）。
+#[component]
+fn WideConclusion(results: RwSignal<Vec<ScenarioResult>>, status: RwSignal<Cmp>) -> impl IntoView {
+    view! {
+        <section class="blk" aria-labelledby="lab-wide">
+            <h2 id="lab-wide" class="blk-title">
+                "這一題的結論：八車道幹道，停車再開 對 紅綠燈"
+            </h2>
+            {move || match status.get() {
+                Cmp::Running { p, done, total } => {
+                    view! {
+                        <div class="mt-3" role="status">
+                            <div
+                                class="h-2 bg-kerb"
+                                role="progressbar"
+                                aria-valuemin="0"
+                                aria-valuemax="100"
+                                aria-valuenow=format!("{:.0}", p * 100.0)
+                            >
+                                <div class="h-full bg-sign-green" style=format!("width:{:.1}%", p * 100.0)></div>
+                            </div>
+                            <p class="note mt-1">
+                                {format!("正在算第 {} ／{} 組（5 個種子各 600 秒）", done + 1, total)}
+                            </p>
+                        </div>
+                    }
+                        .into_any()
+                }
+                _ => ().into_any(),
+            }}
+            <p class="note mt-3">
+                "這一段的結論固定用離峰（50%）、平常（100%）、尖峰（130%）三個流量算，不會跟著上面的車流量變。"
+            </p>
+            <div class="mt-4">
+                {move || {
+                    let c = results.with(|r| wide::claim(r));
+                    view! { <ClaimView title="停車再開 對 紅綠燈" claim=c /> }
+                }}
+            </div>
             <p class="note mt-6">
                 "模型結果：5 個固定種子（1–5）各跑 600 秒的平均，數字是這台裝置剛剛算出來的，不是實地量測。"
                 {move || match status.get() {
@@ -638,13 +792,16 @@ fn PerfNote(ctl: SimCtl) -> impl IntoView {
                 None => "這台裝置的每幀耗時：量測中…".to_string(),
                 Some(p) => {
                     format!(
-                        "這台裝置實測（{:.0}×，兩邊模擬加繪圖）：每幀 p50 {:.2} ms、p99 {:.2} ms；中位數拆開：模擬 {:.2} ms、繪圖 {:.2} ms{}。",
+                        "這台裝置實測（{:.0}×，兩邊模擬加繪圖）：每幀 p50 {:.2} ms、p99 {:.2} ms；中位數拆開：模擬 {:.2} ms、繪圖 {:.2} ms{}{}。",
                         p.speed,
                         p.frame.p50_ms,
                         p.frame.p99_ms,
                         p.step_p50,
                         p.draw_p50,
-                        p.fps.map(|f| format!("；{f:.0} fps")).unwrap_or_default(),
+                        p.fps.map(|f| format!("；{f:.0} fps（近 1 秒平均）")).unwrap_or_default(),
+                        p.eff_speed
+                            .map(|e| format!("；實際推進約 {e:.1}×"))
+                            .unwrap_or_default(),
                     )
                 }
             }}

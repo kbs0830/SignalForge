@@ -8,7 +8,7 @@ use signalforge_shared::geo::Layout;
 use signalforge_shared::traffic::TrafficSettings;
 use signalforge_shared::types::Scenario;
 
-use crate::exp_fmt::{fmt_duration, interchange_only};
+use crate::exp_fmt::{fmt_duration, interchange_only, ramp_total_s};
 
 pub const SCENARIOS: [Scenario; 2] = [Scenario::PeakAsymmetric, Scenario::OffPeakBalanced];
 pub const LAYOUTS: [Layout; 2] = [Layout::Before, Layout::After];
@@ -37,8 +37,9 @@ pub struct Obs {
     pub duration_s: u32,
     pub fixed_wait: f64,
     pub smart_wait: f64,
-    pub fixed_conflicts: u64,
-    pub smart_conflicts: u64,
+    /// 兩個路口累計的匝道回堵秒數（下匝道排隊超過停等區的秒數）。
+    pub fixed_ramp_s: u64,
+    pub smart_ramp_s: u64,
 }
 
 /// 只收新模型、標準車流設定（流量 100%、預設去向比例、沒開隨機事件）、兩個模式都有平均等待的實驗；
@@ -48,6 +49,8 @@ pub fn observe(e: &ExperimentSummary) -> Option<Obs> {
         return None;
     }
     let layout = e.layout?;
+    // 舊紀錄沒量過下匝道停等區（現況也是舊的三時相模型）：不混進平均
+    e.ramp_storage_per_lane?;
     if !SCENARIOS.contains(&e.scenario) {
         return None;
     }
@@ -67,8 +70,8 @@ pub fn observe(e: &ExperimentSummary) -> Option<Obs> {
         duration_s: e.duration_s,
         fixed_wait: e.fixed.avg_wait_s?,
         smart_wait: e.smart.avg_wait_s?,
-        fixed_conflicts: e.fixed.weaving_conflicts,
-        smart_conflicts: e.smart.weaving_conflicts,
+        fixed_ramp_s: ramp_total_s(&e.fixed) as u64,
+        smart_ramp_s: ramp_total_s(&e.smart) as u64,
     })
 }
 
@@ -101,8 +104,9 @@ pub struct Group {
     pub seeds: usize,
     pub fixed_wait: f64,
     pub smart_wait: f64,
-    pub fixed_conflicts: f64,
-    pub smart_conflicts: f64,
+    /// 平均每次實驗的匝道回堵秒數。
+    pub fixed_ramp_s: f64,
+    pub smart_ramp_s: f64,
 }
 
 impl Group {
@@ -163,8 +167,8 @@ pub fn summarize(obs: &[Obs]) -> Option<Summary> {
                 seeds: seeds.len(),
                 fixed_wait: mean(|o| o.fixed_wait),
                 smart_wait: mean(|o| o.smart_wait),
-                fixed_conflicts: mean(|o| o.fixed_conflicts as f64),
-                smart_conflicts: mean(|o| o.smart_conflicts as f64),
+                fixed_ramp_s: mean(|o| o.fixed_ramp_s as f64),
+                smart_ramp_s: mean(|o| o.smart_ramp_s as f64),
             });
         }
     }
@@ -213,18 +217,35 @@ pub fn conclude(s: &Summary) -> Conclusion {
         .max_by(|a, b| (a.fixed_wait - a.smart_wait).total_cmp(&(b.fixed_wait - b.smart_wait)))
         .copied();
 
-    let headline = match (improved.len(), s.groups.len()) {
-        (0, _) => "智慧配時在這些情況下，平均等待都沒有比固定配時短。".to_string(),
+    // 主角是下匝道回堵：有回堵的組裡，智慧配時有沒有把回堵秒數壓下來。
+    let with_ramp: Vec<&Group> = s
+        .groups
+        .iter()
+        .filter(|g| g.fixed_ramp_s.round() > 0.0 || g.smart_ramp_s.round() > 0.0)
+        .collect();
+    let ramp_cut = with_ramp
+        .iter()
+        .filter(|g| g.smart_ramp_s < g.fixed_ramp_s)
+        .copied()
+        .collect::<Vec<_>>();
+    let ramp_best = ramp_cut
+        .iter()
+        .max_by(|a, b| {
+            (a.fixed_ramp_s - a.smart_ramp_s).total_cmp(&(b.fixed_ramp_s - b.smart_ramp_s))
+        })
+        .copied();
+    let wait_part = match (improved.len(), s.groups.len()) {
+        (0, _) => "平均等待在這些情況下都沒有比固定配時短".to_string(),
         (k, total) if k == total => {
             let b = best.expect("k > 0");
             format!(
-                "智慧配時在 {k} 種情況下，平均等待都比固定配時短，最多少等 {:.1} 秒（{}）。",
+                "平均等待在 {k} 種情況下都比固定配時短，最多少等 {:.1} 秒（{}）",
                 b.fixed_wait - b.smart_wait,
                 b.label()
             )
         }
         (k, total) => format!(
-            "智慧配時在 {total} 種情況中有 {k} 種平均等待較短；{} 反而較長。",
+            "平均等待在 {total} 種情況中有 {k} 種較短，{} 反而較長",
             worse
                 .iter()
                 .map(|g| format!("{}（{}）", g.label(), signed_pct(g.change_pct())))
@@ -232,15 +253,55 @@ pub fn conclude(s: &Summary) -> Conclusion {
                 .join("、")
         ),
     };
-    let hero = best.map(|b| {
-        (
-            signed_pct(b.change_pct()),
-            format!("{}的平均等待，智慧配時相對固定配時", b.label()),
+    let headline = if with_ramp.is_empty() {
+        format!("這些情況下下匝道都沒有排出停等區（沒有回堵到國道）；{wait_part}。")
+    } else if let Some(b) = ramp_best {
+        format!(
+            "回堵到國道：智慧配時在 {} 種有回堵的情況中有 {} 種把回堵秒數壓低，最多從平均 {:.0} 秒降到 {:.0} 秒（{}）；{wait_part}。",
+            with_ramp.len(),
+            ramp_cut.len(),
+            b.fixed_ramp_s,
+            b.smart_ramp_s,
+            b.label()
         )
-    });
+    } else {
+        format!(
+            "回堵到國道：智慧配時在 {} 種有回堵的情況下都沒有把回堵秒數壓低；{wait_part}。",
+            with_ramp.len()
+        )
+    };
+    // 大數字：回堵秒數降幅最大的一組；沒有任何一組降低才退回平均等待最短的那組
+    let hero = match ramp_best {
+        Some(b) => Some((
+            signed_pct((b.smart_ramp_s - b.fixed_ramp_s) / b.fixed_ramp_s * 100.0),
+            format!("{}的匝道回堵秒數，智慧配時相對固定配時", b.label()),
+        )),
+        None => best.map(|b| {
+            (
+                signed_pct(b.change_pct()),
+                format!("{}的平均等待，智慧配時相對固定配時", b.label()),
+            )
+        }),
+    };
 
-    // 改善前 vs 改善後（看智慧配時）：等待與交織衝突往哪個方向
     let mut lines = Vec::new();
+    // 各組的回堵秒數（固定 → 智慧），不管好壞全部列出
+    if !s.groups.is_empty() {
+        lines.push(format!(
+            "匝道回堵秒數（平均每次實驗，固定配時 → 智慧配時）：{}。",
+            s.groups
+                .iter()
+                .map(|g| format!(
+                    "{} {:.0} → {:.0}",
+                    g.label(),
+                    g.fixed_ramp_s,
+                    g.smart_ramp_s
+                ))
+                .collect::<Vec<_>>()
+                .join("；")
+        ));
+    }
+    // 改善前 vs 改善後（看智慧配時）：回堵與等待往哪個方向
     for scenario in SCENARIOS {
         let find = |l: Layout| {
             s.groups
@@ -251,46 +312,49 @@ pub fn conclude(s: &Summary) -> Conclusion {
             continue;
         };
         let name = scenario_short(scenario);
-        let (cb, ca) = (b.smart_conflicts.round(), a.smart_conflicts.round());
+        let (cb, ca) = (b.smart_ramp_s.round(), a.smart_ramp_s.round());
         let wait_up = a.smart_wait > b.smart_wait + 0.05;
-        let line = if wait_up && ca < cb {
+        let line = if cb == 0.0 && ca == 0.0 {
             format!(
-                "{name}：改善後的道路把交織衝突從平均 {cb:.0} 次降到 {ca:.0} 次，但智慧配時的平均等待由 {:.1} 秒增加為 {:.1} 秒，是用等待時間換較少交織衝突的取捨。",
+                "{name}：改善前後下匝道都沒有回堵；智慧配時的平均等待 {:.1} 秒（改善後）對 {:.1} 秒（改善前）。",
+                a.smart_wait, b.smart_wait
+            )
+        } else if wait_up && ca < cb {
+            format!(
+                "{name}：改善後（右轉專用車道加右轉箭頭、加長停等區）把智慧配時的匝道回堵從平均 {cb:.0} 秒降到 {ca:.0} 秒，但平均等待由 {:.1} 秒增加為 {:.1} 秒，是用等待時間換較少回堵的取捨。",
                 b.smart_wait, a.smart_wait
             )
         } else if !wait_up && ca < cb {
             format!(
-                "{name}：改善後的道路平均等待（{:.1} 秒對 {:.1} 秒）與交織衝突（平均 {ca:.0} 次對 {cb:.0} 次）都比改善前少。",
+                "{name}：改善後智慧配時的平均等待（{:.1} 秒對 {:.1} 秒）與匝道回堵（平均 {ca:.0} 秒對 {cb:.0} 秒）都比改善前少。",
                 a.smart_wait, b.smart_wait
             )
         } else {
             format!(
-                "{name}：改善後相對改善前，智慧配時的平均等待 {:.1} 秒對 {:.1} 秒，交織衝突平均 {ca:.0} 次對 {cb:.0} 次，沒有看到交織衝突減少。",
+                "{name}：改善後相對改善前，智慧配時的平均等待 {:.1} 秒對 {:.1} 秒，匝道回堵平均 {ca:.0} 秒對 {cb:.0} 秒，沒有看到回堵減少。",
                 a.smart_wait, b.smart_wait
             )
         };
         lines.push(line);
     }
-    // 智慧配時沒有減少交織衝突的情況也照實寫
-    let weave: Vec<String> = s
+    // 智慧配時沒有減少回堵的情況也照實寫
+    let worse_ramp: Vec<String> = s
         .groups
         .iter()
-        .filter(|g| {
-            g.layout == Layout::Before && g.smart_conflicts.round() > g.fixed_conflicts.round()
-        })
+        .filter(|g| g.smart_ramp_s.round() > g.fixed_ramp_s.round())
         .map(|g| {
             format!(
-                "{}智慧配時平均 {:.0} 次、固定配時 {:.0} 次",
-                scenario_short(g.scenario),
-                g.smart_conflicts,
-                g.fixed_conflicts
+                "{}智慧配時平均 {:.0} 秒、固定配時 {:.0} 秒",
+                g.label(),
+                g.smart_ramp_s,
+                g.fixed_ramp_s
             )
         })
         .collect();
-    if !weave.is_empty() {
+    if !worse_ramp.is_empty() {
         lines.push(format!(
-            "改善前的道路上，智慧配時並沒有減少交織衝突（{}）。",
-            weave.join("；")
+            "智慧配時沒有減少回堵、反而更久的情況：{}。",
+            worse_ramp.join("；")
         ));
     }
 
@@ -323,7 +387,7 @@ pub fn conclude(s: &Summary) -> Conclusion {
 mod tests {
     use super::*;
 
-    fn obs(sc: Scenario, l: Layout, seed: u64, fw: f64, sw: f64, fc: u64, scn: u64) -> Obs {
+    fn obs(sc: Scenario, l: Layout, seed: u64, fw: f64, sw: f64, fr: u64, sr: u64) -> Obs {
         Obs {
             scenario: sc,
             layout: l,
@@ -331,11 +395,12 @@ mod tests {
             duration_s: 600,
             fixed_wait: fw,
             smart_wait: sw,
-            fixed_conflicts: fc,
-            smart_conflicts: scn,
+            fixed_ramp_s: fr,
+            smart_ramp_s: sr,
         }
     }
 
+    /// 測試用的假資料（不是實驗結果）：改善前固定配時回堵很久、智慧少很多，改善後都沒有回堵。
     fn sample() -> Vec<Obs> {
         let mut v = Vec::new();
         for seed in 1..=2 {
@@ -345,8 +410,8 @@ mod tests {
                 seed,
                 25.0,
                 20.0,
-                80,
-                85,
+                200,
+                40,
             ));
             v.push(obs(
                 Scenario::PeakAsymmetric,
@@ -414,14 +479,34 @@ mod tests {
     #[test]
     fn 結論照實寫取捨() {
         let c = conclude(&summarize(&sample()).unwrap());
+        // 主角是回堵：有回堵的 2 組（尖峰改善前、離峰改善前）裡，尖峰那組從 200 秒降到 40 秒
+        assert!(c.headline.contains("回堵到國道"), "{}", c.headline);
+        assert!(c.headline.contains("200 秒降到 40 秒"), "{}", c.headline);
         assert!(c.headline.contains("4 種情況"), "{}", c.headline);
         assert!(c.headline.contains("10.0 秒"), "{}", c.headline);
-        // 最大差是尖峰改善後少 10 秒（−25%）
-        assert_eq!(c.hero.as_ref().unwrap().0, "−25%");
-        assert!(c.lines[0].contains("取捨"), "{}", c.lines[0]);
-        assert!(c.lines[0].contains("85 次降到 0 次"), "{}", c.lines[0]);
-        // 改善前智慧的交織衝突比固定多，要照實寫
-        assert!(c.lines.last().unwrap().contains("沒有減少交織衝突"));
+        // 大數字：回堵降幅最大的一組（200 → 40 ＝ −80%）
+        assert_eq!(c.hero.as_ref().unwrap().0, "−80%");
+        assert!(c.hero.as_ref().unwrap().1.contains("匝道回堵"));
+        // 第一行列出每一組的回堵秒數，好壞都列
+        assert!(
+            c.lines[0].contains("尖峰、改善前 200 → 40"),
+            "{}",
+            c.lines[0]
+        );
+        assert!(
+            c.lines[0].contains("離峰、改善前 30 → 35"),
+            "{}",
+            c.lines[0]
+        );
+        assert!(c.lines[1].contains("取捨"), "{}", c.lines[1]);
+        assert!(c.lines[1].contains("40 秒降到 0 秒"), "{}", c.lines[1]);
+        // 離峰改善前智慧的回堵比固定久，要照實寫
+        assert!(
+            c.lines
+                .last()
+                .unwrap()
+                .contains("離峰、改善前智慧配時平均 35 秒、固定配時 30 秒")
+        );
         assert!(c.basis.contains("8 次實驗平均"));
     }
 
@@ -438,7 +523,29 @@ mod tests {
         )];
         let c = conclude(&summarize(&v).unwrap());
         assert!(c.headline.contains("沒有比固定配時短"));
+        assert!(
+            c.headline.contains("都沒有把回堵秒數壓低"),
+            "{}",
+            c.headline
+        );
         assert!(c.hero.is_none());
+    }
+
+    #[test]
+    fn 沒有回堵就說沒有回堵() {
+        let v = vec![obs(
+            Scenario::OffPeakBalanced,
+            Layout::After,
+            1,
+            20.0,
+            15.0,
+            0,
+            0,
+        )];
+        let c = conclude(&summarize(&v).unwrap());
+        assert!(c.headline.contains("沒有回堵到國道"), "{}", c.headline);
+        // 回堵都是 0，大數字退回平均等待
+        assert!(c.hero.as_ref().unwrap().1.contains("平均等待"));
     }
 
     #[test]

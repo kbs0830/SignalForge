@@ -200,6 +200,7 @@ impl ExperimentService {
                     speedup,
                     link_travel_s: sim_used.link_travel_s,
                     link_storage_per_lane: sim_used.link_storage_per_lane,
+                    ramp_storage_per_lane: sim_used.ramp_storage_per_lane(),
                     traffic,
                     timing: timing_used,
                 },
@@ -253,6 +254,7 @@ impl ExperimentService {
             timing: Some(timing_used),
             link_travel_s: Some(sim_used.link_travel_s),
             link_storage_per_lane: Some(sim_used.link_storage_per_lane),
+            ramp_storage_per_lane: Some(sim_used.ramp_storage_per_lane()),
             lanes_per_approach: None,
             turn_left: None,
             turn_right: None,
@@ -457,7 +459,7 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn 現況與改善後_交織衝突與配置記在摘要裡() {
+    async fn 現況與改善後_停等區容量與配置記在摘要裡() {
         let (_dir, s) = service("layout").await;
         let run = |layout| {
             s.run(ExperimentRequest {
@@ -474,9 +476,21 @@ mod tests {
             Some(Layout::Before),
             "紀錄的車流設定帶這次的配置"
         );
-        assert!(before.fixed.weaving_conflicts > 0 && before.smart.weaving_conflicts > 0);
+        // 現況改成四個時相輪流放行之後，兩種配置都沒有交織衝突
+        assert_eq!(before.fixed.weaving_conflicts, 0);
+        assert_eq!(before.smart.weaving_conflicts, 0);
         assert_eq!(after.fixed.weaving_conflicts, 0);
         assert_eq!(after.smart.weaving_conflicts, 0);
+        assert_eq!(
+            before.ramp_storage_per_lane,
+            Some(9),
+            "現況：停等區每車道 9 台"
+        );
+        assert_eq!(
+            after.ramp_storage_per_lane,
+            Some(18),
+            "改善後：拉長成 18 台"
+        );
         assert_eq!(before.fixed.avg_wait_by_route.len(), 12);
     }
 

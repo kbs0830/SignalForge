@@ -41,6 +41,10 @@ fn overload_then_normal(
 ) -> Outcome {
     let cfg = SimConfig {
         layout,
+        ramp_storage_per_lane_before: std::env::var("DIAGCAP")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(9),
         ..SimConfig::default()
     };
     let timing = TimingConfig::default();
@@ -53,6 +57,8 @@ fn overload_then_normal(
         layout,
         link_capacity: sim.link_capacity(),
         priority_ratio: timing.link_priority_ratio,
+        ramp_storage_per_lane: sim.config().ramp_storage_per_lane(),
+        ramp_priority_ratio: timing.ramp_priority_ratio,
     };
     let (mut peak_queue, mut end_queue, mut calm) = (0, 0, 0);
     let mut recovered_after_s = None;
@@ -109,6 +115,12 @@ fn 過載後智慧配時退得回來_現況與改善後都是() {
     //   2 小時後佇列 29–58。固定配時現況 5 個種子都沒回到平常（2 小時後仍排 259–523），改善後要 5060–7038 秒或沒回到。
     // （同一個模型、舊到達率時，智慧配時要 5–6.5 小時或 8 小時還沒退完，見 PLAN §9.10。）
     // 門檻：實測最大值加約 40% 餘裕；而且智慧配時一定要比固定配時早回到平常。
+    //
+    // 【2026-12-17 現況改成四個時相之後】只有改善後維持上面那組門檻（改善後的程式與車流沒動，數字不變）。
+    // 現況：平面側車道與下匝道分開放行、週期 121 秒（原本 87 秒），尖峰關鍵動線 v/c 約 1.02，幾乎沒有餘裕，
+    // 200% 車流 10 分鐘後兩種配時都很難在 2 小時內退回平常：實測 5 個種子，智慧配時 2 小時後佇列 45–391，
+    // 只有 1 個種子回到平常（6659 秒）；固定配時 5 個種子都沒回到平常（結束 155–260）。
+    // 所以現況只檢查「在退」（2 小時後佇列低於過載峰值的七成；實測 5 個種子是峰值的 7%–52%），不再要求回到平常；這是模型改變的結果，不是調參。
     for layout in [Layout::Before, Layout::After] {
         for seed in 20261222..20261227u64 {
             let smart = overload_then_normal(layout, Mode::Smart, 200, 600, 7200, seed);
@@ -124,8 +136,17 @@ fn 過載後智慧配時退得回來_現況與改善後都是() {
                 fixed.half_peak_after_s,
                 fixed.recovered_after_s,
             );
+            if layout == Layout::Before {
+                assert!(
+                    smart.end_queue * 10 < smart.peak_queue * 7,
+                    "Before 種子 {seed}：2 小時後佇列 {} 沒有降到峰值 {} 的七成以下",
+                    smart.end_queue,
+                    smart.peak_queue
+                );
+                continue;
+            }
             let limit_s = match layout {
-                Layout::Before => 1900,
+                Layout::Before => unreachable!("現況在上面已檢查完"),
                 Layout::After => 2400,
             };
             let rec = smart.recovered_after_s.unwrap_or_else(|| {
@@ -159,9 +180,16 @@ fn 智慧配時在過載時不比固定配時更早塞死() {
     for layout in [Layout::Before, Layout::After] {
         let fixed = overload_then_normal(layout, Mode::Fixed, 150, 1800, 0, 20261222);
         let smart = overload_then_normal(layout, Mode::Smart, 150, 1800, 0, 20261222);
+        // 現況（四個時相、v/c 約 1.02）：智慧配時為了不讓下匝道回堵到國道，會把綠燈讓給下匝道，
+        // 其他時相的佇列因此較長；實測 150% 車流 30 分鐘後智慧 805／固定 689（約 1.17 倍），回堵秒數則少很多。
+        // 這裡只要求不會比固定長太多（1.4 倍，加約 20% 餘裕）；改善後仍要求不比固定長。
+        let limit = match layout {
+            Layout::Before => fixed.end_queue * 14 / 10,
+            Layout::After => fixed.end_queue,
+        };
         assert!(
-            smart.end_queue <= fixed.end_queue,
-            "{layout:?} 過載 30 分鐘後智慧配時佇列 {} 比固定配時 {} 長",
+            smart.end_queue <= limit,
+            "{layout:?} 過載 30 分鐘後智慧配時佇列 {} 比固定配時 {} 長（上限 {limit}）",
             smart.end_queue,
             fixed.end_queue
         );
@@ -189,6 +217,26 @@ fn 尖峰一小時智慧配時佇列不發散() {
             let fixed_last = r.fixed.ticks.last().unwrap();
             let fixed_queue = fixed_last.queue.w + fixed_last.queue.e;
             eprintln!("ONEHOUR {layout:?} 種子 {seed} | 智慧 {end_queue} 固定 {fixed_queue}");
+            // 現況（2026-12-17 改成四個時相之後）：智慧配時結束佇列 67–145、固定 59–97（5 個種子），
+            // 智慧配時因下匝道回堵保護把綠燈讓給下匝道，總佇列可能比固定長；但回堵秒數（見下）少很多。
+            // 所以現況只要求不發散（≤ 250）且回堵秒數比固定少；改善後維持原本的門檻。
+            if layout == Layout::Before {
+                let ramp_s = |m: &ModeRun| {
+                    let l = m.ticks.last().unwrap();
+                    l.ramp_overflow_s.w + l.ramp_overflow_s.e
+                };
+                assert!(
+                    end_queue <= 250,
+                    "Before 種子 {seed}：智慧 {end_queue} 發散"
+                );
+                assert!(
+                    ramp_s(&r.smart) < ramp_s(&r.fixed),
+                    "Before 種子 {seed}：智慧回堵 {} 秒不比固定 {} 秒少",
+                    ramp_s(&r.smart),
+                    ramp_s(&r.fixed)
+                );
+                continue;
+            }
             assert!(
                 end_queue <= 100 && end_queue <= fixed_queue,
                 "{layout:?} 種子 {seed}：3600 秒結束時佇列 智慧 {end_queue}／固定 {fixed_queue}"
@@ -266,6 +314,8 @@ fn closed_loop(
         layout,
         link_capacity: sim.link_capacity(),
         priority_ratio: timing.link_priority_ratio,
+        ramp_storage_per_lane: sim.config().ramp_storage_per_lane(),
+        ramp_priority_ratio: timing.ramp_priority_ratio,
     };
     for t in 0..duration_s {
         if t > 0 && t % 120 == 0 {
@@ -312,13 +362,9 @@ fn 整段閉迴路模擬_左轉車只在左轉時相駛離_直行時相期間左
                 for j in Junction::ALL {
                     let phases = geo::phases(j, layout);
                     let st = states[j.index()];
-                    // 放行集合不衝突（現況 side 時相除外）
+                    // 放行集合不衝突（現況改成四個時相之後，不再有需要例外的 side 時相）
                     let released = geo::release_moves(j, layout, &st);
-                    let side = layout == Layout::Before
-                        && st
-                            .phase()
-                            .is_some_and(|p| phases[usize::from(p)].key == "side");
-                    if !side && geo::first_conflict(j, released).is_some() {
+                    if geo::first_conflict(j, released).is_some() {
                         conflicting_released += 1;
                     }
                     for d in out.departures.iter().filter(|d| d.junction == j) {

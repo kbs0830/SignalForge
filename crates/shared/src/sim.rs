@@ -26,7 +26,22 @@
 //! - 右轉匯入（平面側車道／下匝道往 `right_out`）的基本間隔：現況 3 秒、改善後 2 秒。
 //! - 交織（只有現況、且交織動線的對手來向同一秒也放行且還有交織動線的車在排隊）：放行間隔取 `max(基本間隔, 4)`。
 //!   一秒內兩個來向都有交織動線的車駛離，計 1 次交織衝突。
+//!   **現況的號誌改成分開放（平面側車道、下匝道各一個時相）之後，這兩個來向不會同一秒放行，
+//!   所以這個機制在正常的號誌下不會再觸發，計數會一直是 0。** 機制與欄位先留著（拿掉牽涉通訊格式、
+//!   實驗資料庫與儀表板，之後再清），直接餵「兩股同時放行」的訊號仍會觸發，單元測試靠這個驗證機制本身。
 //! - 行人觸動：`ped_hold` 為真時 W 的 (下匝道, 往西)、(平面側車道, 往西) 不放行，其他動線照常。
+//!
+//! # 下匝道停等區（回堵到國道）
+//!
+//! 每個路口的下匝道來向有「停等區」，容量以每車道可停台數表示（現況短、改善後加長，見
+//! [`SimConfig::ramp_storage_per_lane_before`]）。**停等區容量目前只影響「匝道溢出」這個指標，不影響車怎麼走**：
+//! 排隊模型裡車道佇列沒有長度限制，溢出的車照樣排在隊伍裡、照樣放行。這是刻意的簡化。
+//! 匝道溢出台數＝下匝道各車道「排隊台數超過每車道容量的部分」加總；大於 0 的那一秒算一秒「回堵到國道」。
+//!
+//! # 救護車接近
+//!
+//! 救護車出現時在路線起點，經 [`SimConfig::ambulance_approach_s`] 秒才到停止線並排進隊首；到了以後的行為與一般排隊相同。
+//! 等燈秒數、通過時間都從**到達停止線**起算，不含接近的那段。
 //!
 //! # 連接段
 //!
@@ -90,6 +105,13 @@ pub struct SimConfig {
     pub link_travel_s: u32,
     /// 連接段每車道儲車量（台）。
     pub link_storage_per_lane: u32,
+    /// 現況：下匝道停等區每車道可停台數。**假設值**（沒有現場量測）：現況的停等區短，
+    /// 取和橋下連接段同一個密度（每車道 9 台），不依實驗結果調整。
+    pub ramp_storage_per_lane_before: u32,
+    /// 改善後：下匝道停等區加長後每車道可停台數。**假設值**（沒有現場量測）：停等區加長一倍（18 台）。
+    pub ramp_storage_per_lane_after: u32,
+    /// 救護車從路線起點開到停止線的秒數。**假設值**：與連接段行駛時間同值（8 秒）。0 表示一出現就在停止線。
+    pub ambulance_approach_s: u32,
 }
 
 impl Default for SimConfig {
@@ -112,6 +134,9 @@ impl Default for SimConfig {
             ped_hold_s: 12,
             link_travel_s: 8,
             link_storage_per_lane: 9,
+            ramp_storage_per_lane_before: 9,
+            ramp_storage_per_lane_after: 18,
+            ambulance_approach_s: 8,
         }
     }
 }
@@ -174,6 +199,26 @@ impl SimConfig {
         if self.link_storage_per_lane == 0 {
             return Err("link_storage_per_lane 連接段每車道儲車量必須至少 1 台".to_owned());
         }
+        for (name, v) in [
+            (
+                "ramp_storage_per_lane_before",
+                self.ramp_storage_per_lane_before,
+            ),
+            (
+                "ramp_storage_per_lane_after",
+                self.ramp_storage_per_lane_after,
+            ),
+        ] {
+            if v == 0 {
+                return Err(format!("{name} 下匝道停等區每車道容量必須至少 1 台"));
+            }
+        }
+        if self.ambulance_approach_s > 120 {
+            return Err(format!(
+                "ambulance_approach_s 救護車接近秒數不可超過 120（目前 {}）",
+                self.ambulance_approach_s
+            ));
+        }
         if self.ped_hold_s == 0 {
             return Err("ped_hold_s 行人觸動停止秒數必須至少 1 秒".to_owned());
         }
@@ -183,6 +228,19 @@ impl SimConfig {
     /// 連接段容量（台）＝車道數 × 每車道儲車量。
     pub const fn link_capacity(&self) -> u32 {
         LINK_LANES as u32 * self.link_storage_per_lane
+    }
+
+    /// 某種配置下，下匝道停等區每車道可停台數。
+    pub const fn ramp_storage_for(&self, layout: Layout) -> u32 {
+        match layout {
+            Layout::Before => self.ramp_storage_per_lane_before,
+            Layout::After => self.ramp_storage_per_lane_after,
+        }
+    }
+
+    /// 目前配置下，下匝道停等區每車道可停台數。
+    pub const fn ramp_storage_per_lane(&self) -> u32 {
+        self.ramp_storage_for(self.layout)
     }
 
     /// 所有放行間隔裡最大的一個（放行計時器的上限）。
@@ -347,8 +405,10 @@ pub struct AmbulanceStatus {
     pub direction: Direction,
     /// 從出現到現在過了幾秒。
     pub elapsed_s: u32,
-    /// 目前在哪個路口的停止線排隊；`None` 表示在連接段上。
+    /// 目前在哪個路口的停止線排隊（接近中則是正在接近的路口）；`None` 表示在連接段上。
     pub junction: Option<Junction>,
+    /// 還有幾秒到停止線；0 表示已經在停止線排隊（或在連接段上）。大於 0 即「接近中」。
+    pub approach_s: u32,
 }
 
 /// 一個 tick 的結果。
@@ -362,6 +422,8 @@ pub struct TickOutput {
     pub events: Vec<SimEvent>,
     /// 這一秒新增的交織衝突次數（兩個路口加總）。
     pub weaving_conflicts: u32,
+    /// 這一秒結束時各路口（依 [`Junction::index`]）的下匝道溢出台數。
+    pub ramp_overflow: [u32; 2],
 }
 
 #[derive(Debug, Clone, Default)]
@@ -377,6 +439,10 @@ struct JunctionState {
     lanes: [Vec<Lane>; 4],
     stats: JunctionStats,
     weaving_conflicts: u64,
+    /// 累計匝道溢出秒數（溢出台數 > 0 的秒數）。
+    ramp_overflow_s: u32,
+    /// 匝道溢出台數的歷史最大值。
+    max_ramp_overflow: u32,
 }
 
 impl JunctionState {
@@ -388,6 +454,8 @@ impl JunctionState {
             }),
             stats: JunctionStats::default(),
             weaving_conflicts: 0,
+            ramp_overflow_s: 0,
+            max_ramp_overflow: 0,
         }
     }
 
@@ -410,6 +478,27 @@ struct AmbulanceState {
     id: u64,
     direction: Direction,
     spawned_s: u32,
+    /// 還在接近停止線：到 `arrive_s` 那一秒結束時排進 `junction`／`arm` 的隊首。
+    approaching: Option<Approach>,
+}
+
+/// 接近中的救護車：車還沒進任何車道。
+#[derive(Debug, Clone, Copy)]
+struct Approach {
+    vehicle: Vehicle,
+    junction: Junction,
+    arm: Arm,
+    lane: usize,
+    /// 到達停止線的模擬時間（秒）；那一秒結束時車已在隊首，下一秒起可以放行。
+    arrive_s: u32,
+}
+
+/// 一個來向各車道排隊台數超過「每車道容量」的部分加總（匝道溢出台數）。
+pub fn overflow_of(lane_queues: &[u32], per_lane_capacity: u32) -> u32 {
+    lane_queues
+        .iter()
+        .map(|&q| q.saturating_sub(per_lane_capacity))
+        .sum()
 }
 
 /// 中正路交流道（兩個路口＋兩條連接段）的車流模擬。
@@ -582,6 +671,25 @@ impl Interchange {
         self.junctions[junction.index()].weaving_conflicts
     }
 
+    /// 某路口目前的下匝道溢出台數：下匝道各車道排隊超過每車道停等區容量的部分加總。
+    pub fn ramp_overflow(&self, junction: Junction) -> u32 {
+        let queues: Vec<u32> = self.junctions[junction.index()].lanes[Arm::OffRamp.index()]
+            .iter()
+            .map(|l| l.queue.len() as u32)
+            .collect();
+        overflow_of(&queues, self.cfg.ramp_storage_per_lane())
+    }
+
+    /// 某路口累計匝道溢出秒數（溢出台數 > 0 的秒數，「回堵到國道」的秒數）。
+    pub fn ramp_overflow_seconds(&self, junction: Junction) -> u32 {
+        self.junctions[junction.index()].ramp_overflow_s
+    }
+
+    /// 某路口匝道溢出台數的歷史最大值。
+    pub fn max_ramp_overflow(&self, junction: Junction) -> u32 {
+        self.junctions[junction.index()].max_ramp_overflow
+    }
+
     pub fn stats(&self, junction: Junction) -> JunctionStats {
         self.junctions[junction.index()].stats
     }
@@ -618,6 +726,15 @@ impl Interchange {
     /// 目前的救護車（同時最多一台）。
     pub fn ambulance(&self) -> Option<AmbulanceStatus> {
         let a = self.ambulance?;
+        if let Some(ap) = a.approaching {
+            return Some(AmbulanceStatus {
+                id: a.id,
+                direction: a.direction,
+                elapsed_s: self.now_s - a.spawned_s,
+                junction: Some(ap.junction),
+                approach_s: ap.arrive_s.saturating_sub(self.now_s).max(1),
+            });
+        }
         let junction = Junction::ALL.into_iter().find(|j| {
             self.junctions[j.index()]
                 .lanes
@@ -630,6 +747,7 @@ impl Interchange {
             direction: a.direction,
             elapsed_s: self.now_s - a.spawned_s,
             junction,
+            approach_s: 0,
         })
     }
 
@@ -646,6 +764,12 @@ impl Interchange {
             }
         }
         out
+    }
+
+    /// 接近停止線中的救護車（還沒排進任何車道）：(路口, 來向, 車)。實驗結束時用它把「還在路上」的救護車也記下來。
+    pub fn approaching_ambulance(&self) -> Option<(Junction, Arm, Vehicle)> {
+        let ap = self.ambulance?.approaching?;
+        Some((ap.junction, ap.arm, ap.vehicle))
     }
 
     /// 某連接段上行駛中的車。
@@ -672,8 +796,9 @@ impl Interchange {
 
     // ---- 救護車 ----
 
-    /// 救護車出現：`NorthSouth` 停在 W 下匝道 0 號車道隊首、去向平面道路；
-    /// `EastWest` 停在 W 中正一路東行 0 號車道隊首、一路往東（經連接段到 E.Eb）。
+    /// 救護車出現：從路線起點開進來，經 [`SimConfig::ambulance_approach_s`] 秒到停止線並排進隊首。
+    /// `NorthSouth` 走 W 下匝道 0 號車道、去向平面道路；
+    /// `EastWest` 走 W 中正一路東行 0 號車道、一路往東（經連接段到 E.Eb）。
     /// 已有救護車時不重複加入。
     pub fn spawn_ambulance(&mut self, direction: Direction) -> Option<u64> {
         if self.ambulance.is_some() {
@@ -684,25 +809,46 @@ impl Interchange {
             Direction::EastWest => (Arm::Eb, Dest::East, RouteClass::WEb),
         };
         let id = self.take_id();
-        self.junctions[Junction::W.index()].lanes[arm.index()][0]
-            .queue
-            .push_front(Vehicle {
-                id,
-                kind: VehicleKind::Ambulance,
-                class,
-                origin_s: self.now_s,
-                arrival_s: self.now_s,
-                waited_s: 0,
-                dest,
-                next_dest: Dest::East,
-                lane: 0,
-            });
+        let arrive_s = self.now_s + self.cfg.ambulance_approach_s;
+        let vehicle = Vehicle {
+            id,
+            kind: VehicleKind::Ambulance,
+            class,
+            origin_s: self.now_s,
+            // 到達停止線的時間：等燈秒數從這裡起算，不含接近的那段
+            arrival_s: arrive_s,
+            waited_s: 0,
+            dest,
+            next_dest: Dest::East,
+            lane: 0,
+        };
+        let approach = Approach {
+            vehicle,
+            junction: Junction::W,
+            arm,
+            lane: 0,
+            arrive_s,
+        };
+        let approaching = if self.cfg.ambulance_approach_s == 0 {
+            self.land_ambulance(approach);
+            None
+        } else {
+            Some(approach)
+        };
         self.ambulance = Some(AmbulanceState {
             id,
             direction,
             spawned_s: self.now_s,
+            approaching,
         });
         Some(id)
+    }
+
+    /// 接近中的救護車到了停止線：排進隊首。
+    fn land_ambulance(&mut self, a: Approach) {
+        self.junctions[a.junction.index()].lanes[a.arm.index()][a.lane]
+            .queue
+            .push_front(a.vehicle);
     }
 
     // ---- 推進一秒 ----
@@ -771,6 +917,25 @@ impl Interchange {
             let total = self.queue_len(j);
             let st = &mut self.junctions[j.index()].stats;
             st.max_queue = st.max_queue.max(total);
+        }
+        // 接近中的救護車：到達時間到了就排進停止線隊首（這一秒結束時；下一秒起可放行）
+        if let Some(ap) = self.ambulance.and_then(|a| a.approaching)
+            && t + 1 >= ap.arrive_s
+        {
+            self.land_ambulance(ap);
+            if let Some(a) = self.ambulance.as_mut() {
+                a.approaching = None;
+            }
+        }
+        // 下匝道溢出（回堵到國道）：每一秒各路口算一次
+        for j in Junction::ALL {
+            let overflow = self.ramp_overflow(j);
+            out.ramp_overflow[j.index()] = overflow;
+            let js = &mut self.junctions[j.index()];
+            if overflow > 0 {
+                js.ramp_overflow_s += 1;
+            }
+            js.max_ramp_overflow = js.max_ramp_overflow.max(overflow);
         }
         if self.surge_left_s > 0 {
             self.surge_left_s -= 1;
@@ -1066,6 +1231,14 @@ mod tests {
         let mut s = Interchange::new(cfg, 1, Scenario::OffPeakBalanced);
         s.rate_override = Some([0.0; 6]);
         s
+    }
+
+    /// 救護車一出現就在停止線（接近秒數 0）：測試排隊與放行時不想算接近的那一段。
+    fn no_approach() -> SimConfig {
+        SimConfig {
+            ambulance_approach_s: 0,
+            ..SimConfig::default()
+        }
     }
 
     fn cfg_layout(layout: Layout) -> SimConfig {
@@ -1381,7 +1554,7 @@ mod tests {
     }
 
     #[test]
-    fn 改善後分開時相_交織衝突為零() {
+    fn 分開時相_兩種配置交織衝突都為零() {
         let mut s = empty(cfg_layout(Layout::After));
         for _ in 0..6 {
             s.place(Junction::W, Arm::OffRamp, Dest::West);
@@ -1401,9 +1574,11 @@ mod tests {
         let mut s = sim(5, Scenario::PeakAsymmetric);
         run(&mut s, 2000, |t| program(t, Layout::After));
         assert_eq!(s.weaving_conflicts(), 0);
+        // 現況也是分開放（平面側車道、下匝道各一個時相），交織衝突為 0；
+        // 上面「兩股同時放行」的測試證明機制本身還在，只是正常的號誌不會再觸發它
         let mut s = sim(5, Scenario::PeakAsymmetric);
         run(&mut s, 2000, |t| program(t, Layout::Before));
-        assert!(s.weaving_conflicts() > 0, "現況尖峰應該有交織衝突");
+        assert_eq!(s.weaving_conflicts(), 0, "現況分開放行，交織衝突應為 0");
     }
 
     #[test]
@@ -1641,8 +1816,55 @@ mod tests {
     // ---- 救護車 ----
 
     #[test]
-    fn 救護車_北南路線一次通過() {
+    fn 救護車_從路線起點開進來_接近秒數後才到停止線_等燈秒數從到達起算() {
+        // 預設接近 8 秒；號誌第 0 秒起就是綠燈，但救護車第 8 秒才到停止線
         let mut s = empty(SimConfig::default());
+        let id = s.spawn_ambulance(Direction::NorthSouth).unwrap();
+        let st = s.ambulance().unwrap();
+        assert_eq!((st.junction, st.approach_s), (Some(Junction::W), 8));
+        assert!(s.queued_vehicles().is_empty(), "接近中還不在任何車道");
+        let mut passed_at = None;
+        for t in 0..20 {
+            let o = s.tick(&[rel(&[Arm::OffRamp]), ReleaseSignal::NONE]);
+            if let Some(SimEvent::AmbulancePassed { waited_s, .. }) = o.events.first() {
+                passed_at = Some((t, *waited_s));
+            }
+            if t < 7 {
+                // 還在接近：倒數、不在隊伍裡
+                assert_eq!(s.ambulance().unwrap().approach_s, 7 - t, "t={t}");
+                assert!(s.queued_vehicles().is_empty(), "t={t}");
+            }
+        }
+        // 第 8 秒到停止線、綠燈中立刻通過；等燈 0 秒，不含接近的 8 秒
+        assert_eq!(passed_at, Some((8, 0)), "id={id}");
+
+        // 紅燈時：到了停止線才開始算等燈（第 8 秒到、第 13 秒放行 → 等 5 秒）
+        let mut s = empty(SimConfig::default());
+        s.spawn_ambulance(Direction::NorthSouth).unwrap();
+        let mut waited = None;
+        for t in 0..20 {
+            let sig = if t >= 13 {
+                rel(&[Arm::OffRamp])
+            } else {
+                ReleaseSignal::NONE
+            };
+            let o = s.tick(&[sig, ReleaseSignal::NONE]);
+            if let Some(SimEvent::AmbulancePassed { waited_s, .. }) = o.events.first() {
+                waited = Some(*waited_s);
+            }
+        }
+        assert_eq!(waited, Some(5));
+
+        // 接近秒數 0：與舊行為相同，一出現就在停止線
+        let mut s = empty(no_approach());
+        s.spawn_ambulance(Direction::NorthSouth).unwrap();
+        assert_eq!(s.ambulance().unwrap().approach_s, 0);
+        assert_eq!(s.queued_vehicles().len(), 1);
+    }
+
+    #[test]
+    fn 救護車_北南路線一次通過() {
+        let mut s = empty(no_approach());
         for _ in 0..3 {
             s.place(Junction::W, Arm::OffRamp, Dest::Surface);
         }
@@ -1678,7 +1900,7 @@ mod tests {
 
     #[test]
     fn 救護車_東西路線通過_w_經連接段通過_e() {
-        let mut s = empty(SimConfig::default());
+        let mut s = empty(no_approach());
         // 隊伍前面有一般車：救護車在 0 號車道隊首
         for _ in 0..4 {
             s.place(Junction::W, Arm::Eb, Dest::East);
@@ -1737,7 +1959,7 @@ mod tests {
 
     #[test]
     fn 救護車_東西路線在_e_等紅燈時排在能走往東的車道隊首() {
-        let mut s = empty(SimConfig::default());
+        let mut s = empty(no_approach());
         for _ in 0..3 {
             s.place(Junction::E, Arm::Eb, Dest::East);
         }
@@ -1929,7 +2151,7 @@ mod tests {
     #[test]
     fn 時相需求取關鍵車道_回堵的車道不算() {
         let mut s = empty(SimConfig::default());
-        // side（Before）：Frontage 上國道 4 台（L0、L1 各 2）、OffRamp 右轉 3 台（L1 2、L2 1）
+        // Before：Frontage 上國道 4 台（L0、L1 各 2）、OffRamp 右轉 3 台（L1 2、L2 1）
         for _ in 0..4 {
             s.place(Junction::W, Arm::Frontage, Dest::OnRamp);
         }
@@ -1940,8 +2162,11 @@ mod tests {
         for _ in 0..6 {
             s.place(Junction::W, Arm::Eb, Dest::East);
         }
-        // 時相：main｜left（沒有左轉車）｜side
-        assert_eq!(s.phase_demands(Junction::W, Layout::Before), vec![2, 0, 2]);
+        // 現況時相：frontage｜off_ramp｜main｜left（沒有左轉車）
+        assert_eq!(
+            s.phase_demands(Junction::W, Layout::Before),
+            vec![2, 2, 2, 0]
+        );
         // After：main｜left｜frontage｜off_ramp；下匝道右轉車在 left 時相只是搭便車，不計入 left 的需求
         assert_eq!(
             s.phase_demands(Junction::W, Layout::After),
@@ -1960,13 +2185,13 @@ mod tests {
             s.place(Junction::E, Arm::Eb, Dest::East);
         }
         assert!(s.link_full(Link::Eastbound));
-        assert_eq!(s.phase_demands(Junction::W, Layout::Before)[0], 0);
-        // E.Eb 自己的 P0（連接段供車的來向）不受影響
-        assert_eq!(s.phase_demands(Junction::E, Layout::Before)[0], 14);
+        assert_eq!(s.phase_demands(Junction::W, Layout::Before)[2], 0);
+        // E.Eb 自己的 main（連接段供車的來向）不受影響
+        assert_eq!(s.phase_demands(Junction::E, Layout::Before)[2], 14);
         // W 的 Wb（被連接段供車）排隊
         s.place(Junction::W, Arm::Wb, Dest::West);
         assert_eq!(s.link_fed_queue(Junction::W), 1);
-        assert_eq!(s.phase_demands(Junction::W, Layout::Before)[0], 1);
+        assert_eq!(s.phase_demands(Junction::W, Layout::Before)[2], 1);
     }
 
     #[test]
@@ -1987,7 +2212,7 @@ mod tests {
             vec![2, 1, 1, 3]
         );
         // L0–L2 隊首往東（被擋）不算；L3 隊首往平面道路，3 台照算
-        assert_eq!(s.phase_demands(Junction::W, Layout::Before)[0], 3);
+        assert_eq!(s.phase_demands(Junction::W, Layout::Before)[2], 3);
     }
 
     // ---- 動線級放行（左轉專用時相與右轉箭頭）----
@@ -2156,6 +2381,97 @@ mod tests {
         assert_eq!(d[3], 2, "off_ramp：右轉 4 台分兩條車道");
     }
 
+    // ---- 下匝道停等區（回堵到國道）----
+
+    #[test]
+    fn 匝道溢出_排隊超過每車道容量的部分加總_現況短改善後長() {
+        assert_eq!(overflow_of(&[10, 3, 9], 9), 1);
+        assert_eq!(overflow_of(&[0, 0, 0], 9), 0);
+        for (layout, cap, expect) in [(Layout::Before, 9, 2), (Layout::After, 18, 0)] {
+            let mut s = empty(cfg_layout(layout));
+            assert_eq!(s.config().ramp_storage_per_lane(), cap);
+            // 下匝道右轉 20 台：L1、L2 各 10（L0 只走平面道路）
+            for _ in 0..20 {
+                s.place(Junction::W, Arm::OffRamp, Dest::West);
+            }
+            assert_eq!(s.ramp_overflow(Junction::W), expect, "{layout:?}");
+            assert_eq!(s.ramp_overflow(Junction::E), 0);
+            let o = s.tick(&[ReleaseSignal::NONE; 2]);
+            assert_eq!(o.ramp_overflow, [expect, 0], "{layout:?}");
+            assert_eq!(
+                s.ramp_overflow_seconds(Junction::W),
+                u32::from(expect > 0),
+                "{layout:?}"
+            );
+            assert_eq!(s.max_ramp_overflow(Junction::W), expect);
+        }
+    }
+
+    #[test]
+    fn 匝道溢出_每秒累計_溢出消失後不再增加_不影響車怎麼走() {
+        // 下匝道右轉 22 台（L1、L2 各 11，現況容量 9 → 溢出 4），之後放行讓隊伍縮短
+        let go = |storage_before: u32| {
+            let mut s = empty(SimConfig {
+                layout: Layout::Before,
+                ramp_storage_per_lane_before: storage_before,
+                ..SimConfig::default()
+            });
+            for _ in 0..22 {
+                s.place(Junction::W, Arm::OffRamp, Dest::West);
+            }
+            let outs = run(&mut s, 40, |_| [rel(&[Arm::OffRamp]), ReleaseSignal::NONE]);
+            let departures: Vec<_> = outs.iter().map(|o| o.departures.clone()).collect();
+            (departures, s.ramp_overflow_seconds(Junction::W))
+        };
+        let (dep_small, secs_small) = go(9);
+        let (dep_large, secs_large) = go(30);
+        assert!(secs_small > 0, "現況容量 9 應該溢出過");
+        assert_eq!(secs_large, 0, "容量 30 不會溢出");
+        // 容量只影響指標：每一台車的駛離時間完全相同
+        assert_eq!(dep_small, dep_large);
+        // 溢出秒數 ＝ 溢出台數 > 0 的秒數，不會超過模擬秒數
+        assert!(secs_small <= 40);
+    }
+
+    #[test]
+    fn 設定驗證_停等區容量與救護車接近秒數() {
+        for (cfg, expect) in [
+            (
+                SimConfig {
+                    ramp_storage_per_lane_before: 0,
+                    ..SimConfig::default()
+                },
+                "ramp_storage_per_lane_before",
+            ),
+            (
+                SimConfig {
+                    ramp_storage_per_lane_after: 0,
+                    ..SimConfig::default()
+                },
+                "ramp_storage_per_lane_after",
+            ),
+            (
+                SimConfig {
+                    ambulance_approach_s: 121,
+                    ..SimConfig::default()
+                },
+                "ambulance_approach_s",
+            ),
+        ] {
+            let err = cfg.validate().unwrap_err();
+            assert!(err.contains(expect), "{err}");
+        }
+        let d = SimConfig::default();
+        assert_eq!(
+            (
+                d.ramp_storage_per_lane_before,
+                d.ramp_storage_per_lane_after,
+                d.ambulance_approach_s
+            ),
+            (9, 18, 8)
+        );
+    }
+
     // ---- 驗算 ----
 
     /// 用公式算某進入點某去向的關鍵車道 v/c（一個週期內每條車道的到達台數 ÷ 一個綠燈能放行的台數）。
@@ -2175,10 +2491,8 @@ mod tests {
             .map_or(0.0, |(_, p)| p);
         let serving = lanes_for_count(j, arm, dest);
         let per_lane_cycle = rate * p / serving * cycle_s;
-        let mut headway = cfg.base_headway(j, arm, dest);
-        if cfg.layout == Layout::Before && is_crossing(j, arm, dest) {
-            headway = headway.max(cfg.weave_headway_s);
-        }
+        // 現況也分開放，平面側車道與下匝道不會同時放行，所以沒有交織加長的間隔
+        let headway = cfg.base_headway(j, arm, dest);
         per_lane_cycle / f64::from(green_s / headway)
     }
 
@@ -2212,48 +2526,50 @@ mod tests {
     fn 驗算_尖峰現況關鍵車道_vc_在一點零到一點一五() {
         let (vc, who) = critical_vc(Layout::Before, Scenario::PeakAsymmetric);
         println!("尖峰 Before 關鍵車道 v/c = {vc:.4}（{who:?}）");
-        // 到達率依 PLAN §9.4 的定法重新推導：週期 68 → 87 秒（加了 15 秒左轉專用時相），
-        // 每車道到達率統一乘 68/87，使尖峰現況的目標 1.0–1.15 回到原本的情境（舊到達率下是 1.40，見 PLAN §9.10）。
+        // 到達率沒有因為現況改成四段輪流放而調整（PLAN §9.4 是依週期 87 秒推的；現況現在也是四時相、週期 121 秒，
+        // 同一組到達率下關鍵車道由 v/c 約 1.05 變成約 1.02：下匝道右轉，右轉匯入間隔 3 秒）。數字照實算，不為了好看調到達率。
         assert!((1.0..=1.15).contains(&vc), "{vc} {who:?}");
-        assert!(
-            is_crossing(who.0, who.1, who.2),
-            "關鍵動線應是交織動線 {who:?}"
+        assert_eq!(
+            who,
+            (Junction::W, Arm::OffRamp, Dest::West),
+            "關鍵動線是下匝道右轉"
         );
 
-        // 例：W 下匝道右轉 0.0938×3 車道×60%÷2 車道 = 0.08442/s，×87 秒 = 7.34 輛 ÷ 7 = 1.05
+        // 例：W 下匝道右轉 0.0938×3 車道×60%÷2 車道 = 0.08442/s，×121 秒 = 10.2 輛 ÷ 10 = 1.02
         let cfg = cfg_layout(Layout::Before);
         let off = lane_vc(
             &cfg,
             Scenario::PeakAsymmetric,
             (Junction::W, Arm::OffRamp, Dest::West),
-            87.0,
+            121.0,
             30,
         );
         assert!(
-            (off - 0.0938 * 3.0 * 0.6 / 2.0 * 87.0 / 7.0).abs() < 1e-9,
+            (off - 0.0938 * 3.0 * 0.6 / 2.0 * 121.0 / 10.0).abs() < 1e-9,
             "{off}"
         );
-        // W 平面側車道上國道 0.0782×3×75%÷2 = 0.087975/s，×87 = 7.65 輛 ÷ 7 = 1.09
+        // W 平面側車道上國道 0.0782×3×75%÷2 = 0.087975/s，×121 = 10.6 輛 ÷ 15 = 0.71
         let fr = lane_vc(
             &cfg,
             Scenario::PeakAsymmetric,
             (Junction::W, Arm::Frontage, Dest::OnRamp),
-            87.0,
+            121.0,
             30,
         );
         assert!(
-            (fr - 0.0782 * 3.0 * 0.75 / 2.0 * 87.0 / 7.0).abs() < 1e-9,
+            (fr - 0.0782 * 3.0 * 0.75 / 2.0 * 121.0 / 15.0).abs() < 1e-9,
             "{fr}"
         );
-        assert!(fr > off);
+        assert!(off > fr);
     }
 
     #[test]
     fn 驗算_離峰現況關鍵車道_vc_約零點五() {
         let (vc, who) = critical_vc(Layout::Before, Scenario::OffPeakBalanced);
         println!("離峰 Before 關鍵車道 v/c = {vc:.4}（{who:?}）");
-        // 週期 87 秒、到達率已乘 68/87：回到原本的約 0.49
-        assert!((0.45..=0.55).contains(&vc), "{vc} {who:?}");
+        // 現況改成四段輪流放後週期是 121 秒（原三時相 87 秒），到達率沒有為此調整，
+        // 關鍵車道 v/c 由約 0.49 變成約 0.43（下匝道右轉）；照實驗算的值，不調到達率去湊 0.5
+        assert!((0.40..=0.55).contains(&vc), "{vc} {who:?}");
     }
 
     #[test]

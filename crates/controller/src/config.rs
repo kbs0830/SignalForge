@@ -95,6 +95,11 @@ pub struct SimSection {
     /// 連接段行駛時間（秒）與每車道儲車量（台）。
     pub link_travel_s: u32,
     pub link_storage_per_lane: u32,
+    /// 下匝道停等區每車道可停台數：現況（短）與改善後（加長）。**假設值**，沒有現場量測。
+    pub ramp_storage_per_lane_before: u32,
+    pub ramp_storage_per_lane_after: u32,
+    /// 救護車從路線起點開到停止線的秒數（**假設值**，與連接段行駛時間同值）。
+    pub ambulance_approach_s: u32,
     /// 突發壅塞的持續秒數與壅塞期間 W 下匝道每條車道的到達率（輛/秒）。
     pub surge_duration_s: u32,
     pub surge_lambda: f64,
@@ -118,6 +123,9 @@ impl Default for SimSection {
             ped_hold_s: sim.ped_hold_s,
             link_travel_s: sim.link_travel_s,
             link_storage_per_lane: sim.link_storage_per_lane,
+            ramp_storage_per_lane_before: sim.ramp_storage_per_lane_before,
+            ramp_storage_per_lane_after: sim.ramp_storage_per_lane_after,
+            ambulance_approach_s: sim.ambulance_approach_s,
             surge_duration_s: sim.surge_duration_s,
             surge_lambda: sim.surge_lambda,
         }
@@ -140,6 +148,9 @@ impl SimSection {
             ped_hold_s: self.ped_hold_s,
             link_travel_s: self.link_travel_s,
             link_storage_per_lane: self.link_storage_per_lane,
+            ramp_storage_per_lane_before: self.ramp_storage_per_lane_before,
+            ramp_storage_per_lane_after: self.ramp_storage_per_lane_after,
+            ambulance_approach_s: self.ambulance_approach_s,
             surge_duration_s: self.surge_duration_s,
             surge_lambda: self.surge_lambda,
             ..SimConfig::default()
@@ -301,6 +312,15 @@ mod tests {
         assert_eq!((c.sim.link_travel_s, c.sim.link_storage_per_lane), (8, 9));
         assert_eq!(c.timing.fixed_offset_s, 10);
         assert_eq!(c.timing.link_priority_ratio, 0.6);
+        assert_eq!(c.timing.ramp_priority_ratio, 0.7);
+        assert_eq!(
+            (
+                c.sim.ramp_storage_per_lane_before,
+                c.sim.ramp_storage_per_lane_after,
+                c.sim.ambulance_approach_s
+            ),
+            (9, 18, 8)
+        );
         assert_eq!(c.timing.smart_max_green_s, 60);
     }
 
@@ -320,6 +340,9 @@ mod tests {
             "[sim]\nlink_travel_s = 0",
             "[sim]\nlink_storage_per_lane = 0",
             "[sim]\nweave_headway_s = 0",
+            "[sim]\nramp_storage_per_lane_before = 0",
+            "[sim]\nramp_storage_per_lane_after = 0",
+            "[sim]\nambulance_approach_s = 500",
         ] {
             let err = Config::from_toml(bad, env(&[])).unwrap_err().to_string();
             assert!(err.contains("[sim]"), "{bad} → {err}");
@@ -327,6 +350,7 @@ mod tests {
         for bad in [
             "[timing]\nsmart_max_green_s = 5",
             "[timing]\nlink_priority_ratio = 2.0",
+            "[timing]\nramp_priority_ratio = 1.5",
             "[timing]\nfixed_green_s = 0",
         ] {
             let err = Config::from_toml(bad, env(&[])).unwrap_err().to_string();

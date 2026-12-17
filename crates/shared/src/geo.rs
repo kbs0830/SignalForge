@@ -264,10 +264,10 @@ impl Dest {
 #[serde(rename_all = "snake_case")]
 #[cbor(index_only)]
 pub enum Layout {
-    /// 現況：下匝道與平面側車道同一時相，右轉匯入段短、有交織。
+    /// 現況：平面側車道、下匝道、中正一路、左轉專用四段輪流放；下匝道的停等區短。
     #[n(0)]
     Before,
-    /// 改善後：兩股分開時相、匯入段加長、行人觸動號誌。
+    /// 改善後：右轉專用道＋右轉箭頭燈（右轉與左轉時相一起放）、下匝道停等區加長、行人觸動號誌。
     #[n(1)]
     After,
 }
@@ -460,6 +460,9 @@ impl PhaseDef {
 /// 左轉專用時相的代號：固定配時用它自己的綠燈秒數（`fixed_left_green_s`），其餘時相共用 `fixed_green_s`。
 pub const LEFT_PHASE_KEY: &str = "left";
 
+/// 下匝道時相的代號：智慧配時的匝道回堵保護要讓它優先。
+pub const OFF_RAMP_PHASE_KEY: &str = "off_ramp";
+
 /// 外部主線（通往連接段的來向）的全部動線：直行往連接段、右轉往平面道路。
 const fn main_feeding(j: Junction) -> MoveSet {
     MoveSet::from_arm(j, j.link_feeding_arm())
@@ -484,15 +487,20 @@ const fn main_moves(j: Junction) -> MoveSet {
     main_feeding(j).union(fed_straight(j))
 }
 
-const fn phases_before(j: Junction) -> [PhaseDef; 3] {
+/// 現況（現場實際的放法）：四個時相輪流放，順序固定為
+/// 平面側車道 → 下匝道 → 中正一路直行 → 左轉專用。
+/// 平面側車道與下匝道**不同時放行**，所以交織衝突在現況也不會觸發；
+/// 現況真正的問題是下匝道匯入中正路的停等區太短（見 `SimConfig::ramp_storage_per_lane_before`）。
+const fn phases_before(j: Junction) -> [PhaseDef; 4] {
     [
+        PhaseDef::plain(
+            "frontage",
+            "平面側車道",
+            MoveSet::from_arm(j, Arm::Frontage),
+        ),
+        PhaseDef::plain("off_ramp", "下匝道", MoveSet::from_arm(j, Arm::OffRamp)),
         PhaseDef::plain("main", "中正一路直行", main_moves(j)),
         PhaseDef::plain("left", "左轉專用", fed_left(j)),
-        PhaseDef::plain(
-            "side",
-            "平面側車道＋下匝道",
-            MoveSet::from_arm(j, Arm::Frontage).union(MoveSet::from_arm(j, Arm::OffRamp)),
-        ),
     ]
 }
 
@@ -514,14 +522,14 @@ const fn phases_after(j: Junction) -> [PhaseDef; 4] {
     ]
 }
 
-static PHASES_W_BEFORE: [PhaseDef; 3] = phases_before(Junction::W);
-static PHASES_E_BEFORE: [PhaseDef; 3] = phases_before(Junction::E);
+static PHASES_W_BEFORE: [PhaseDef; 4] = phases_before(Junction::W);
+static PHASES_E_BEFORE: [PhaseDef; 4] = phases_before(Junction::E);
 static PHASES_W_AFTER: [PhaseDef; 4] = phases_after(Junction::W);
 static PHASES_E_AFTER: [PhaseDef; 4] = phases_after(Junction::E);
 
 /// 某路口在某種配置下的時相清單（W、E 互為鏡像，由同一組輔助函式產生）。
 ///
-/// - 現況 3 個時相：`main`（外部主線全部＋被供車主線直行）｜`left`（被供車主線左轉）｜`side`（平面側車道＋下匝道）
+/// - 現況 4 個時相：`frontage`（平面側車道）｜`off_ramp`（下匝道）｜`main`（外部主線全部＋被供車主線直行）｜`left`（被供車主線左轉）
 /// - 改善後 4 個時相：`main`｜`left`（左轉＋兩條右轉箭頭）｜`frontage`｜`off_ramp`
 pub const fn phases(junction: Junction, layout: Layout) -> &'static [PhaseDef] {
     match (junction, layout) {
@@ -1236,13 +1244,16 @@ mod tests {
     #[test]
     fn 時相表依配置與路口產生_鍵值穩定() {
         for j in Junction::ALL {
-            assert_eq!(keys(j, Layout::Before), ["main", "left", "side"]);
+            assert_eq!(
+                keys(j, Layout::Before),
+                ["frontage", "off_ramp", "main", "left"]
+            );
             assert_eq!(
                 keys(j, Layout::After),
                 ["main", "left", "frontage", "off_ramp"]
             );
         }
-        assert_eq!(phases(Junction::W, Layout::Before).len(), 3);
+        assert_eq!(phases(Junction::W, Layout::Before).len(), 4);
         assert_eq!(phases(Junction::E, Layout::After).len(), 4);
     }
 
@@ -1275,13 +1286,12 @@ mod tests {
         );
         assert_eq!(ps[2].moves, MoveSet::from_arm(w, Arm::Frontage));
         assert_eq!(ps[3].moves, MoveSet::from_arm(w, Arm::OffRamp));
-        // 現況：left 只有左轉；side 是兩個側向來向的全部
+        // 現況：四段輪流放。left 只有左轉；平面側車道與下匝道各自一個時相
         let before = phases(w, Layout::Before);
-        assert_eq!(before[1].moves, MoveSet::of(Arm::Wb, Dest::Surface));
-        assert_eq!(
-            before[2].moves,
-            MoveSet::from_arm(w, Arm::Frontage).union(MoveSet::from_arm(w, Arm::OffRamp))
-        );
+        assert_eq!(before[0].moves, MoveSet::from_arm(w, Arm::Frontage));
+        assert_eq!(before[1].moves, MoveSet::from_arm(w, Arm::OffRamp));
+        assert_eq!(before[3].moves, MoveSet::of(Arm::Wb, Dest::Surface));
+        assert_eq!(before[2].key, "main");
         // E 是鏡像：被供車的是 Eb、外部主線是 Wb、右轉往東
         let e = phases(Junction::E, Layout::After);
         assert_eq!(
@@ -1323,17 +1333,17 @@ mod tests {
     }
 
     #[test]
-    fn 時相裡的動線兩兩不衝突_現況側向時相除外() {
+    fn 時相裡的動線兩兩不衝突() {
+        // 現況也分開放（平面側車道、下匝道各一個時相），沒有例外
         for j in Junction::ALL {
             for layout in Layout::ALL {
                 for p in phases(j, layout) {
-                    let conflict = first_conflict(j, p.moves);
-                    if layout == Layout::Before && p.key == "side" {
-                        // 現況：下匝道與平面側車道同時放行，交織與匯入衝突本來就存在（交織衝突次數會計）
-                        assert!(conflict.is_some(), "現況 side 應該有衝突");
-                    } else {
-                        assert_eq!(conflict, None, "{j:?} {layout:?} {}", p.key);
-                    }
+                    assert_eq!(
+                        first_conflict(j, p.moves),
+                        None,
+                        "{j:?} {layout:?} {}",
+                        p.key
+                    );
                 }
             }
         }
@@ -1404,14 +1414,17 @@ mod tests {
             release_mask(Junction::W, Layout::After, &g),
             ArmSet::from_arms(&[Arm::Wb, Arm::Frontage, Arm::OffRamp])
         );
-        let before_side = SignalState::Green {
-            phase: 2,
-            remaining: 10,
-        };
-        assert_eq!(
-            release_mask(Junction::W, Layout::Before, &before_side),
-            ArmSet::from_arms(&[Arm::Frontage, Arm::OffRamp])
-        );
+        // 現況 phase 0＝平面側車道、1＝下匝道：各自單獨放行
+        for (phase, arm) in [(0, Arm::Frontage), (1, Arm::OffRamp)] {
+            let st = SignalState::Green {
+                phase,
+                remaining: 10,
+            };
+            assert_eq!(
+                release_mask(Junction::W, Layout::Before, &st),
+                ArmSet::of(arm)
+            );
+        }
         let a = SignalState::Ambulance {
             phase: 0,
             remaining: 10,
@@ -1452,7 +1465,7 @@ mod tests {
         );
         assert_eq!(
             phase_of_move(w, Layout::Before, Arm::OffRamp, Dest::Surface),
-            2
+            1
         );
         assert_eq!(
             phase_of_move(Junction::E, Layout::After, Arm::Eb, Dest::Surface),
@@ -1462,8 +1475,9 @@ mod tests {
         assert_eq!(phase_of_arm(w, Layout::After, Arm::Wb), 0);
         assert_eq!(phase_of_arm(w, Layout::After, Arm::Frontage), 2);
         assert_eq!(phase_of_arm(w, Layout::After, Arm::OffRamp), 3);
-        assert_eq!(phase_of_arm(w, Layout::Before, Arm::Frontage), 2);
-        assert_eq!(phase_of_arm(w, Layout::Before, Arm::OffRamp), 2);
+        assert_eq!(phase_of_arm(w, Layout::Before, Arm::Frontage), 0);
+        assert_eq!(phase_of_arm(w, Layout::Before, Arm::OffRamp), 1);
+        assert_eq!(phase_of_arm(w, Layout::Before, Arm::Wb), 2);
     }
 
     fn head_of(hs: &[HeadDef], arm: Arm, kind: HeadKind) -> &HeadDef {
@@ -1694,7 +1708,8 @@ mod tests {
         assert_eq!(w.arms[Arm::Eb.index()].lanes.len(), 4);
         assert!(w.arms[Arm::Eb.index()].entry);
         assert!(!w.arms[Arm::Wb.index()].entry);
-        assert_eq!(g.layouts[0].phases.len(), 3);
+        assert_eq!(g.layouts[0].phases.len(), 4);
+        assert_eq!(g.layouts[0].phases[0].key, "frontage");
         assert_eq!(g.layouts[1].phases.len(), 4);
         assert_eq!(g.layouts[1].phases[2].key, "frontage");
         let left = &g.layouts[1].phases[1];

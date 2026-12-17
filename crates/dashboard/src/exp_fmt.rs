@@ -197,6 +197,16 @@ fn link_full_total(m: &ModeMetrics) -> f64 {
     f64::from(m.link_full_s.eastbound) + f64::from(m.link_full_s.westbound)
 }
 
+/// 兩個路口累計的匝道回堵秒數（下匝道排隊超過停等區的秒數）。
+pub fn ramp_total_s(m: &ModeMetrics) -> f64 {
+    f64::from(m.ramp_overflow_s.w) + f64::from(m.ramp_overflow_s.e)
+}
+
+/// 匝道回堵秒數；舊紀錄（沒有量過停等區，`ramp_storage_per_lane` 為 `None`）回傳 `None`，不把「沒量」當成 0。
+fn ramp_known(e: &ExperimentSummary, m: &ModeMetrics) -> Option<f64> {
+    e.ramp_storage_per_lane.map(|_| ramp_total_s(m))
+}
+
 /// 要放進對照圖與差異卡的六組指標（固定 vs 智慧）。
 pub fn metric_rows(e: &ExperimentSummary) -> Vec<MetricRow> {
     let (f, s) = (&e.fixed, &e.smart);
@@ -242,12 +252,12 @@ pub fn metric_rows(e: &ExperimentSummary) -> Vec<MetricRow> {
             Some(link_full_total(s)),
         ),
         row(
-            "交織衝突",
-            "次",
+            "匝道回堵",
+            "秒",
             0,
             Better::Lower,
-            Some(f.weaving_conflicts as f64),
-            Some(s.weaving_conflicts as f64),
+            ramp_known(e, f),
+            ramp_known(e, s),
         ),
         row(
             "救護車平均通過時間",
@@ -272,6 +282,14 @@ pub fn detail_rows(e: &ExperimentSummary) -> Vec<(String, String, String)> {
         None => "—".to_string(),
     };
     let cnt = |v: u64| format!("{} 輛", fmt_int(v));
+    let ramp_cell = |e: &ExperimentSummary, m: &ModeMetrics| match ramp_known(e, m) {
+        Some(v) => format!("{} 秒", fmt_int(v as u64)),
+        None => "—".to_string(),
+    };
+    let ramp_max_cell = |e: &ExperimentSummary, m: &ModeMetrics| match e.ramp_storage_per_lane {
+        Some(_) => format!("{}／{} 輛", m.max_ramp_overflow.w, m.max_ramp_overflow.e),
+        None => "—".to_string(),
+    };
     let row = |l: &str, a: String, b: String| (l.to_string(), a, b);
     vec![
         row("到達車輛", cnt(f.arrived), cnt(s.arrived)),
@@ -307,9 +325,14 @@ pub fn detail_rows(e: &ExperimentSummary) -> Vec<(String, String, String)> {
             format!("{} 秒", s.link_full_s.westbound),
         ),
         row(
-            "交織衝突",
-            format!("{} 次", fmt_int(f.weaving_conflicts)),
-            format!("{} 次", fmt_int(s.weaving_conflicts)),
+            "匝道回堵（回堵到國道的秒數）",
+            ramp_cell(e, f),
+            ramp_cell(e, s),
+        ),
+        row(
+            "匝道最大溢出（西側／東側）",
+            ramp_max_cell(e, f),
+            ramp_max_cell(e, s),
         ),
         row(
             "救護車（排入／已通過）",
@@ -470,8 +493,13 @@ pub fn layout_compare_rows(
             pick(|m| Some(link_full_total(m)), 0, "秒"),
         ),
         (
-            "交織衝突".to_string(),
-            pick(|m| Some(m.weaving_conflicts as f64), 0, "次"),
+            "匝道回堵（回堵到國道的秒數）".to_string(),
+            if before.ramp_storage_per_lane.is_some() && after.ramp_storage_per_lane.is_some() {
+                pick(|m| Some(ramp_total_s(m)), 0, "秒")
+            } else {
+                // 其中一次是舊紀錄（沒量過停等區）：不拿「沒量」當 0 比
+                std::array::from_fn(|_| "—".to_string())
+            },
         ),
         (
             "救護車平均通過時間".to_string(),
@@ -615,7 +643,18 @@ mod tests {
                 eastbound: 4,
                 westbound: 6,
             },
-            weaving_conflicts: if mode == Mode::Fixed { 78 } else { 0 },
+            weaving_conflicts: 0,
+            // 固定配時下匝道排隊常超過停等區；智慧配時提早把綠燈給下匝道（測試用的假資料，不是實驗結果）
+            ramp_overflow_s: if mode == Mode::Fixed {
+                PerJunction { w: 100, e: 20 }
+            } else {
+                PerJunction { w: 6, e: 0 }
+            },
+            max_ramp_overflow: if mode == Mode::Fixed {
+                PerJunction { w: 9, e: 3 }
+            } else {
+                PerJunction { w: 2, e: 0 }
+            },
             avg_wait_by_route: vec![RouteWait::new(
                 RouteClass::WFrontageOnRamp,
                 10,
@@ -649,6 +688,7 @@ mod tests {
             timing: None,
             link_travel_s: Some(8),
             link_storage_per_lane: Some(9),
+            ramp_storage_per_lane: Some(9),
             lanes_per_approach: None,
             turn_left: None,
             turn_right: None,
@@ -747,8 +787,10 @@ mod tests {
         assert_eq!(rows[2].trend(), Some(Trend::Improved));
         // 連接段滿載：兩向合計 10 秒
         assert_eq!(rows[3].fixed, Some(10.0));
-        // 交織衝突 78 → 0
-        assert_eq!(fmt_pct(rows[4].change()), "−100%");
+        // 匝道回堵 120 秒 → 6 秒
+        assert_eq!(rows[4].label, "匝道回堵");
+        assert_eq!(rows[4].fixed, Some(120.0));
+        assert_eq!(fmt_pct(rows[4].change()), "−95%");
         assert_eq!(rows[5].change(), None);
     }
 
@@ -790,8 +832,15 @@ mod tests {
         assert!(find_other_layout(&[&a], &a).is_none());
         let rows = layout_compare_rows(&a, &b);
         assert_eq!(rows.len(), 6);
-        assert_eq!(rows[4].0, "交織衝突");
-        assert_eq!(rows[4].1[0], "78 次");
+        assert!(rows[4].0.starts_with("匝道回堵"), "{}", rows[4].0);
+        assert_eq!(rows[4].1[0], "120 秒");
+        // 舊紀錄（沒量過停等區）不拿「沒量」當 0 來比
+        let mut old = sample();
+        old.ramp_storage_per_lane = None;
+        let rows = layout_compare_rows(&old, &b);
+        assert_eq!(rows[4].1[0], "—");
+        let m = metric_rows(&old);
+        assert_eq!(m[4].fixed, None);
     }
 
     #[test]

@@ -4,8 +4,9 @@
 //! 即時模式由單一 Tokio task 擁有它；實驗批次直接在迴圈裡呼叫，兩邊是同一份決策。
 //!
 //! 每個路口一台 [`Machine`]：建構時給路口、車道配置（→ [`signalforge_shared::geo::phases`] 的時相清單）與配時參數。
-//! 時相以索引表示（0 ＝ `main`，中正一路直行）。時相放行的是**動線**（來向 × 去向）：
-//! 現況 3 個時相（main｜left｜side）、改善後 4 個（main｜left｜frontage｜off_ramp），其中 `left` 是被連接段供車的主線的
+//! 時相以索引表示（索引 ＝ [`signalforge_shared::geo::phases`] 清單的位置）。時相放行的是**動線**（來向 × 去向）：
+//! 現況 4 個時相（frontage｜off_ramp｜main｜left，平面側車道與下匝道分開放行）、
+//! 改善後 4 個（main｜left｜frontage｜off_ramp），其中 `left` 是被連接段供車的主線的
 //! 左轉專用時相（改善後附帶下匝道與平面側車道的右轉箭頭）。
 //!
 //! - **固定配時**：每個時相 `fixed_green_s` 輪轉（`left` 用 `fixed_left_green_s`）；E 路口比 W 晚 `fixed_offset_s`（連動），
@@ -16,6 +17,9 @@
 //!   回堵感知已經反映在有效需求上（見 `coord`）。連接段優先：下一個綠燈優先給該時相、不被提前切換；
 //!   綠燈秒數照需求算（不強制給滿），清空了照樣提早結束。
 //!   提前切換只在「別的時相擠（> 門檻）而本時相已經不擠（≤ 門檻）」時發生，兩邊都擠就各自把綠燈走完。
+//! - **下匝道回堵保護**（只有智慧配時）：下匝道任一車道的排隊達到「每車道停等區容量 × `ramp_priority_ratio`」時，
+//!   `off_ramp` 以外的時相滿最短綠燈就可以提前結束，選下一個時相時 `off_ramp` 優先，目的是不讓下匝道的車
+//!   排出停等區、回堵到國道。優先序：救護車 ＞ 被跳過的補償 ＞ 匝道回堵保護 ＞ 連接段優先 ＞ 一般輪轉。
 //! - **行人**：現況（Before）＝行人時相（全紅 `pedestrian_s`）；改善後（After）＝立刻讓右轉動線停 `ped_hold_s` 秒。
 //! - **救護車**：固定配時不優先；被中斷的時相補償綠燈；結束後若正常週期本來就輪到同一時相就直接接綠燈。
 
@@ -50,6 +54,10 @@ pub struct TimingConfig {
     pub early_end_requires_demand: bool,
     /// 連接段優先：被連接段供車的來向排隊 ≥ 連接段容量的這個比例，就優先給它所在的時相（由 `coord` 判斷）。
     pub link_priority_ratio: f64,
+    /// 下匝道回堵保護：某路口下匝道任一車道的排隊 ≥ 該配置下的每車道停等區容量 × 這個比例，就讓 `off_ramp` 時相優先
+    /// （只有智慧配時；固定配時是對照組）。0.7 的理由：停等區還剩 30% 時就要開始放，
+    /// 留一個黃燈加全紅（4 秒）的時間讓匝道綠燈來得及亮，而不是等到塞滿才反應。**設計值，不依實驗結果調整。**
+    pub ramp_priority_ratio: f64,
     pub pedestrian_s: u8,
     /// 救護車來時行人時相最少要走完的秒數。
     pub pedestrian_min_s: u8,
@@ -76,6 +84,7 @@ impl Default for TimingConfig {
             early_switch_queue: 15,
             early_end_requires_demand: true,
             link_priority_ratio: 0.6,
+            ramp_priority_ratio: 0.7,
             pedestrian_s: 15,
             pedestrian_min_s: 5,
             ped_hold_s: 12,
@@ -115,6 +124,13 @@ impl TimingConfig {
                 self.link_priority_ratio
             ));
         }
+        if !self.ramp_priority_ratio.is_finite() || !(0.0..=1.0).contains(&self.ramp_priority_ratio)
+        {
+            return Err(format!(
+                "ramp_priority_ratio 必須在 0–1 之間（目前 {}）",
+                self.ramp_priority_ratio
+            ));
+        }
         for (name, green) in [
             ("fixed_green_s", self.fixed_green_s),
             ("fixed_left_green_s", self.fixed_left_green_s),
@@ -135,6 +151,8 @@ pub struct Obs {
     /// 連接段優先：這個路口被連接段供車的來向排隊太長時，要優先服務的時相
     /// （該來向的直行時相與左轉時相裡，關鍵車道較長的那一個）。
     pub priority_phase: Option<usize>,
+    /// 下匝道回堵保護：這個路口下匝道有車道的排隊已達停等區容量的 `ramp_priority_ratio` 時，是 `off_ramp` 時相的索引。
+    pub ramp_priority: Option<usize>,
 }
 
 impl Obs {
@@ -143,7 +161,16 @@ impl Obs {
         Self {
             demand,
             priority_phase: None,
+            ramp_priority: None,
         }
+    }
+
+    /// 下匝道回堵保護啟動，`phase` 是 `off_ramp` 時相。
+    #[must_use]
+    #[cfg_attr(not(test), allow(dead_code))] // 只有測試用
+    pub fn with_ramp(mut self, phase: usize) -> Self {
+        self.ramp_priority = Some(phase);
+        self
     }
 
     #[must_use]
@@ -171,6 +198,10 @@ pub enum Effect {
     Skipped { phase: usize },
     /// 連接段優先：下一個綠燈優先給這個時相。
     LinkPriority { phase: usize },
+    /// 下匝道回堵保護：下一個綠燈優先給 `off_ramp` 時相。
+    RampPriority { phase: usize },
+    /// 下匝道回堵保護：`from` 時相滿最短綠燈就提前結束，讓 `off_ramp` 優先。
+    RampSwitch { from: usize, ramp: usize },
     /// 救護車優先結束。`passed` 為真代表收到通過訊號，否則是時間到。
     AmbulanceEnded { phase: usize, passed: bool },
     /// 被救護車中斷的時相拿到補償綠燈。
@@ -568,9 +599,22 @@ impl Machine {
         if self.elapsed_s < self.cfg.min_green_s {
             return;
         }
+        // 下匝道回堵保護：下匝道排隊快排出停等區了，別的時相滿最短綠燈就讓出來。
+        // 與下面一般的提前切換同一條教訓（PLAN 定案 #56）：本時相自己也擠（超過門檻）時不提前讓出，
+        // 否則下匝道長期壓在門檻上（過載）時，其他時相每輪都只拿到最短綠燈，放行量掉到約等於到達量、佇列退不掉。
+        // 這時下匝道仍在「選下一個時相」時有優先（見 choose_next），只是不打斷正在放行的擠時相。
+        if let Some(ramp) = obs.ramp_priority.filter(|&r| {
+            r != p && r < self.n_phases && obs.demand_of(p) <= self.cfg.early_switch_queue
+        }) {
+            fx.push(Effect::RampSwitch { from: p, ramp });
+            let next = self.choose_next(p, &obs, fx).unwrap_or(ramp);
+            self.end_green(p, next, fx);
+            return;
+        }
         let own = obs.demand_of(p);
-        // 連接段優先的時相：不被提前切換（但本時相清空時照樣提早結束，不佔著綠燈）
-        let protected = obs.priority_phase == Some(p);
+        // 連接段優先的時相與還在保護中的 off_ramp：不被提前切換
+        // （但本時相清空時照樣提早結束，不佔著綠燈）
+        let protected = obs.priority_phase == Some(p) || obs.ramp_priority == Some(p);
         let (cross_phase, cross) = (0..self.n_phases)
             .filter(|&q| q != p)
             .map(|q| (q, obs.demand_of(q)))
@@ -610,7 +654,7 @@ impl Machine {
 
     /// 智慧配時：目前時相 `p` 結束後接哪個時相。`None` ＝ 別的時相都沒有需求，留在目前綠燈。
     ///
-    /// 順序：先補上被連接段優先跳過的時相 → 連接段優先時相 → 輪轉順序裡第一個有需求的時相。
+    /// 順序：先補上被優先規則跳過的時相 → 下匝道回堵保護的 `off_ramp` → 連接段優先時相 → 輪轉順序裡第一個有需求的時相。
     fn choose_next(&mut self, p: usize, obs: &Obs, fx: &mut Vec<Effect>) -> Option<usize> {
         let order: Vec<usize> = (1..self.n_phases)
             .map(|k| (p + k) % self.n_phases)
@@ -623,6 +667,19 @@ impl Machine {
             .collect();
         let chosen = if let Some(&owed) = wanted.iter().find(|&&q| self.owed[q]) {
             owed
+        } else if let Some(ramp) = obs
+            .ramp_priority
+            .filter(|&q| q != p && q < self.n_phases && wanted.contains(&q))
+        {
+            // 下匝道回堵保護：跳過輪轉順序裡排在前面的時相，記下它們欠一次
+            for &q in &wanted {
+                if q == ramp {
+                    break;
+                }
+                self.owed[q] = true;
+            }
+            fx.push(Effect::RampPriority { phase: ramp });
+            ramp
         } else if let Some(prio) = obs.priority_phase.filter(|&q| q != p && q < self.n_phases) {
             // 連接段優先：跳過輪轉順序裡排在前面的時相，記下它們欠一次
             for &q in &wanted {
@@ -751,7 +808,7 @@ mod tests {
     use signalforge_shared::rng::SimRng;
 
     /// After：4 時相（0 main 中正一路直行、1 left 左轉專用＋右轉箭頭、2 frontage 平面側車道、3 off_ramp 下匝道）。
-    /// Before：3 時相（0 main、1 left、2 side）。
+    /// Before：4 時相（0 frontage、1 off_ramp、2 main、3 left）。
     fn mk(junction: Junction, layout: Layout, mode: Mode) -> Machine {
         Machine::new(junction, layout, TimingConfig::default(), mode)
     }
@@ -830,27 +887,143 @@ mod tests {
         assert_eq!(m.fixed_cycle_s(), 121);
     }
 
+    // ───────────── 下匝道回堵保護（智慧配時專用）─────────────
+
+    /// 現況的 off_ramp 時相編號（phases_before：frontage、off_ramp、main、left）。
+    const BEFORE_RAMP: usize = 1;
+
+    fn green_phases(states: &[SignalState]) -> Vec<u8> {
+        let mut out: Vec<u8> = Vec::new();
+        for s in states {
+            if let SignalState::Green { phase, .. } = s
+                && out.last() != Some(phase)
+            {
+                out.push(*phase);
+            }
+        }
+        out
+    }
+
     #[test]
-    fn 固定配時_現況三時相_週期八十七秒() {
+    fn 下匝道回堵保護_排隊達門檻_目前時相滿最短綠燈就提早切到下匝道() {
+        let mut m = mk(Junction::W, Layout::Before, Mode::Smart);
+        // 時相 0（平面側車道）有少量需求、別的沒有；下匝道排隊已達停等區容量的七成
+        let o = Obs::new(vec![3, 0, 0, 0]).with_ramp(BEFORE_RAMP);
+        let mut effects = Vec::new();
+        let mut states = Vec::new();
+        for _ in 0..16 {
+            effects.extend(m.tick(Some(&o)));
+            states.push(m.state());
+        }
+        // 最短綠燈 10 秒內不切換（綠燈第 1 到 9 秒都還是時相 0）
+        assert!(
+            states[..9]
+                .iter()
+                .all(|s| matches!(s, SignalState::Green { phase: 0, .. })),
+            "{states:?}"
+        );
+        assert!(
+            effects
+                .iter()
+                .any(|e| matches!(e, Effect::RampSwitch { from: 0, ramp: 1 })),
+            "{effects:?}"
+        );
+        // 黃燈與全紅之後，下一個綠燈就是下匝道（沒有保護時時相 0 要到 30 秒或需求清空才結束）
+        assert_eq!(green_phases(&states), vec![0, 1]);
+    }
+
+    #[test]
+    fn 下匝道回堵保護_排隊沒達門檻就照一般規則_不提早切換() {
+        let mut m = mk(Junction::W, Layout::Before, Mode::Smart);
+        let o = Obs::new(vec![3, 0, 0, 0]);
+        let mut effects = Vec::new();
+        for _ in 0..16 {
+            effects.extend(m.tick(Some(&o)));
+        }
+        assert!(
+            !effects
+                .iter()
+                .any(|e| matches!(e, Effect::RampSwitch { .. } | Effect::RampPriority { .. })),
+            "{effects:?}"
+        );
+    }
+
+    #[test]
+    fn 下匝道回堵保護_固定配時不受影響() {
+        // 固定配時不看感知資料：有沒有回堵保護的 Obs，每秒的燈號都一樣
+        let mut with = mk(Junction::W, Layout::Before, Mode::Fixed);
+        let mut without = mk(Junction::W, Layout::Before, Mode::Fixed);
+        let o = Obs::new(vec![3, 30, 3, 3]).with_ramp(BEFORE_RAMP);
+        let a = run(&mut with, 300, Some(&o));
+        let b = run(&mut without, 300, None);
+        assert_eq!(a, b);
+    }
+
+    #[test]
+    fn 下匝道回堵保護_持續壓在門檻上_其他時相仍輪得到綠燈() {
+        // 下匝道一直在門檻上（最壞情況）、各時相都有少量需求：1200 秒內每個時相都至少拿到綠燈，
+        // 不會因為下匝道優先而讓別的時相餓死（欠的時相由 owed 補回）。
+        let mut m = mk(Junction::W, Layout::Before, Mode::Smart);
+        let o = Obs::new(vec![3, 3, 3, 3]).with_ramp(BEFORE_RAMP);
+        let states = run(&mut m, 1200, Some(&o));
+        let greens = green_phases(&states);
+        for p in 0..4u8 {
+            assert!(
+                greens.iter().filter(|&&g| g == p).count() >= 3,
+                "時相 {p} 在 1200 秒內綠燈次數太少：{greens:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn 下匝道回堵保護_本時相自己也擠就不打斷() {
+        let mut m = mk(Junction::W, Layout::Before, Mode::Smart);
+        // 時相 0 自己也擠（超過 early_switch_queue = 15）：不提早讓出
+        let o = Obs::new(vec![30, 3, 0, 0]).with_ramp(BEFORE_RAMP);
+        let mut effects = Vec::new();
+        let mut states = Vec::new();
+        for _ in 0..25 {
+            effects.extend(m.tick(Some(&o)));
+            states.push(m.state());
+        }
+        assert!(
+            !effects
+                .iter()
+                .any(|e| matches!(e, Effect::RampSwitch { .. })),
+            "{effects:?}"
+        );
+        assert!(
+            states
+                .iter()
+                .all(|s| matches!(s, SignalState::Green { phase: 0, .. }))
+        );
+    }
+
+    #[test]
+    fn 固定配時_現況四時相_週期一百二十一秒() {
+        // 現況：平面側車道 → 下匝道 → 中正路直行 → 左轉專用，各放行一次（不再有「側向合併放行」的 side 時相）
         let mut m = mk(Junction::W, Layout::Before, Mode::Fixed);
-        assert_eq!(m.n_phases(), 3);
-        let states = run(&mut m, 87, None);
+        assert_eq!(m.n_phases(), 4);
+        let states = run(&mut m, 121, None);
         assert_eq!(
             runs(&states),
             r(&[
                 ("綠0", 29),
                 ("黃0", 3),
                 ("全紅", 1),
-                ("綠1", 15),
+                ("綠1", 30),
                 ("黃1", 3),
                 ("全紅", 1),
                 ("綠2", 30),
                 ("黃2", 3),
                 ("全紅", 1),
+                ("綠3", 15),
+                ("黃3", 3),
+                ("全紅", 1),
                 ("綠0", 1),
             ])
         );
-        assert_eq!(m.fixed_cycle_s(), 87);
+        assert_eq!(m.fixed_cycle_s(), 121);
     }
 
     #[test]
@@ -907,8 +1080,16 @@ mod tests {
         run(&mut e, 7, None);
         e.set_timing(30, 60, 20);
         assert!(e.align_fixed_offset());
-        // 三時相週期 87：快轉 87 − 20 = 67 秒 → 時相 2（side）從第 53 秒開始，已過 14 秒，還剩 16
-        assert_eq!(e.state(), SignalState::green(2, 16));
+        // 四時相週期 121：快轉 121 − 20 = 101 秒 → 時相 2 從第 68 秒開始，已過 33 秒（綠 30＋黃 3），落在全紅
+        assert!(
+            !matches!(e.state(), SignalState::Green { .. }),
+            "{:?}",
+            e.state()
+        );
+        e.set_timing(30, 60, 30);
+        assert!(e.align_fixed_offset());
+        // 快轉 121 − 30 = 91 秒 → 時相 2 已過 23 秒，還剩 7
+        assert_eq!(e.state(), SignalState::green(2, 7));
         // W 呼叫對齊沒有作用
         let mut w = fixed();
         assert!(!w.align_fixed_offset());
@@ -1250,8 +1431,8 @@ mod tests {
         assert_eq!(m.state(), SignalState::AllRed { remaining: 1 });
         assert_eq!(m.request_pedestrian(), PedestrianDecision::Queued);
         m.tick(None);
-        // 現況 main 之後輪到 left（固定 15 秒）
-        assert_eq!(m.state(), SignalState::green(1, 15));
+        // 現況第一個時相（平面側車道）之後輪到下匝道（固定 30 秒）
+        assert_eq!(m.state(), SignalState::green(1, 30));
         assert!(m.pedestrian_pending());
     }
 
@@ -1476,8 +1657,8 @@ mod tests {
     }
 
     #[test]
-    fn 時相數跟著配置_現況三個_改善後四個() {
-        assert_eq!(mk(Junction::W, Layout::Before, Mode::Fixed).n_phases(), 3);
+    fn 時相數跟著配置_現況與改善後都是四個() {
+        assert_eq!(mk(Junction::W, Layout::Before, Mode::Fixed).n_phases(), 4);
         assert_eq!(mk(Junction::E, Layout::After, Mode::Fixed).n_phases(), 4);
         // 每個時相放行的動線就是 geo 的時相表
         let m = fixed();
