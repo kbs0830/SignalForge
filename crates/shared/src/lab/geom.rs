@@ -213,12 +213,15 @@ fn node_geo(map: &LabMap, ni: usize) -> NodeGeo {
         .collect();
     // 出口車道：路口端讓出對向專用道的寬度，遠端回到中心線旁
     let bays: Vec<usize> = arms.iter().map(|a| a.bay).collect();
+    let aligned = node.facility.aligned_median;
     for (ai, a) in arms.iter_mut().enumerate() {
         let gap = opposite[ai].map_or(0, |b| bays[b]) as f64 * LANE_W;
         a.out_near = (0..a.n_out)
             .map(|j| gap + (j as f64 + 0.5) * LANE_W)
             .collect();
-        a.out_far = if a.link {
+        // 對稱路面（`Facility::aligned_median`）：出口車道不往中心線收回，對向左轉專用道讓出的槽化區沿整個進口段保留，
+        // 路面以中心線為軸左右對稱，直行車道在路口兩側正對（本專題的模型每條車道都開滿整個進口段）。
+        a.out_far = if a.link || aligned {
             a.out_near.clone()
         } else {
             (0..a.n_out).map(|j| (j as f64 + 0.5) * LANE_W).collect()
@@ -228,7 +231,7 @@ fn node_geo(map: &LabMap, ni: usize) -> NodeGeo {
         } else {
             0.0
         };
-        a.out_ext_far = if a.link {
+        a.out_ext_far = if a.link || aligned {
             a.out_ext_near
         } else {
             a.n_out as f64 * LANE_W

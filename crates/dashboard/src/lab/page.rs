@@ -464,9 +464,9 @@ fn SideView(ctl: SimCtl, idx: usize) -> impl IntoView {
             (Focus::Curb, 0) => ("已通過", "輛"),
             (Focus::Curb, 1) => ("平均延滯", "秒"),
             (Focus::Curb, 2) => ("目前排隊", "輛"),
-            (Focus::Curb, 3) => ("完成臨停", "次"),
-            (Focus::Curb, 4) => ("被擋住的車", "輛"),
-            (Focus::Curb, _) => ("換道繞過", "次"),
+            (Focus::Curb, 3) => ("被擋住的車", "輛"),
+            (Focus::Curb, 4) => ("被擋車平均停滯", "秒"),
+            (Focus::Curb, _) => ("完成臨停", "次"),
         };
         let val = move |s: &SideLive| match (focus, n) {
             (Focus::All, 0) => s.passed.to_string(),
@@ -480,9 +480,9 @@ fn SideView(ctl: SimCtl, idx: usize) -> impl IntoView {
             (Focus::Curb, 0) => s.passed.to_string(),
             (Focus::Curb, 1) => format!("{:.1}", s.delay_s),
             (Focus::Curb, 2) => s.queue.to_string(),
-            (Focus::Curb, 3) => s.curb_stops.to_string(),
-            (Focus::Curb, 4) => s.curb_blocked.to_string(),
-            (Focus::Curb, _) => s.curb_bypass.to_string(),
+            (Focus::Curb, 3) => s.curb_blocked.to_string(),
+            (Focus::Curb, 4) => format!("{:.1}", s.curb_blocked_mean_wait()),
+            (Focus::Curb, _) => s.curb_stops.to_string(),
         };
         view! {
             <div class="kpi">

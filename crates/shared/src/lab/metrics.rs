@@ -77,6 +77,12 @@ pub struct RunMetrics {
     /// 被擋住的車換到旁邊車道繞過臨停車的次數。
     #[serde(default)]
     pub bypass_changes: f64,
+    /// 避車灣滿了、沒停成而照常往前開的臨停車數。
+    #[serde(default)]
+    pub curb_skipped: f64,
+    /// 被臨停車擋住的車在連鎖裡停滯的車輛秒數（總和；紅燈本來就要等的部分也在內，所以是上限）。
+    #[serde(default)]
+    pub blocked_wait_s: f64,
 }
 
 pub(crate) fn percentile(sorted: &[f64], p: f64) -> f64 {
@@ -187,6 +193,8 @@ impl RunMetrics {
             max_queue_curb_arm: 0.0,
             delay_curb_arm_s: 0.0,
             bypass_changes: 0.0,
+            curb_skipped: 0.0,
+            blocked_wait_s: 0.0,
         }
     }
 
@@ -229,6 +237,8 @@ impl RunMetrics {
             max_queue_curb_arm: avg(|r| r.max_queue_curb_arm),
             delay_curb_arm_s: avg(|r| r.delay_curb_arm_s),
             bypass_changes: avg(|r| r.bypass_changes),
+            curb_skipped: avg(|r| r.curb_skipped),
+            blocked_wait_s: avg(|r| r.blocked_wait_s),
         }
     }
 }

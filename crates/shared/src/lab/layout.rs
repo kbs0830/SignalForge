@@ -441,7 +441,7 @@ pub(crate) fn build(map: &LabMap, net: &Net, phases: Vec<Vec<PhaseInfo>>) -> Lab
             }
             // 槽化區邊線與區域
             if gap > 1e-6 && ga.n_in > 0 {
-                let far = 0.0;
+                let far = ga.out_far.first().map_or(0.0, |&o| o - LANE_W / 2.0);
                 push_line(LineKind::FlushEdge, line(0.0, len, gap, far, -1.0));
                 let mut poly: Vec<Pt> = samples(0.0, tl, tl)
                     .into_iter()
@@ -453,6 +453,10 @@ pub(crate) fn build(map: &LabMap, net: &Net, phases: Vec<Vec<PhaseInfo>>) -> Lab
                         .rev()
                         .map(|s| pt(s, -taper_off(gap, far, s, tl))),
                 );
+                if far > 1e-6 {
+                    // 對稱路面：槽化區延伸到整個進口段
+                    poly = vec![pt(0.0, 0.0), pt(len, 0.0), pt(len, -far), pt(0.0, -gap)];
+                }
                 zones.push(LayoutZone {
                     kind: ZoneKind::FlushMedian,
                     node: ni,
@@ -512,12 +516,13 @@ pub(crate) fn build(map: &LabMap, net: &Net, phases: Vec<Vec<PhaseInfo>>) -> Lab
                 && ga.n_in > 0
             {
                 use super::params::{
-                    BAY_BACK_M, BAY_EXIT_TAPER_M, BAY_FRONT_M, BAY_TAPER_M, BAY_W,
+                    BAY_BACK_M, BAY_EXIT_TAPER_M, BAY_FRONT_M, BAY_SLOT_M, BAY_TAPER_M, BAY_W,
                 };
+                let extra = f64::from(cs.bay_slots.max(1) - 1) * BAY_SLOT_M;
                 let ext = ga.in_ext;
                 let s_front = (cs.from_line_m - BAY_FRONT_M).max(0.0);
-                let s_back = cs.from_line_m + 4.5 + BAY_BACK_M;
-                let s_in = s_back + BAY_TAPER_M - 4.5 - BAY_BACK_M;
+                let s_back = cs.from_line_m + extra + 4.5 + BAY_BACK_M;
+                let s_in = cs.from_line_m + extra + BAY_TAPER_M;
                 let s_out = (s_front - BAY_EXIT_TAPER_M).max(0.0);
                 let poly = vec![
                     pt(s_out, ext),
@@ -752,7 +757,11 @@ pub(crate) fn build(map: &LabMap, net: &Net, phases: Vec<Vec<PhaseInfo>>) -> Lab
         if let Some(cs) = &n.facility.curb_stop
             && let Some(ga) = g.arms.get(cs.arm)
         {
-            let far = ga.d_stop + cs.from_line_m + super::params::BAY_TAPER_M + 6.0;
+            let far = ga.d_stop
+                + cs.from_line_m
+                + f64::from(cs.bay_slots.max(1) - 1) * super::params::BAY_SLOT_M
+                + super::params::BAY_TAPER_M
+                + 6.0;
             let p = fx(ga.axis_pt(g.center, far));
             f[0] = f[0].min(p[0] - 8.0);
             f[1] = f[1].min(p[1] - 8.0);

@@ -178,6 +178,10 @@ pub const BAY_EXIT_TAPER_M: f64 = 10.0;
 /// 從避車灣匯回車道：車道上最近的後車，車頭離臨停車車尾至少 `BAY_MERGE_MIN_M` 加上 `BAY_MERGE_T_S` 秒的車程；
 /// 前方在車長範圍內也不能有車。
 pub const BAY_MERGE_MIN_M: f64 = 8.0;
+/// 避車灣一格的長度（公尺）：車長 4.5 加前後各約 1.25 的間隙。本專題假設。
+pub const BAY_SLOT_M: f64 = 7.0;
+/// 灣內的車停留結束後，等不到空檔超過這個秒數，車道上後面的車會減速讓它進來（禮讓）。本專題假設。
+pub const BAY_YIELD_AFTER_S: f64 = 3.0;
 pub const BAY_MERGE_T_S: f64 = 1.5;
 /// 被臨停車擋住的車換到旁邊車道繞過：前方車與自己車頭的距離至少 `LANE_CHANGE_AHEAD_M`（再加相對速度 1 秒），
 /// 後車車頭離自己車尾至少 `LANE_CHANGE_BEHIND_M` 加後車 1 秒的車程。

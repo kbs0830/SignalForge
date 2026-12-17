@@ -201,6 +201,9 @@ pub struct Facility {
     pub merge_rule_tw102: bool,
     /// 路邊臨停（避車灣題目）：某個進口的路段中途，一部分車會停下來一段時間再走。`None`＝沒有。
     pub curb_stop: Option<CurbStop>,
+    /// 對稱路面：對向有左轉專用道時，中央的槽化區沿整個進口段保留（出口車道不往中心線收回），
+    /// 路面左右對稱、直行車道在路口兩側正對。預設 `false`（既有題目的畫面與路徑維持原樣）。
+    pub aligned_median: bool,
 }
 
 /// 路邊臨停：計程車、公車、送貨車在進口路段中途停一下。頻率與停留秒數是本專題的假設（見 LAB-MODEL.md §15）。
@@ -216,6 +219,13 @@ pub struct CurbStop {
     pub dwell_s: f64,
     /// `true`＝停進避車灣（不占車道，停好後要等空檔匯回）；`false`＝直接停在外側車道上。
     pub bay: bool,
+    /// 避車灣的停車格數（本專題假設值）。只在 `bay` 為 `true` 時有用；後到的車停在最後面那台車的後面，滿了就不停、照常往前開。
+    #[serde(default = "default_bay_slots")]
+    pub bay_slots: u32,
+}
+
+fn default_bay_slots() -> u32 {
+    1
 }
 
 /// 路口管制方式。
@@ -385,6 +395,7 @@ impl LabMap {
                 if !(5.0..=a.length_m - 10.0).contains(&c.from_line_m)
                     || !(0.0..=3600.0).contains(&c.per_hour)
                     || !(1.0..=300.0).contains(&c.dwell_s)
+                    || !(1..=8).contains(&c.bay_slots)
                 {
                     return err(format!(
                         "路口「{}」臨停的位置、頻率或停留秒數不合理",
