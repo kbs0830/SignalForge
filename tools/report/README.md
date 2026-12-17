@@ -16,3 +16,11 @@
 - 截圖放 `docs/presentation/private/figures/shot_<鍵>.png`，重跑會自動取代版位，清單見 `figures-todo.md`。
 - 需要 python-docx、python-pptx、matplotlib、pymupdf 與 LibreOffice（`soffice`）。
 - 字型：docx 預設用微軟正黑體，因為 LibreOffice 轉 PDF 時無法使用標楷體。要改標楷體，改 `docx_lib.py` 的 `CJK`，頁碼要重算，正式提交的 PDF 建議從 Word 匯出。
+
+## 給組員的兩份素材（2026-12-17）
+
+簡報與示範影片由組員自己做，這裡只產素材，輸出同樣在 `docs/presentation/private/`：
+
+- 流程圖：`python3 tools/report/build_flowcharts.py`，畫五張到 `figures/fig_flow_*.png`（資料路徑、智慧配時的判斷、救護車優先、斷線與重連、對照實驗流程）。每張圖的秒數與門檻的出處寫在各函式上方的註解。`build_all.py` 產簡報前會先跑它。
+- 簡報素材包：`python3 tools/report/build_kit.py`，產生 `SignalForge_簡報素材包.docx`：架構圖、流程圖、特色與選用工具的原因、改前改後對照、實驗結果圖、畫面截圖、結論句、參考資料。數字取自 `data.json`，參考資料清單執行時從 `build_report.py` 讀出，不另外維護一份。
+- 使用說明：`python3 tools/report/build_guide.py`，產生 `SignalForge_使用說明.docx` 與 `.pdf`（加 `--no-pdf` 只產 docx）。文字版在 [docs/USER-GUIDE.md](../../docs/USER-GUIDE.md)，兩邊內容要一起改。

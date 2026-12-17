@@ -89,9 +89,17 @@ def main():
         fetch_experiments.main([])  # 不把 build_all 自己的參數傳下去
     # 報告與 --report-only 走同一條路：優先用真的 Word 排版與匯出，目錄頁碼才會和 Word 開起來一致
     report_only()
+    build_flowcharts_all()
     import build_deck
     build_deck.build(str(PRIV / "SignalForge_簡報.pptx"))
     write_todo()
+
+
+def build_flowcharts_all():
+    """簡報與素材包用的流程圖（報告本身不用）。"""
+    import build_flowcharts as bf
+    for f in (bf.flow_a, bf.flow_c, bf.flow_d, bf.flow_e, bf.flow_f):
+        f()
 
 
 def build_figures_all():

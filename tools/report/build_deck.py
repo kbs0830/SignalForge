@@ -281,6 +281,24 @@ def build(out):
     D.box(s, 9.9, TOP, 2.85, 1.6, "", 24, GREY, lines=["改善後", f"4 時相 · {ar['after_new']} 秒"], bold=True)
     D.panel(s, 6.9, 3.5, 5.85, 3.45, ["現況：直行、左轉專用、平面側車道＋下匝道", "改善後：直行、左轉專用＋右轉箭頭、平面側車道、下匝道", "救護車：黃燈 3 秒、全紅 1 秒，再給綠燈", "時相順序與左轉綠燈 15 秒是模型假設"], 20, GREY, 8, BLUE)
 
+    def flow(s, name, crop):
+        """放一張流程圖（build_flowcharts.py 產生）。裁掉圖內自帶的標題列，避免和投影片標題重複；等比縮進內容區並置中。"""
+        path = FIG / name
+        if not path.exists():
+            raise FileNotFoundError(f"缺 {name}：先跑 python3 tools/report/build_flowcharts.py")
+        pic = D.picture(s, path, 0.6, TOP, w=1)
+        pw, ph = pic.image.size
+        ratio = ph * (1 - crop) / pw
+        w = min(12.15, (7.5 - TOP - 0.25) / ratio)
+        pic.crop_top = crop
+        pic.width, pic.height = Inches(w), Inches(w * ratio)
+        pic.left = Inches((13.333 - w) / 2)
+
+    # 9b 救護車優先（流程圖）
+    s = D.slide("救護車來了，先看西側路口現在是什麼燈再決定怎麼讓路", "號誌控制",
+                "智慧配時才做優先，固定配時是對照組，不讓路。西側路口正好是救護車要走的時相，就直接延長，最長 15 秒。是別的時相，就不等最短綠燈，先黃燈 3 秒、全紅 1 秒，再給救護車綠燈。正在走行人時相，至少讓行人走完 5 秒。往東的路線進連接段後，提前 4 秒對東側路口發同樣的請求。180 秒沒收到通過訊號就清掉事件，避免橫幅卡住。", tsize=29)
+    flow(s, "fig_flow_d_ambulance.png", 0.13)
+
     # 10 儀表板：大截圖
     s = D.slide("儀表板即時顯示兩個路口的狀態與排隊", "應用層", "儀表板是 Leptos 編成 WASM，畫面全部用 Canvas 畫，經 SSE 即時更新。畫面上的燈頭有圓形燈與左轉、右轉箭頭燈，資訊牌是時相列。截圖是 2026-12-16 換版後的正式站畫面。")
     D.shot(s, "dash_desktop", 1.1, TOP, 8.32, 5.2)
@@ -294,6 +312,11 @@ def build(out):
         y = 2.75 + i * 1.05
         D.box(s, 9.0, y, 0.7, 0.9, str(i + 1), 28, YEL, INK, bold=True)
         D.box(s, 9.8, y, 2.95, 0.9, "", 20, GREY, lines=t, align="l")
+
+    # 11b 對照實驗怎麼跑（流程圖）
+    s = D.slide("對照實驗用同一顆種子，固定配時與智慧配時各跑一次", "實驗",
+                "一組實驗是 1 個情境、1 種配置、1 顆種子，固定配時與智慧配時各跑 600 秒，用虛擬時鐘，不用真的等。每秒的狀態與每台車的到達、等待、離開都寫進 SQLite，再用 DuckDB 算指標，匯出 Parquet 與 CSV。實際跑了 2 個情境乘 2 種配置乘 5 顆事先固定的種子，共 20 組。同一顆種子的車流相同，所以差異只會來自配時或路口配置。")
+    flow(s, "fig_flow_f_experiment.png", 0.15)
 
     # 12 實驗結果
     s = D.slide("智慧配時在四種情境都比固定配時等得短", "實驗",
@@ -399,6 +422,14 @@ def build(out):
     D.text(s, 0.6, 4.5, 7.2, 1.2, "手機掃右邊的 QR code 就能開，現場可以自己按按看", 20, False, INK)
     # QR code 由 Word 內建的 DISPLAYBARCODE 欄位產生，內容另外解碼核對過
     D.picture(s, ROOT / "crates" / "dashboard" / "slides" / "img" / "qr-site.png", 8.0, TOP, h=5.2)
+
+    # 備用頁（Q&A 之後，被問到再翻）
+    s = D.slide("智慧配時每一秒都在判斷要不要換燈", "備用",
+                "綠燈開始時算一次秒數：10 加需求乘 2，限制在 10 到 60 秒，開始後不再延長。綠燈進行中每秒判斷：滿 10 秒後，別的時相排超過 15 台而本時相不超過 15 台就提前切換；本時相沒車而別的時相有車就提早結束。結束時選下一個時相，需求為 0 的跳過。感知層離線時改用固定秒數輪轉。")
+    flow(s, "fig_flow_c_smart_green.png", 0.15)
+    s = D.slide("樹莓派斷線由兩邊各自計時判定，重連由樹莓派發起", "備用",
+                f"樹莓派每秒送一筆上報，900 毫秒內沒回算失敗，連續 5 秒沒有成功回應就重新握手，失敗就等 1、2、4 秒再試，上限 5 秒。控制器超過 5 秒沒收到上報就判定感知離線，智慧配時改用固定秒數。實機量到的是停掉服務後 {d('net.offline_s')} 秒判定離線，重啟後 {d('net.recover_s')} 秒恢復。實際拔網路線還沒做。", tsize=29)
+    flow(s, "fig_flow_e_offline.png", 0.125)
 
     D.p.save(out)
     return D.ph

@@ -2,6 +2,12 @@
 
 這個資料夾放報告相關的草稿，內容依據 docs/SPEC.md、docs/PLAN.md、docs/TECH-VERSIONS.md 與 crates/dashboard/docs.html。草稿的日期是 2026-12-15。
 
+> **2026-12-17 補記：下面三份草稿停在 12-15，之後沒有再更新。** 裡面的按鈕名稱、【待填】的數字與「開發中」的項目都是當時的狀態，不要直接照用。現在的依據是：
+>
+> - 操作方式與錄影順序：[docs/USER-GUIDE.md](../USER-GUIDE.md)。
+> - 期末報告、參考版簡報、簡報素材包、流程圖：由 [tools/report](../../tools/report/README.md) 產生，輸出在本機的 `private/`（不進版控）。
+> - 正式簡報與示範影片由組員製作，repo 裡的簡報只是參考版。
+
 ## 三份檔案
 
 | 檔案 | 用途 |

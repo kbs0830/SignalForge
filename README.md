@@ -7,7 +7,7 @@
 | 線上展示 | https://traffic.kbs0830.com （2026-12-15 上線，桌機開機自動啟動） |
 | 課程 | 115 學年第一學期「智聯網系統設計與應用實務」期末專題（高科大智慧商務系） |
 | 報告日 | 2026-12-22（demo 影片與投影片都要在 12-21 前寄給老師） |
-| 目前狀態 | **階段 1–3 完成並驗證**，階段 4（OpenTelemetry）、階段 5（GitHub Actions CI）、階段 6（Tunnel 上線）程式與設定已完成，細節與沒驗證到的部分見 [docs/PLAN.md](docs/PLAN.md) 第 1、11 節。狀態機、HTTP API、SSE、WASM 儀表板；Raspberry Pi 上的 simulator 以 CoAP over DTLS 1.3 ＋ CBOR 連上桌機的 controller，實機測過離線判定與自動重連，封包擷取確認線上只有 DTLS 1.3，雷達不受影響。系統現在是**高雄中正路交流道**（兩個路口＋連接段，改善前後兩種配置），不是單一路口；號誌以**動線（來向→去向）為單位**放行，有左轉專用時相與右轉箭頭（現況 3 個時相、改善後 4 個；固定週期 87／121 秒；時相順序與左轉綠燈 15 秒是模型假設，右轉箭頭是本專題的設計，不是現場現況），通訊格式 `PROTO_VER` 3。對照實驗（批次引擎、SQLite＋DuckDB、Parquet／CSV 匯出、儀表板對照圖）用 5 個事先固定的種子重跑 20 組：智慧配時的平均等待 20／20 組都比固定配時短（短 17–45%）；改善後（標誌標線）交織衝突 10／10 組歸零、下匝道右轉的等待明顯下降，但**改善後的整體平均等待 20／20 組都比現況長**（多一個時相、週期變長），智慧配時也沒有減少現況的交織衝突；一小時後固定配時的排隊在尖峰現況持續累積、智慧配時穩定，200% 車流過載後智慧配時 10／10 回得來、固定配時只有 4／10。數字與限制見 [docs/PLAN.md](docs/PLAN.md) §9.12，原始結果在 `docs/experiments/interchange-multiseed-2026-12-16-left-phase.json`（加入左轉專用時相之前的舊結果 `interchange-multiseed-2026-12-16.json` 保留）。**尚未**：即時地圖的箭頭燈、正式站換成這一版。另有**路口實驗室**（`#/lab`，模板路口、機車與自行車、各國設計比較）與用 Eclipse SUMO 的對照驗證（`docs/lab/`、`tools/sumo/`；模型與 SUMO 在號誌路口接近，`simple_cross` 仍差很多、未解決）。**尚未**：demo 影片、寄出影片與投影片、手機行動網路實測、實際拔網路線的斷線測試。進度看 [docs/PLAN.md](docs/PLAN.md) |
+| 目前狀態 | **階段 1–3 完成並驗證**，階段 4（OpenTelemetry）、階段 5（GitHub Actions CI）、階段 6（Tunnel 上線）程式與設定已完成，細節與沒驗證到的部分見 [docs/PLAN.md](docs/PLAN.md) 第 1、11 節。狀態機、HTTP API、SSE、WASM 儀表板；Raspberry Pi 上的 simulator 以 CoAP over DTLS 1.3 ＋ CBOR 連上桌機的 controller，實機測過離線判定與自動重連，封包擷取確認線上只有 DTLS 1.3，雷達不受影響。系統現在是**高雄中正路交流道**（兩個路口＋連接段，改善前後兩種配置），不是單一路口；號誌以**動線（來向→去向）為單位**放行，有左轉專用時相與右轉箭頭（現況 3 個時相、改善後 4 個；固定週期 87／121 秒；時相順序與左轉綠燈 15 秒是模型假設，右轉箭頭是本專題的設計，不是現場現況），通訊格式 `PROTO_VER` 3。對照實驗（批次引擎、SQLite＋DuckDB、Parquet／CSV 匯出、儀表板對照圖）用 5 個事先固定的種子重跑 20 組：智慧配時的平均等待 20／20 組都比固定配時短（短 17–45%）；改善後（標誌標線）交織衝突 10／10 組歸零、下匝道右轉的等待明顯下降，但**改善後的整體平均等待 20／20 組都比現況長**（多一個時相、週期變長），智慧配時也沒有減少現況的交織衝突；一小時後固定配時的排隊在尖峰現況持續累積、智慧配時穩定，200% 車流過載後智慧配時 10／10 回得來、固定配時只有 4／10。數字與限制見 [docs/PLAN.md](docs/PLAN.md) §9.12，原始結果在 `docs/experiments/interchange-multiseed-2026-12-16-left-phase.json`（加入左轉專用時相之前的舊結果 `interchange-multiseed-2026-12-16.json` 保留）。即時地圖的箭頭燈與正式站換版在 12-16 下午完成（PLAN 第 11 節）。另有**路口實驗室**（`#/lab`，模板路口、機車與自行車、各國設計比較）與用 Eclipse SUMO 的對照驗證（`docs/lab/`、`tools/sumo/`；模型與 SUMO 在號誌路口接近，`simple_cross` 仍差很多、未解決）。後台（Cloudflare Access 的 Google 登入）12-17 實際登入確認可用。2026-12-17 起程式與文件定稿，之後只修問題。**尚未**：demo 影片（組員製作）、寄出影片與投影片、手機行動網路實測、實際拔網路線的斷線測試。進度看 [docs/PLAN.md](docs/PLAN.md) |
 
 ## 這是什麼
 
@@ -183,5 +183,6 @@ Invoke-RestMethod -Method Post http://127.0.0.1:8787/api/experiments/run -Header
 - [docs/SPEC.md](docs/SPEC.md) — 最終規格 v6，所有施工的唯一依據
 - [docs/PLAN.md](docs/PLAN.md) — 施工計畫、時程、每階段驗證方式、待確認事項
 - [docs/TECH-VERSIONS.md](docs/TECH-VERSIONS.md) — 技術版本＋特色對照表、DTLS 1.3 查證紀錄
+- [docs/USER-GUIDE.md](docs/USER-GUIDE.md) — 使用說明：首頁、路口實驗室、後台怎麼操作，錄示範影片的操作順序
 - [docs/ISSUES-LOG.md](docs/ISSUES-LOG.md) — 開發問題紀錄（現象、原因、處理）
 - [docs/LAB-MODEL.md](docs/LAB-MODEL.md)、[docs/lab/sumo-validation.md](docs/lab/sumo-validation.md) — 路口實驗室模型與 SUMO 對照驗證
