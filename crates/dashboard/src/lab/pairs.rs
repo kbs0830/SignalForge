@@ -185,6 +185,13 @@ pub const PRESETS: &[Preset] = &[
         why_flat: "",
     },
     Preset {
+        id: super::six::PRESET_ID,
+        label: "六岔路口：圓環 對 紅綠燈",
+        blurb: "六條路在同一個路口交會（每 60 度一條，每條路雙向各一車道），同一組車流：左邊是三時相的紅綠燈（每個時相放行正對面的一對路、許可式左轉），右邊是單環道圓環（進環讓環內車）。去向是本專題的假設：正對面 40%、與正對面相鄰的兩條各 20%、最近的兩條各 10%、不迴轉。",
+        focus: Focus::All,
+        why_flat: "",
+    },
+    Preset {
         id: "custom",
         label: "自己選",
         blurb: "自己挑兩個路口模板並排比。各模板的車流不一定相同，兩邊車流不同時數字不能直接比。",
@@ -335,6 +342,7 @@ pub fn build_preset(id: &str) -> Result<(Side, Side), String> {
             Side::from_template("chongzheng_split", "分流時相")?,
         )),
         super::wide::PRESET_ID => super::wide::sides(),
+        super::six::PRESET_ID => super::six::sides(),
         _ => Err(format!("沒有這個比較組：{id}")),
     }
 }

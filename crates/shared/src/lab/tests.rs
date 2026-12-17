@@ -1254,3 +1254,295 @@ fn 死結處理在預設情境下從不觸發() {
         }
     }
 }
+
+// ---------------------------------------------------------------------------
+// 改動前後比對用：全部既有題目的固定種子結果（RunMetrics 全欄位）雜湊
+// ---------------------------------------------------------------------------
+
+fn full_fingerprint(m: &RunMetrics) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in format!("{m:?}").bytes() {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    h
+}
+
+/// 印出所有既有題目（全部模板、A／B／C 預設情境、八車道題目三個流量檔）在固定種子下的完整結果雜湊。
+/// 動到模型、幾何、號誌之前與之後各跑一次、比對輸出，要完全相同：
+/// `cargo test -p signalforge-shared lab::tests::dump_all_fingerprints -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn dump_all_fingerprints() {
+    use super::compare::preset_group_c;
+    for t in templates() {
+        for seed in [1, 2] {
+            let m = run_template(t.id, seed, 600.0);
+            println!("FP template {} seed {seed} {}", t.id, full_fingerprint(&m));
+        }
+    }
+    let all: Vec<_> = preset_group_a()
+        .into_iter()
+        .chain(preset_group_b())
+        .chain(preset_group_c())
+        .collect();
+    for sc in &all {
+        let mut s = LabSim::new(&sc.map, &sc.demand, 2).unwrap();
+        s.run(300.0);
+        println!("FP preset {} {}", sc.name, full_fingerprint(&s.metrics()));
+    }
+    for control in [ControlKind::TwoWayStop, ControlKind::Signal] {
+        let (map, demand) = wide_build(control, true);
+        for k in [0.5, 1.0, 1.3] {
+            for seed in [1, 2] {
+                let s = run_map(&map, &demand.scaled(k), seed, 600.0);
+                println!(
+                    "FP wide {control:?} x{k} seed {seed} {}",
+                    full_fingerprint(&s.metrics())
+                );
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 六岔路口：圓環 對 紅綠燈
+// ---------------------------------------------------------------------------
+
+use super::six::{SIX_BASE_VPH, SIX_LEGS, SIX_SHARES, SixControl, six_leg};
+
+fn six_run(control: SixControl, pct: f64, seed: u64, dur: f64) -> LabSim {
+    let (m, d) = six_leg(control);
+    let mut s = LabSim::new(&m, &d.scaled(pct), seed).unwrap();
+    s.run(dur);
+    s
+}
+
+#[test]
+fn 六岔路口兩邊同路口同車流只差管制() {
+    let (ms, ds) = six_leg(SixControl::Signal);
+    let (mr, dr) = six_leg(SixControl::Roundabout);
+    assert_eq!(ds, dr);
+    assert!(matches!(ms.nodes[0].control, Control::Signal(_)));
+    assert!(matches!(mr.nodes[0].control, Control::Roundabout { .. }));
+    assert_eq!(ms.nodes[0].arms, mr.nodes[0].arms);
+    let arms = &ms.nodes[0].arms;
+    assert_eq!(arms.len(), SIX_LEGS);
+    for (i, a) in arms.iter().enumerate() {
+        assert!((a.angle_deg - 60.0 * i as f64).abs() < 1e-9);
+        assert_eq!((a.in_lanes.len(), a.out_lanes), (1, 1));
+        assert_eq!(a.in_lanes[0].to.len(), 5);
+    }
+    // 六個進口流量相同；去向比例加總 100%，正對面最多、不迴轉
+    let share_sum: f64 = SIX_SHARES.iter().map(|x| x.1).sum();
+    assert!((share_sum - 1.0).abs() < 1e-12);
+    for f in &ds.flows {
+        assert_eq!(f.veh_per_hour, SIX_BASE_VPH);
+        assert!(f.to.iter().all(|&(o, _)| o != f.arm));
+        let opp = f.to.iter().find(|&&(o, _)| o == (f.arm + 3) % 6).unwrap().1;
+        assert!(f.to.iter().all(|&(_, p)| p <= opp));
+    }
+    // 號誌三時相：每個時相放行正對面的一對路
+    let sim = LabSim::new(&ms, &ds, 1).unwrap();
+    let ph = &sim.layout().phases[0];
+    assert_eq!(ph.len(), 3);
+    let labels: Vec<&str> = ph.iter().map(|p| p.label.as_str()).collect();
+    assert_eq!(labels, ["路1＋路4", "路2＋路5", "路3＋路6"]);
+}
+
+/// 六岔路口的幾何：停止線距離由斜交的路面邊緣算出，比同樣車道數的四岔大。
+#[test]
+fn 六岔路口停止線比四岔更遠清道距離更長() {
+    let (m6, _) = six_leg(SixControl::Signal);
+    let net6 = super::net::Net::compile(&m6).unwrap();
+    let c4 = LabMap::template("simple_cross").unwrap();
+    let net4 = super::net::Net::compile(&c4.map).unwrap();
+    let stop6 = net6.geo[0].arms[0].d_stop;
+    let stop4 = net4.geo[0].arms[0].d_stop;
+    // 兩條路面外緣在 60 度夾角處相交：d = w(1+cos60)/sin60 ＝ 3.25 × 1.5 / 0.866
+    let mouth = 3.25 * 1.5 / libm::sin(60f64.to_radians());
+    assert!((net6.geo[0].arms[0].d_mouth - mouth).abs() < 1e-9);
+    assert!(stop6 > stop4, "{stop6} {stop4}");
+    let longest = |n: &super::net::Net| n.moves.iter().map(|m| m.len).fold(0.0, f64::max);
+    assert!(longest(&net6) > longest(&net4) + 4.0);
+    // 六個來向的幾何完全對稱
+    for a in &net6.geo[0].arms {
+        assert!((a.d_stop - stop6).abs() < 1e-9);
+    }
+}
+
+/// 兩條動線只有在幾何路徑相交（或進同一出口車道）時才有衝突；同一時相放行的對向兩路之間不會有「不相交卻互讓」。
+#[test]
+fn 六岔路口衝突由幾何路徑決定且相交對稱() {
+    let (m6, _) = six_leg(SixControl::Signal);
+    let net = super::net::Net::compile(&m6).unwrap();
+    assert_eq!(net.moves.len(), 30);
+    for (a, ma) in net.moves.iter().enumerate() {
+        for c in &ma.confs {
+            let mb = &net.moves[c.other];
+            // 同來向不互讓（只有一條車道）
+            assert_ne!(ma.in_arm, mb.in_arm);
+            // 對方也要記得這個衝突
+            assert!(mb.confs.iter().any(|x| x.other == a));
+        }
+    }
+    // 對向直行（1→4 與 4→1）是同一條直線上的兩個方向，不相交
+    let find = |i: usize, o: usize| {
+        net.moves
+            .iter()
+            .position(|m| m.in_arm == i && m.out_arm == o)
+            .unwrap()
+    };
+    let (a, b) = (find(0, 3), find(3, 0));
+    assert!(!net.moves[a].confs.iter().any(|c| c.other == b));
+}
+
+#[test]
+fn 六岔路口決定性() {
+    for control in [SixControl::Signal, SixControl::Roundabout] {
+        let a = six_run(control, 1.0, 3, 300.0);
+        let b = six_run(control, 1.0, 3, 300.0);
+        assert_eq!(a.metrics(), b.metrics(), "{control:?}");
+        assert_eq!(a.snapshot(), b.snapshot(), "{control:?}");
+        let c = six_run(control, 1.0, 4, 300.0);
+        assert_ne!(a.metrics(), c.metrics(), "{control:?} 不同種子應不同");
+    }
+}
+
+#[test]
+fn 六岔路口車輛守恆() {
+    for control in [SixControl::Signal, SixControl::Roundabout] {
+        for pct in [0.5, 1.0, 1.3] {
+            let s = six_run(control, pct, 1, 600.0);
+            let m = s.metrics();
+            // 進入的車 ＝ 已離開的車 ＋ 還在路網上或排在入口外的車
+            assert_eq!(m.spawned, m.finished + m.unfinished, "{control:?} ×{pct}");
+            let on_net = s.snapshot().vehicles.len() as f64;
+            assert!(on_net <= m.unfinished, "{control:?} ×{pct}");
+            assert!(m.finished > 0.0);
+        }
+    }
+}
+
+/// 五個種子、各 600 秒、三種流量：跑得完、同車道不重疊、沒有位置跳躍、沒有全場死結；記下有沒有觸發互等放行。
+#[test]
+fn 六岔路口各種子各流量跑得完不重疊() {
+    for control in [SixControl::Signal, SixControl::Roundabout] {
+        let (map, demand) = six_leg(control);
+        for pct in [0.5, 1.0, 1.3] {
+            for seed in 1..=5 {
+                let r = super::scan::scan_map(&map, &demand.scaled(pct), seed, 600.0);
+                let tag = format!("{control:?} ×{pct} 種子 {seed}");
+                assert!(r.overlaps.is_empty(), "{tag} 重疊 {:?}", r.overlaps);
+                assert!(r.jumps.is_empty(), "{tag} 跳躍 {:?}", r.jumps);
+                // 掃描的「60 秒沒有車離開」只在車多時代表死結；離峰時場內本來就只有一兩輛車、
+                // 等一個紅燈就超過 60 秒（種子 5 實際看過，是誤報），改用「絕大多數的車有跑完」判斷
+                if pct >= 1.0 {
+                    assert!(r.deadlock.is_empty(), "{tag} 死結 {:?}", r.deadlock);
+                }
+                let s = six_run(control, pct, seed, 600.0);
+                let m = s.metrics();
+                assert!(
+                    m.finished >= 0.8 * m.spawned,
+                    "{tag} 只通過 {}／{}",
+                    m.finished,
+                    m.spawned
+                );
+                // 互等放行：在這幾個流量下一律沒有觸發（觸發就要在畫面與文件標明）
+                assert_eq!(s.forced_released(), 0, "{tag} 觸發互等放行");
+                assert_eq!(s.metrics().red_entries, 0.0, "{tag} 闖紅燈");
+            }
+        }
+    }
+}
+
+/// 把 §13 的表印出來：`cargo test -p signalforge-shared lab::tests::six_table --release -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn six_table() {
+    for pct in [0.5, 1.0, 1.3] {
+        for control in [SixControl::Signal, SixControl::Roundabout] {
+            let (mut d, mut q, mut f, mut u, mut c, mut forced, mut risky) =
+                (0.0, 0.0, 0.0, 0.0, 0.0, 0, 0.0);
+            let mut ds = vec![];
+            for seed in 1..=5 {
+                let s = six_run(control, pct, seed, 600.0);
+                let m = s.metrics();
+                d += m.mean_delay_s / 5.0;
+                ds.push(m.mean_delay_s);
+                q += m.max_queue_veh / 5.0;
+                f += m.finished / 5.0;
+                u += m.unfinished / 5.0;
+                c += m.conflicts / 5.0;
+                risky += m.risky_gaps / 5.0;
+                forced += s.forced_released();
+            }
+            let sd = (ds.iter().map(|x| (x - d).powi(2)).sum::<f64>() / 4.0).sqrt();
+            println!(
+                "SIX x{pct} {control:?} 平均等待 {d:.1}（sd {sd:.1}）最長排隊 {q:.1} 通過 {f:.0} 未通過 {u:.0} 衝突 {c:.1} 危險空檔 {risky:.1} 放行 {forced} 逐種子 {ds:.1?}"
+            );
+        }
+    }
+}
+
+#[test]
+#[ignore]
+fn six_debug() {
+    for control in [SixControl::Signal, SixControl::Roundabout] {
+        let s = six_run(control, 0.5, 1, 600.0);
+        let m = s.metrics();
+        println!(
+            "DBG {control:?} L {:.1} T {:.1} R {:.1} stops {:.2} risky {} cyc {:.1}",
+            m.delay_left_s,
+            m.delay_through_s,
+            m.delay_right_s,
+            m.mean_stops,
+            m.risky_gaps,
+            m.avg_cycle_s
+        );
+    }
+    let (m, _) = six_leg(SixControl::Signal);
+    let net = super::net::Net::compile(&m).unwrap();
+    for (i, mv) in net
+        .moves
+        .iter()
+        .enumerate()
+        .filter(|(_, mv)| mv.in_arm == 0)
+    {
+        println!(
+            "MOVE {i} {}->{} {:?} len {:.1}",
+            mv.in_arm, mv.out_arm, mv.turn, mv.len
+        );
+        for c in &mv.confs {
+            let o = &net.moves[c.other];
+            println!(
+                "   conf with {}->{} {:?} at {:.1}/{:.1} {:?}",
+                o.in_arm, o.out_arm, o.turn, c.s_self, c.s_other, c.rel
+            );
+        }
+    }
+}
+
+#[test]
+#[ignore]
+fn six_sweep() {
+    for vph in [
+        80.0, 100.0, 120.0, 140.0, 160.0, 200.0, 250.0, 300.0, 350.0, 450.0, 600.0,
+    ] {
+        for control in [SixControl::Signal, SixControl::Roundabout] {
+            let (mut sp, mut fin, mut un, mut dl, mut cyc) = (0.0, 0.0, 0.0, 0.0, 0.0);
+            for seed in 1..=5 {
+                let m = six_run(control, vph / SIX_BASE_VPH, seed, 600.0).metrics();
+                sp += m.spawned / 5.0;
+                fin += m.finished / 5.0;
+                un += m.unfinished / 5.0;
+                dl += m.mean_delay_s / 5.0;
+                cyc += m.avg_cycle_s / 5.0;
+            }
+            println!(
+                "SWEEP {vph} {control:?} 產生 {sp:.0} 通過 {fin:.0} 未通過 {un:.0} 通過率 {:.2} 等待 {dl:.1} 週期 {cyc:.0}",
+                fin / sp
+            );
+        }
+    }
+}

@@ -246,9 +246,36 @@ fn node_geo(map: &LabMap, ni: usize) -> NodeGeo {
             .iter()
             .map(|a| (a.u, a.rin, a.lat, a.in_ext, a.out_ext_near))
             .collect();
+        // 全部來向兩兩平行或垂直（既有所有模板）：用下面的原算法，結果逐位不變。
+        // 只要有來向夾角不是 0／90／180 度（例如六岔路口每 60 度一條），改用斜交的算法。
+        let oblique = snap.iter().enumerate().any(|(i, x)| {
+            snap.iter().skip(i + 1).any(|y| {
+                let d = dot(x.0, y.0).abs();
+                d > 1e-6 && d < 1.0 - 1e-6
+            })
+        });
         for (ai, a) in arms.iter_mut().enumerate() {
             let mut dm: f64 = 0.0;
             for (bi, &(ub, rb, lb, ine, oute)) in snap.iter().enumerate() {
+                if oblique {
+                    if bi == ai {
+                        continue;
+                    }
+                    // 來向 a、b 夾角 θ：兩條路面朝向對方的外緣相交處，到路口中心的距離
+                    // d_a = (e_b + e_a·cosθ) / sinθ（θ = 90 度時就是 e_b）。夾角太小或接近對向的略過。
+                    let cos_t = dot(ub, a.u);
+                    let cross = a.u[0] * ub[1] - a.u[1] * ub[0];
+                    if cross.abs() < 0.17 {
+                        continue;
+                    }
+                    let (ea, eb) = if cross > 0.0 {
+                        (a.lat + a.in_ext, oute - lb)
+                    } else {
+                        (a.out_ext_near - a.lat, lb + ine)
+                    };
+                    dm = dm.max((eb + ea * cos_t) / cross.abs());
+                    continue;
+                }
                 if bi == ai || dot(ub, a.u).abs() > 0.5 {
                     continue;
                 }

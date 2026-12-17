@@ -22,7 +22,9 @@ mod raf;
 mod render;
 mod runner;
 mod runtime;
+mod six;
 mod sources;
+mod topics;
 mod wide;
 
 pub use page::LabPage;

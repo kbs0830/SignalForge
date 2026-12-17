@@ -23,6 +23,7 @@ pub mod map;
 pub mod metrics;
 pub mod micro;
 pub mod params;
+pub mod six;
 
 pub(crate) mod net;
 
