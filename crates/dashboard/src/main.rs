@@ -20,6 +20,7 @@ mod link_fmt;
 mod net;
 mod perf;
 mod scene;
+mod session;
 mod state;
 mod ui;
 mod viewctl;

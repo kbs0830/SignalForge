@@ -818,6 +818,7 @@ async fn me(
         "account": account,
         "blocked": role == Role::Operator && st.access.is_blocked(identity.label()),
         "locked": locked,
+        "local": matches!(identity, AdminIdentity::Local),
     })))
 }
 
@@ -1314,6 +1315,7 @@ mod tests {
             ),
             (Some("operator"), Some(OP_MAIL), Some(false), Some(false))
         );
+        assert_eq!(v["local"].as_bool(), Some(false));
         let (_, _, v) = call(&app, &site_owner(), "GET", "/api/admin/me", None).await;
         assert_eq!(
             (v["role"].as_str(), v["account"].as_str()),
@@ -1324,6 +1326,7 @@ mod tests {
             (v["role"].as_str(), v["account"].as_str()),
             (Some("owner"), Some("本機"))
         );
+        assert_eq!(v["local"].as_bool(), Some(true));
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

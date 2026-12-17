@@ -158,6 +158,7 @@ fn boot(rt: &RtRef, sig: Sig, refs: Refs) {
     start_frame_loop(rt.clone(), sig, refs);
     connect(rt.clone(), sig);
     refresh_experiments(sig);
+    crate::session::watch_session(sig);
 
     // 倒數用的時鐘
     set_interval(

@@ -15,7 +15,9 @@ use web_sys::{EventSource, MessageEvent};
 
 use crate::anim::wall_now;
 use crate::perf::ClockSample;
+use crate::session::{Session, parse_me};
 
+pub const API_ME: &str = "/api/admin/me";
 pub const API_STATE: &str = "/api/state";
 pub const API_STREAM: &str = "/api/stream";
 pub const API_HEALTH: &str = "/api/health";
@@ -67,6 +69,8 @@ pub struct CtlError {
     /// 429（冷卻或限流）時後端回的剩餘秒數。
     pub retry_after_s: Option<u32>,
     pub status: u16,
+    /// 後端的錯誤代碼（`blocked`、`locked`…）；本機錯誤與沒有代碼時是空字串。
+    pub code: String,
 }
 
 impl CtlError {
@@ -75,11 +79,17 @@ impl CtlError {
             message,
             retry_after_s: None,
             status: 0,
+            code: String::new(),
         }
     }
 }
 
+/// 登入後的控制請求都要帶的標頭（後端用來擋跨站請求）。
+const CSRF_HEADER: (&str, &str) = ("x-signalforge-admin", "1");
+
 /// 送出控制請求。成功回傳伺服器的訊息；失敗回傳後端的錯誤內容。
+/// `redirect: manual`：沒登入時 Cloudflare 會回 302 轉去別的網域，不跟著轉，
+/// 拿到 opaqueredirect（status 0）就當成登入已過期（對應 401）。
 async fn send_control(request: Result<Request, gloo_net::Error>) -> Result<ControlOk, CtlError> {
     let request = request.map_err(|e| CtlError::local(format!("無法建立請求：{e}")))?;
     let resp = request
@@ -87,6 +97,14 @@ async fn send_control(request: Result<Request, gloo_net::Error>) -> Result<Contr
         .await
         .map_err(|e| CtlError::local(format!("無法連線到控制器：{e}")))?;
     let status = resp.status();
+    if status == 0 {
+        return Err(CtlError {
+            message: "登入已過期，請重新登入".to_owned(),
+            retry_after_s: None,
+            status: 401,
+            code: "login_required".to_owned(),
+        });
+    }
     if resp.ok() {
         return resp
             .json::<ControlOk>()
@@ -99,11 +117,13 @@ async fn send_control(request: Result<Request, gloo_net::Error>) -> Result<Contr
             message: e.message,
             retry_after_s: e.retry_after_s,
             status,
+            code: e.error,
         },
         _ => CtlError {
             message: format!("操作失敗（HTTP {status}）"),
             retry_after_s: None,
             status,
+            code: String::new(),
         },
     })
 }
@@ -113,6 +133,9 @@ pub async fn post_json<B: Serialize>(path: &str, body: B) -> Result<ControlOk, C
     send_control(
         Request::post(path)
             .header("Accept", "application/json")
+            .header(CSRF_HEADER.0, CSRF_HEADER.1)
+            .cache(web_sys::RequestCache::NoStore)
+            .redirect(web_sys::RequestRedirect::Manual)
             .json(&body),
     )
     .await
@@ -123,9 +146,32 @@ pub async fn post_empty(path: &str) -> Result<ControlOk, CtlError> {
     send_control(
         Request::post(path)
             .header("Accept", "application/json")
+            .header(CSRF_HEADER.0, CSRF_HEADER.1)
+            .cache(web_sys::RequestCache::NoStore)
+            .redirect(web_sys::RequestRedirect::Manual)
             .build(),
     )
     .await
+}
+
+/// 查登入狀態。任何不是「200 且內容正確」的結果（轉址、404、網路錯誤、解析失敗）都是訪客。
+/// `redirect: manual`：正式站沒登入時會被轉去登入頁（別的網域），跟著轉會在主控台噴 CORS 錯誤。
+pub async fn fetch_me() -> Session {
+    let resp = Request::get(API_ME)
+        .cache(web_sys::RequestCache::NoStore)
+        .redirect(web_sys::RequestRedirect::Manual)
+        .header("Accept", "application/json")
+        .send()
+        .await;
+    let Ok(resp) = resp else {
+        return Session::GUEST;
+    };
+    let status = resp.status();
+    if status != 200 {
+        return Session::GUEST;
+    }
+    let text = resp.text().await.unwrap_or_default();
+    parse_me(status, &text)
 }
 
 // ---------------------------------------------------------------- SSE
