@@ -16,7 +16,8 @@
 - **儀表板的效能數字全部實測**（推播延遲、幀率、運算耗時），不可寫死。
 - **機密不進 repo、不經對話。** DTLS 金鑰、管理 token、Tunnel 憑證由使用者設在環境變數或 Cloudflare 後台。需要產生金鑰時寫到 `secrets/`（已 gitignore），不要印出內容。
 - **Pi 上的 FR24 雷達服務不可受影響。** 動 systemd 前先列服務清單、確認 UDP 5684 沒被占用；部署後確認雷達上傳沒中斷。
-- **`POST /api/experiments/run` 必須驗證或關閉**，其餘控制端點展示期間不驗 token，但要有每 IP 限流與 20 秒冷卻。
+- **`POST /api/experiments/run` 必須驗證或關閉。** 前台控制端點要登入才能用（2026-12-17 使用者改定，取代原本的「展示期間不驗 token」）：外部請求一律走 `/api/admin/control/*`（Cloudflare Access 驗證，每次操作記錄帳號），舊的 `/api/control/*` 只剩本機可用。20 秒冷卻照舊；限流在登入後改成每帳號計算。
+- **帳號不可出現在公開端點與公開頁面**（學校信箱等於學號）：`/api/state`、`/api/stream`、`/api/health`、首頁都不寫帳號，只有登入後的後台看得到。
 - 桌機上有 kbs0830 正式站在跑。Tunnel 另開獨立的，不要動正式站既有的 cloudflared 設定。
 
 ## 版本政策
