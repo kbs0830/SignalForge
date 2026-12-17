@@ -40,4 +40,4 @@ python3 tools/report/publish_downloads.py     # 複製兩份 PDF 並寫 manifest
 - 使用說明公開版：排除標題含「後台」「錄影」的章節（目前是第 4、5 節），章節重新編號；其餘章節裡提到後台的句子用 `build_guide.py` 的 `REWRITES` 改寫，表格第一欄以「後台」開頭的列整列拿掉；產出後用 `FORBID` 掃描，有殘留就中止。`USER-GUIDE.md` 增刪章節或加了提到後台的句子時，要同步檢查這兩處。
 - PDF 與 `manifest.json` 不進版控；`guide.html` 進版控。
 - 公開版 PDF 要過圖片文字辨識掃描：`python3 tools/report/ocr_scan.py <pdf>...`（tesseract eng+chi_tra，約 200 dpi，樣式同 `privacy_scan.py` 加本機電腦名稱與 .local／.lan／tailscale／ts.net；只印頁碼與種類，有命中結束碼 1，約 5 分鐘）。`publish_downloads.py` 複製前會自動跑，有命中就不複製。
-- 期末報告公開版不放 Raspberry Pi 實物照（在使用者家裡拍的）；圖號由程式計數，其餘圖自動接續。
+- 期末報告公開版保留 Raspberry Pi 機殼照（`docs/presentation/img/pi-case.jpg`，已去掉 EXIF、可公開）。看得到窗外的陽台天線照只在本機 `private/`，任何公開版都不可以用。

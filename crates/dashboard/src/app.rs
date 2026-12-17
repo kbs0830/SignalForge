@@ -136,6 +136,7 @@ fn LabClosed(checking: bool) -> impl IntoView {
                             "技術文件"
                             <span class="sr-only">"（另開新分頁）"</span>
                         </a>
+                        <a class="nav-link" href="/guide.html" target="_blank" rel="noopener">"使用說明"<span class="sr-only">"（另開新分頁）"</span></a>
                         <a class="nav-link" href="/slides/" target="_blank" rel="noopener">
                             "簡報"
                             <span class="sr-only">"（另開新分頁）"</span>

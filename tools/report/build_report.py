@@ -138,7 +138,7 @@ def build(out, pages=None, public=False):
     H2("3.3　Pi 與雷達共存")
     P(f"那台 Pi 本來就在家裡跑 FR24 的飛機雷達，所以我們的程式一定要輕，也不能影響雷達。simulator 是從 Windows 桌機直接交叉編譯成 aarch64 的 musl 靜態執行檔，大小 {d('pi.arch_otel_mb')} MB（最早的版本是 {d('pi.arch_mb')} MB，後來加了 OpenTelemetry 與 Pi 數值回報）。2026-12-16 換版後實測，連線中實體記憶體約 {d('bench.pi_rss_mb')} MB，CPU 約單核的 {d('bench.pi_cpu_pct')}%（1 倍速、30 秒平均）。systemd 設定了 Nice=10、CPUQuota=30%、LimitAS=128M。Pi 的核心沒有開 memory cgroup，MemoryMax 寫了不會生效，要開得改開機參數並重開機，會動到雷達，所以改用 LimitAS。部署前後 fr24feed 都是 connected。")
     pi = ROOT / "docs" / "presentation" / "img" / "pi-case.jpg"
-    if pi.exists() and not public:  # 實物照在使用者家裡拍的，公開版不放；圖號由 fig_n 計數，後面的圖自動接續
+    if pi.exists():  # pi-case.jpg 已去掉 EXIF、可公開；不公開的是 private/pi-antenna.jpg（報告沒有用）
         fig_n[0] += 1
         L.picture(doc, pi, 6.0)
         L.caption(doc, "圖", fig_n[0], "感知層使用的 Raspberry Pi 3B（黑色外殼，旁邊是雷達用的 RTL-SDR）")
