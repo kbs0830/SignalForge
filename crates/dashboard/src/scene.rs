@@ -1138,6 +1138,7 @@ impl Scene {
             // 要被往後搬到隊尾後面（它已經開到隊尾前面了）：搬過去的位置前後有別的連接段車就先不接，
             // 不然它會一下子冒到那台車的前面，那台車來不及煞
             if s_land - s_me > 1.0
+                && !force
                 && self.movers.iter().enumerate().any(|(k, o)| {
                     k != i
                         && matches!(o.mode, Mode::Transit { .. })

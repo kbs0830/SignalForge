@@ -467,13 +467,13 @@ pub const fn merge_taper_start_x(after: bool) -> f64 {
     EB_STOP - merge_len(after) + 30.0
 }
 
-/// 進連接段的軌跡接到連接段的哪一條車道（0＝最靠分向帶）。連接段 3 條車道到對岸路口接的是
-/// 左轉專用（0）與兩條直行（1、2），直行與下匝道左轉進來的車都接到直行車道（1、2），
-/// 不接進左轉專用車道：不然要直行的車會卡在左轉車的隊尾。
+/// 進連接段的軌跡接到連接段的哪一條車道（0＝最靠分向帶）。中正一路東行三條直行車道照原來的位置進連接段
+/// （0、1、2；多出來的車道不是直行）。下匝道直左進來的車接到內側直行車道（1），不擠進最左邊那一道。
+/// 不能全部擠進 1、2：三條車道的車流進兩條連接段車道，畫面上的連接段會塞，對岸路口的到達接不上。
 pub fn link_lane(arm: Arm, lane: usize) -> usize {
     match arm {
         Arm::OffRamp => 1,
-        _ => lane.clamp(1, 2),
+        _ => lane.min(2),
     }
 }
 
@@ -608,6 +608,10 @@ mod tests {
                 }
                 for (i, dests) in lane_dests(j, arm).iter().enumerate() {
                     let w_dests = lane_dests(Junction::W, local)[i];
+                    // E.Wb 第 4 車道是圖面上多出來的外側直行車道（W.Eb 同位置是右轉車道），去向沒有對應
+                    if (j, arm, i) == (Junction::E, Arm::Wb, 3) {
+                        continue;
+                    }
                     for d in *dests {
                         assert!(
                             w_dests.contains(&f.dest(*d)),

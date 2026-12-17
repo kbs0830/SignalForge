@@ -34,6 +34,8 @@ struct Backend {
     timeline: Option<[Vec<SignalState>; 2]>,
     /// 改善後的行人觸動：每一輪（84 秒）在平面側車道綠燈的前 12 秒暫停右轉，只給掃描矩陣用。
     ped: bool,
+    /// 測試用：後端其實沒有暫停右轉（照樣放行），但狀態說在暫停——逼畫面自己把車停在有人的斑馬線前。
+    leaky_hold: bool,
 }
 
 impl Backend {
@@ -52,6 +54,7 @@ impl Backend {
             reported: 0,
             timeline: None,
             ped: false,
+            leaky_hold: false,
         }
     }
 
@@ -71,6 +74,7 @@ impl Backend {
             reported: 0,
             timeline: None,
             ped: false,
+            leaky_hold: false,
         }
     }
 
@@ -184,7 +188,7 @@ impl Backend {
         let hold_left = self.ped_hold_left(t);
         let signals = Junction::ALL.map(|j| ReleaseSignal {
             release: release_moves(j, self.layout, &sigs[j.index()]),
-            ped_hold: j == Junction::W && hold_left > 0,
+            ped_hold: j == Junction::W && hold_left > 0 && !self.leaky_hold,
         });
         let out = self.sim.tick(&signals);
         self.seq += 1;
@@ -2259,7 +2263,7 @@ struct AmbStuckRun {
     max_appear_to_cross_s: f64,
     /// 救護車開過停止線後在路口裡（駛離狀態）連續待的最長秒數。
     max_depart_s: f64,
-    /// 行人在斑馬線上的期間，一般車（速度 > 3）離行人不到 9 px 的幀數（車穿過有人的斑馬線）。
+    /// 行人在斑馬線上的期間，一般車（速度 > 3）的中心點落在有人的斑馬線帶裡的幀數（車穿過有人的斑馬線）。
     ped_car_frames: usize,
     /// 行人走在斑馬線上的總幀數（分母，確認有測到行人）。
     ped_frames: usize,
@@ -2318,6 +2322,8 @@ struct AmbScan {
     random_amb: f64,
     /// 開啟改善後的行人觸動（右轉暫停）；現況的行人時相由號誌時間表（`with_ped_phases`）提供。
     ped: bool,
+    /// 測試用：後端沒有真的暫停右轉（見 `Backend::leaky_hold`）。
+    leaky_hold: bool,
 }
 
 impl AmbScan {
@@ -2337,6 +2343,7 @@ impl AmbScan {
             reset_at: None,
             random_amb: 0.0,
             ped: false,
+            leaky_hold: false,
         }
     }
 }
@@ -2394,6 +2401,7 @@ fn amb_stuck_run(p: &AmbScan) -> AmbStuckRun {
     let mut be = Backend::with(p.seed, p.scenario, p.layout, p.prio);
     be.sim = Interchange::new(cfg.clone(), p.seed, p.scenario);
     be.ped = p.ped;
+    be.leaky_hold = p.leaky_hold;
     if p.erratic {
         be.timeline = Some(with_ped_phases(
             erratic_timeline(p.seed, 8, 40, 2, p.total_s + p.warm_s + 10),
@@ -2517,14 +2525,10 @@ fn amb_stuck_run(p: &AmbScan) -> AmbStuckRun {
             }
             if !s.peds.is_empty() {
                 out.ped_frames += 1;
-                let hit = s.peds.iter().any(|pd| {
-                    let (px, py) = (
-                        pd.from.0 + (pd.to.0 - pd.from.0) * pd.t,
-                        pd.from.1 + (pd.to.1 - pd.from.1) * pd.t,
-                    );
-                    s.movers
-                        .iter()
-                        .any(|m| !m.amb && m.v > 3.0 && (m.x - px).hypot(m.y - py) < 9.0)
+                // 有人的斑馬線帶（本地座標，西側路口）：車的中心點在帶子裡（外擴 4 px）而且在動，就算穿過
+                let bands = s.active_bands();
+                let hit = s.movers.iter().any(|m| {
+                    !m.amb && m.v > 3.0 && bands.iter().any(|b| b.contains(m.x, m.y, 4.0))
                 });
                 out.ped_car_frames += usize::from(hit);
             }
@@ -3142,4 +3146,25 @@ fn 救護車與側向待放行車不互等() {
     let nets = r.stats.amb_pushed + r.stats.resid_forced + r.stats.amb_faded + r.stats.stuck_faded;
     assert_eq!(nets, 0, "保險機制被觸發：還有互等 {:?}", r.worst);
     assert!(r.max_residual_s < 20.0, "殘留 {:.0} 秒", r.max_residual_s);
+}
+
+/// 後端沒有擋右轉、但行人已經在斑馬線上時，畫面上的車自己要停在線前或斑馬線前、行人也不下去：
+/// 沒有這層防護就會有車穿過有人的斑馬線（關掉 `active_bands` 的停車牆與行人等待，這個測試會失敗）。
+#[test]
+fn 行人過街_後端沒擋時畫面自己讓車停下() {
+    let mut hits = 0;
+    let mut frames = 0;
+    for seed in [3, 5, 7] {
+        let p = AmbScan {
+            total_s: 300,
+            ped: true,
+            leaky_hold: true,
+            ..AmbScan::base(seed, Layout::After, 1.0)
+        };
+        let r = amb_stuck_run(&p);
+        hits += r.ped_car_frames;
+        frames += r.ped_frames;
+    }
+    assert!(frames > 0, "沒有行人，測不到");
+    assert_eq!(hits, 0, "{frames} 幀有行人，其中 {hits} 幀有車穿過斑馬線");
 }
