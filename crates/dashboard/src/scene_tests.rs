@@ -2264,6 +2264,9 @@ struct AmbStuckRun {
     max_one_lane_excess: usize,
     /// 沒被停止線的牆擋著、卻靜止超過 20 秒的線前駛離車數的最大值（互等、卡住的徵兆）。
     max_idle_pre: usize,
+    /// 同一去向可用車道之間的排隊數最大差：後端的（各車道排隊數）與畫面的（各車道車數）。尖峰、每秒取樣取最大。
+    max_lane_gap_backend: u32,
+    max_lane_gap_screen: u32,
     /// 每幀（`Scene::advance`）耗時的最大值（毫秒）。發行版才有意義。
     max_frame_ms: f64,
     /// 保險機制觸發次數與其他累計（見 `Stats`）。
@@ -2324,6 +2327,38 @@ fn lane_load(s: &Scene, st: &LiveState) -> (usize, usize, usize) {
         one = one.max(over);
     }
     (cars, tot, one)
+}
+
+/// 同一個去向可以走好幾條車道（去向清單相同）時，這些車道之間排隊數的最大差：回傳 (後端, 畫面)；門檻 `SCAN_LANE_GAP_MAX`。
+/// 每個路口、來向、去向各算一組：可用車道 ＝ 車道表裡去向清單含這個去向的車道。
+fn lane_gap(s: &Scene, st: &LiveState) -> (u32, u32) {
+    let (mut gb, mut gs) = (0u32, 0u32);
+    for j in Junction::ALL {
+        for a in &st.intersection(j).arms {
+            let tbl = signalforge_shared::geo::lane_dests(j, a.arm);
+            for dest in [Dest::East, Dest::West, Dest::Surface, Dest::OnRamp] {
+                let lanes: Vec<usize> = (0..tbl.len())
+                    .filter(|&l| tbl[l].contains(&dest) && l < a.lanes.len())
+                    .collect();
+                // 只比去向清單相同的車道：混合車道的隊伍長短取決於別的去向的需求，不是選車道造成的
+                if lanes.len() < 2 || lanes.iter().any(|&l| tbl[l] != tbl[lanes[0]]) {
+                    continue;
+                }
+                let back: Vec<u32> = lanes.iter().map(|&l| a.lanes[l].queue).collect();
+                let d = back.iter().max().unwrap_or(&0) - back.iter().min().unwrap_or(&0);
+                gb = gb.max(d);
+                let scr: Vec<u32> = lanes
+                    .iter()
+                    .filter_map(|&l| s.lane_ix(j, a.arm, l))
+                    .map(|ix| s.lanes[ix].cars.len() as u32)
+                    .collect();
+                if scr.len() == lanes.len() {
+                    gs = gs.max(scr.iter().max().unwrap_or(&0) - scr.iter().min().unwrap_or(&0));
+                }
+            }
+        }
+    }
+    (gb, gs)
 }
 
 fn in_world_box(c: &Car) -> bool {
@@ -2530,6 +2565,9 @@ fn amb_stuck_run(p: &AmbScan) -> AmbStuckRun {
                 })
                 .count();
             out.max_idle_pre = out.max_idle_pre.max(idle);
+            let (gb, gs) = lane_gap(&s, &st);
+            out.max_lane_gap_backend = out.max_lane_gap_backend.max(gb);
+            out.max_lane_gap_screen = out.max_lane_gap_screen.max(gs);
             let (cars, tot, one) = lane_load(&s, &st);
             out.max_cars = out.max_cars.max(cars);
             out.max_lane_excess = out.max_lane_excess.max(tot);
@@ -3030,6 +3068,7 @@ fn 異常計數矩陣() {
                     let (mut iw, mut ino) = (0.0f64, 0.0f64);
                     let (mut mcars, mut mexc, mut mone, mut mms) = (0usize, 0usize, 0usize, 0.0f64);
                     let mut midle = 0usize;
+                    let (mut gapb, mut gaps) = (0u32, 0u32);
                     let mut st = Stats::default();
                     for seed in 0..seeds {
                         let sd = 100 + seed;
@@ -3064,6 +3103,8 @@ fn 異常計數矩陣() {
                         mexc = mexc.max(a.max_lane_excess);
                         mone = mone.max(a.max_one_lane_excess);
                         midle = midle.max(a.max_idle_pre);
+                        gapb = gapb.max(a.max_lane_gap_backend);
+                        gaps = gaps.max(a.max_lane_gap_screen);
                         mms = mms.max(a.max_frame_ms);
                         if p.reset_at.is_some() {
                             rst_a += a.after_reset_ambs;
@@ -3113,12 +3154,13 @@ fn 異常計數矩陣() {
                         || mcars > SCAN_CARS_MAX
                         || mms > SCAN_FRAME_MS_MAX
                         || midle > SCAN_IDLE_PRE_MAX
+                        || gapb > SCAN_LANE_GAP_MAX
                         || st.capped > SCAN_CAPPED_MAX * seeds
                         || pc > 0
                         || lm > 0;
                     bad_cells += usize::from(bad);
                     eprintln!(
-                        "MX {}{:?} {} {:?} {k}x | 紅燈越線{rl} 紅燈進框{rb} 重疊{ov:.1}s 瞬移{tp} 路口卡{stuck:.0}s | 方框靜止{bs:.1}s 殘留{rs_:.0}s 框內車靜止{cs:.0}s 救護重疊{aov} | 行人{pf}幀 車穿斑馬線{pc}幀 燈色不符{lm} | 他向停等 有救護{iw:.0}s 無救護{ino:.0}s | 救護: 線前非綠{ng:.0}s 出現到過線{a2c:.0}s 路口內{dep:.0}s 讓救護車等待{:.0}s(同車道{:.0}s) | 保險: 推進{} 殘留強制{} 救護淡出{} 車淡出{} | 丟棄{} 逾時{} 車數差{cd} 重置殘留{rst_a}+{rst_m} | 畫面車數最大{mcars} 與後端差最大{mexc}(單道{mone}) 線前靜止無牆{midle} 每幀最大{mms:.1}ms 防線淡出{}",
+                        "MX {}{:?} {} {:?} {k}x | 紅燈越線{rl} 紅燈進框{rb} 重疊{ov:.1}s 瞬移{tp} 路口卡{stuck:.0}s | 方框靜止{bs:.1}s 殘留{rs_:.0}s 框內車靜止{cs:.0}s 救護重疊{aov} | 行人{pf}幀 車穿斑馬線{pc}幀 燈色不符{lm} | 他向停等 有救護{iw:.0}s 無救護{ino:.0}s | 救護: 線前非綠{ng:.0}s 出現到過線{a2c:.0}s 路口內{dep:.0}s 讓救護車等待{:.0}s(同車道{:.0}s) | 保險: 推進{} 殘留強制{} 救護淡出{} 車淡出{} | 丟棄{} 逾時{} 車數差{cd} 重置殘留{rst_a}+{rst_m} | 畫面車數最大{mcars} 與後端差最大{mexc}(單道{mone}) 線前靜止無牆{midle} 同去向車道排隊差 後端{gapb} 畫面{gaps} 每幀最大{mms:.1}ms 防線淡出{}",
                         if bad { "異常 " } else { "" },
                         layout,
                         if smart { "智慧樣" } else { "固定樣" },
@@ -3185,6 +3227,10 @@ const SCAN_CARS_MAX: usize = 300;
 const SCAN_IDLE_PRE_MAX: usize = 40;
 const SCAN_CAPPED_MAX: u64 = 100;
 const SCAN_FRAME_MS_MAX: f64 = 16.0;
+/// 同一去向可用車道（去向清單相同）之間排隊數最大差的門檻：3 台，只套用在後端數字
+/// （shared 的「同去向車道排隊差不超過三台」逐路口驗證）。畫面那欄只印出、不判定：畫面車數含還在
+/// 駛向隊尾與剛放行的車，瞬間會比後端多 3～6 台（實測 4–8），不是選車道造成的。
+const SCAN_LANE_GAP_MAX: u32 = 3;
 
 /// 矩陣每格（300 模擬秒）可以接受的「畫面略過的放行數」。後端的救護車會插到車道隊首（`push_front`），
 /// 畫面上的車序來不及跟著重排，隨機救護車的壓力情境下每格有幾台略過；沒有救護車的長跑測試要求 0。
