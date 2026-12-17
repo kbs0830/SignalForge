@@ -34,30 +34,29 @@
       <text x="275" y="652" font-size="36" text-anchor="middle" style="fill:#114B9B">往武營路、三多路</text>
       <text x="590" y="500" font-size="36" text-anchor="middle" style="fill:#fff" font-weight="700">上國道</text>
     </g>
-    <g id="ov-paths">
-      <line x1="190" y1="110" x2="190" y2="290" stroke="#0A6B4A" stroke-width="24" stroke-dasharray="28 14" opacity=".32"/>
-      <line x1="300" y1="110" x2="300" y2="290" stroke="#C4161C" stroke-width="24" stroke-dasharray="28 14" opacity=".32"/>
-      <path d="M190 290 L190 310 C190 420 250 495 380 495 L512 495" fill="none" stroke="#0A6B4A" stroke-width="12" stroke-linecap="round" marker-end="url(#ar-green)"/>
-      <path d="M300 290 L300 330 C300 405 270 445 200 445 L48 445" fill="none" stroke="#C4161C" stroke-width="12" stroke-linecap="round" marker-end="url(#ar-red)"/>
-      <path d="M360 110 L360 590" fill="none" stroke="#114B9B" stroke-width="12" stroke-linecap="round" marker-end="url(#ar-blue)"/>
-    </g>
     <g id="ov-before">
-      <use href="#ov-paths"/>
-      <circle cx="252" cy="438" r="36" fill="none" stroke="#C4161C" stroke-width="7"/>
-      <line x1="216" y1="408" x2="132" y2="372" stroke="#C4161C" stroke-width="5"/>
-      <text x="132" y="372" font-size="40" font-weight="800" text-anchor="end" style="fill:#C4161C">交織</text>
+      <rect x="277" y="300" width="121" height="118" fill="#0A6B4A" opacity=".2"/>
+      <rect x="277" y="62" width="121" height="238" fill="#C4161C" opacity=".2"/>
+      <line x1="262" y1="300" x2="412" y2="300" stroke="#24272B" stroke-width="5" stroke-dasharray="12 8"/>
+      <text x="337" y="352" font-size="32" font-weight="800" text-anchor="middle" style="fill:#0A6B4A">停等區</text>
+      <text x="337" y="394" font-size="32" font-weight="800" text-anchor="middle" style="fill:#0A6B4A">9 台</text>
+      <path d="M337 290 L337 96" fill="none" stroke="#C4161C" stroke-width="10" stroke-linecap="round" marker-end="url(#ar-red)"/>
+      <text x="337" y="170" font-size="40" font-weight="800" text-anchor="middle" style="fill:#C4161C" stroke="#F3F4F2" stroke-width="8" paint-order="stroke">回堵到</text>
+      <text x="337" y="218" font-size="40" font-weight="800" text-anchor="middle" style="fill:#C4161C" stroke="#F3F4F2" stroke-width="8" paint-order="stroke">國道</text>
     </g>
     <g id="ov-after">
-      <rect x="262" y="120" width="26" height="300" fill="url(#hatch)" stroke="#7B8189" stroke-width="3"/>
-      <text x="275" y="108" font-size="30" text-anchor="middle" font-weight="700" style="fill:#5A6068">分隔島</text>
-      <use href="#ov-paths"/>
-      <text x="132" y="372" font-size="40" font-weight="800" text-anchor="end" style="fill:#0A6B4A">交織 0</text>
+      <rect x="277" y="180" width="121" height="238" fill="#0A6B4A" opacity=".2"/>
+      <line x1="262" y1="180" x2="412" y2="180" stroke="#24272B" stroke-width="5" stroke-dasharray="12 8"/>
+      <text x="337" y="262" font-size="32" font-weight="800" text-anchor="middle" style="fill:#0A6B4A">停等區</text>
+      <text x="337" y="304" font-size="32" font-weight="800" text-anchor="middle" style="fill:#0A6B4A">18 台</text>
+      <path d="M300 330 C300 405 270 445 200 445 L48 445" fill="none" stroke="#0A6B4A" stroke-width="12" stroke-linecap="round" marker-end="url(#ar-green)"/>
+      <text x="8" y="352" font-size="30" font-weight="800" style="fill:#0A6B4A">右轉專用道</text>
+      <text x="8" y="390" font-size="30" font-weight="800" style="fill:#0A6B4A">＋右轉箭頭</text>
     </g>
   </defs>
 </svg>
 <div id="viewport">
 <div id="stage">
-
 <section class="slide cover">
   <nav class="nav" aria-label="頁面"><a href="/">即時路況</a><a href="/#/lab">路口實驗室</a><a href="/docs.html">技術文件</a><a href="/guide.html">使用說明</a><a href="/slides/" aria-current="page">簡報</a></nav>
   <div class="ttl"><h1>SignalForge</h1><h1>訊號鍛造場</h1><div class="sub">邊緣運算智慧號誌系統</div></div>
@@ -66,14 +65,14 @@
     <p><b>場景：高雄中正路交流道</b>　全棧 Rust　網址 traffic.kbs0830.com</p>
     <p>國立高雄科技大學 智慧商務系　智聯網系統設計與應用實務　期末報告　2026-12-22</p>
     <div class="names">
-      <div>林家羽<span>簡報與示範影片</span></div>
-      <div>趙文瀠<span>簡報與示範影片</span></div>
-      <div>游騰毅<span>運算層、除錯與攻擊測試</span></div>
-      <div>甘博允<span>感知層</span></div>
-      <div>李秉威<span>系統統整</span></div>
+      <div>李秉威<span>專案統籌、<br>基礎設施與實驗</span></div>
+      <div>甘博允<span>感知層與<br>裝置通訊</span></div>
+      <div>游騰毅<span>運算層、後端<br>與資安測試</span></div>
+      <div>趙文瀠<span>主題構想、<br>前端設計與成果呈現</span></div>
+      <div>林家羽<span>主題構想、<br>前端設計與成果呈現</span></div>
     </div>
   </div>
-  <div class="ft"><span></span><span class="spk">講者 林家羽<span class="pg"></span></span></div>
+  <div class="ft"><span></span><span class="spk">講者 李秉威<span class="pg"></span></span></div>
   <aside class="notes"><ul>
     <li>題目 SignalForge，用 Rust 從頭寫到尾的智慧紅綠燈</li>
     <li>今天的場景是高雄的中正路交流道</li>
@@ -81,21 +80,20 @@
   </ul></aside>
 </section>
 <section class="slide L-all">
-  <div class="hd"><div class="chip"><i class="s on"></i><i class="n on"></i><i class="a on"></i><b>感知層、網路層、應用層</b></div><h1>問題：兩股車流在路口前交織</h1></div>
+  <div class="hd"><div class="chip"><i class="s on"></i><i class="n on"></i><i class="a on"></i><b>感知層、網路層、應用層</b></div><h1>問題：下匝道排隊回堵到國道主線</h1></div>
   <div class="main">
 <div class="row" style="gap:56px">
   <div><svg width="800" height="660" viewBox="0 0 800 660" role="img" style="overflow:hidden"><use href="#map-base"/><use href="#ov-before"/></svg></div>
   <div class="col gap32 grow" style="padding-top:8px">
+    <div class="stat"><div class="n" style="color:var(--bad);font-size:92px">9<small>台</small></div><div class="t" style="font-size:40px;color:var(--ink)">下匝道的停等區，每車道（假設值）</div></div>
     <div class="stat"><div class="n" style="color:var(--bad);font-size:92px">60<small>%</small></div><div class="t" style="font-size:40px;color:var(--ink)">下匝道的車，要右轉進中正一路</div></div>
-    <div class="stat"><div class="n" style="color:var(--good);font-size:92px">75<small>%</small></div><div class="t" style="font-size:40px;color:var(--ink)">平面側車道的車，要左偏上國道</div></div>
-    <div class="say"><b>交織</b>：兩股車流在短距離內互相穿過。</div>
-    <p class="sm">交通局的改善：分隔島、分流時相、加長匯入段</p>
+    <div class="say"><b>回堵</b>：下匝道排隊超過停等區，車就停到國道主線上。</div>
+    <p class="sm">現況四個時相分開放行，一圈 121 秒</p>
   </div>
-</div><div class="src">示意圖自行繪製，參考高雄市政府交通局中正路交流道改善構想。比例取自公開說明，不是我們現場量測。</div></div>
-  <div class="ft"><span>SignalForge 訊號鍛造場</span><span class="spk">講者 林家羽<span class="pg"></span></span></div>
-  <aside class="notes"><ul><li>先講路口：中山高是南北向高架，中正一路從底下東西向穿過</li><li>西側路口：下匝道約六成右轉中正一路，平面側車道約七成五要左偏上國道，兩股車流交織</li><li>交通局構想：分隔島、分流時相、行人觸動號誌、加長匯入段，兩個路口要協調</li><li>強調：我們沒有現場量車，比例照公開說明，車流參數是假設值</li></ul></aside>
-</section>
-<section class="slide L-all">
+</div><div class="src">示意圖自行繪製，參考高雄市政府交通局中正路交流道改善構想。時相順序來自組員現場觀察，不是官方時制計畫；停等區 9 台是假設值。</div></div>
+  <div class="ft"><span>SignalForge 訊號鍛造場</span><span class="spk">講者 李秉威<span class="pg"></span></span></div>
+  <aside class="notes"><ul><li>先講路口：中山高是南北向高架，中正一路從底下東西向穿過</li><li>西側路口現況四個時相分開放行，順序是平面側車道、下匝道、中正一路直行、左轉專用，固定配時一圈 121 秒。順序來自組員的現場觀察，不是交通局的時制計畫</li><li>問題：下匝道約六成的車要右轉進中正一路，匯入的停等區很短，每車道只放得下 9 台（假設值）。排隊超過停等區就回堵到國道主線，我們把這個累計秒數叫匝道回堵秒數</li><li>智慧號誌要解決的就是這件事。交通局的構想（右轉專用道、右轉箭頭、加長停等區）我們放在改善後的配置裡比較</li><li>強調：我們沒有現場量車，比例照公開說明，車流參數與停等區台數都是假設值；停等區只影響回堵這個指標，不影響車怎麼走</li></ul></aside>
+</section><section class="slide L-all">
   <div class="hd"><div class="chip"><i class="s on"></i><i class="n on"></i><i class="a on"></i><b>感知層、網路層、應用層</b></div><h1>三層架構，網路層是主軸</h1></div>
   <div class="main">
 <svg width="1728" height="290" viewBox="0 0 1728 290" role="img">
@@ -136,18 +134,18 @@
   <div class="card" style="flex:2.4;--cc:var(--net)"><h3 style="color:var(--net);font-size:48px">網路層：這次的主軸</h3><p>三段通訊：<b>1</b> CoAP over DTLS 1.3，<b>2</b> HTTP/3 加 SSE，<b>3</b> Tunnel 走 QUIC</p></div>
   <div class="card" style="flex:1.4;--cc:var(--app)"><h3 style="color:var(--app);font-size:48px">應用層</h3><p>號誌邏輯與儀表板</p></div>
 </div></div>
-  <div class="ft"><span>SignalForge 訊號鍛造場</span><span class="spk">講者 林家羽<span class="pg"></span></span></div>
+  <div class="ft"><span>SignalForge 訊號鍛造場</span><span class="spk">講者 李秉威<span class="pg"></span></span></div>
   <aside class="notes"><ul><li>課程把物聯網分成感知層、網路層、應用層，要求以網路層為主軸</li><li>感知層是 Pi，應用層是桌機的號誌邏輯加瀏覽器儀表板</li><li>中間三段通訊：1 Pi 到桌機，2 瀏覽器到邊緣，3 桌機到邊緣（Tunnel）</li><li>後面的頁會一段一段講</li></ul></aside>
 </section>
 <section class="slide L-all">
   <div class="hd"><div class="chip"><i class="s on"></i><i class="n on"></i><i class="a on"></i><b>感知層、網路層、應用層</b></div><h1>八項特色，加兩條死規定</h1></div>
   <div class="main">
-<div style="display:grid;grid-template-columns:repeat(4,1fr);gap:24px"><div class="card"><h3 style="font-size:42px">全棧 Rust</h3><p style="font-size:36px">Pi、桌機、瀏覽器同一份型別</p></div><div class="card"><h3 style="font-size:42px">三層分工</h3><p style="font-size:36px">感知、網路、應用各管各的</p></div><div class="card"><h3 style="font-size:42px">CoAP over DTLS 1.3 加 CBOR</h3><p style="font-size:36px">輕量一問一答，加密，精簡編碼</p></div><div class="card"><h3 style="font-size:42px">HTTP/3 加 QUIC</h3><p style="font-size:36px">跑在 UDP 上的新網頁協定</p></div><div class="card"><h3 style="font-size:42px">SSE 即時推播</h3><p style="font-size:36px">伺服器單向推給瀏覽器</p></div><div class="card"><h3 style="font-size:42px">動態配時</h3><p style="font-size:36px">看排隊長度決定綠燈</p></div><div class="card"><h3 style="font-size:42px">救護車優先</h3><p style="font-size:36px">先黃燈、全紅，再給綠燈</p></div><div class="card"><h3 style="font-size:42px">實驗可重現</h3><p style="font-size:36px">同一顆種子，結果一樣</p></div></div>
+<div style="display:grid;grid-template-columns:repeat(4,1fr);gap:24px"><div class="card"><h3 style="font-size:42px">全棧 Rust</h3><p style="font-size:36px">Pi、桌機、瀏覽器同一份型別</p></div><div class="card"><h3 style="font-size:42px">三層分工</h3><p style="font-size:36px">感知、網路、應用各管各的</p></div><div class="card"><h3 style="font-size:42px">CoAP over DTLS 1.3 加 CBOR</h3><p style="font-size:36px">輕量一問一答，加密，精簡編碼</p></div><div class="card"><h3 style="font-size:42px">HTTP/3 加 QUIC</h3><p style="font-size:36px">跑在 UDP 上的新網頁協定</p></div><div class="card"><h3 style="font-size:42px">SSE 即時推播</h3><p style="font-size:36px">伺服器單向推給瀏覽器</p></div><div class="card"><h3 style="font-size:42px">動態配時</h3><p style="font-size:36px">看排隊決定綠燈，匝道快滿先放</p></div><div class="card"><h3 style="font-size:42px">救護車優先</h3><p style="font-size:36px">先黃燈、全紅，再給綠燈</p></div><div class="card"><h3 style="font-size:42px">實驗可重現</h3><p style="font-size:36px">同一顆種子，結果一樣</p></div></div>
 <div class="row" style="margin-top:28px;gap:24px">
   <div class="card grow" style="--cc:var(--bad)"><h3 style="color:var(--bad)">規格寫死的限制</h3><p>不用 WebSocket，不用 MQTT。DTLS 不降級，做不到就回報。</p></div>
 </div></div>
-  <div class="ft"><span>SignalForge 訊號鍛造場</span><span class="spk">講者 林家羽<span class="pg"></span></span></div>
-  <aside class="notes"><ul><li>八項特色：Rust 全棧、三層分工、CoAP+DTLS 1.3+CBOR、HTTP/3+QUIC、SSE、動態配時、救護車優先、實驗可重現</li><li>兩條死規定：禁用 WebSocket 與 MQTT，DTLS 不降級（不會偷偷退回明文）</li><li>這兩條是規格明定，後面的網路層就是照這個選的</li></ul></aside>
+  <div class="ft"><span>SignalForge 訊號鍛造場</span><span class="spk">講者 李秉威<span class="pg"></span></span></div>
+  <aside class="notes"><ul><li>八項特色：Rust 全棧、三層分工、CoAP+DTLS 1.3+CBOR、HTTP/3+QUIC、SSE、動態配時（含下匝道回堵保護）、救護車優先、實驗可重現</li><li>前台操作要登入（限高科大帳號），每次操作記錄帳號，後面維運那頁再講</li><li>兩條死規定：禁用 WebSocket 與 MQTT，DTLS 不降級（不會偷偷退回明文）</li><li>這兩條是規格明定，後面的網路層就是照這個選的</li></ul></aside>
 </section>
 <section class="slide L-sense">
   <div class="hd"><div class="chip"><i class="s on"></i><i class="n"></i><i class="a"></i><b>感知層</b></div><h1>感知層：Raspberry Pi 當路口</h1></div>
@@ -171,7 +169,7 @@
   </div>
 </div><div class="src">資料：專案進度紀錄（2026-12-15 Pi 實機量測），到達率為模型假設值</div></div>
   <div class="ft"><span>SignalForge 訊號鍛造場</span><span class="spk">講者 甘博允<span class="pg"></span></span></div>
-  <aside class="notes"><ul><li>Pi 3 Model B，64 位元 Debian 12，家裡本來就在跑 FR24 雷達，所以程式要輕</li><li>在 Windows 桌機直接交叉編譯成 aarch64 靜態執行檔，4.36 MB</li><li>12-16 換版後實測：連線時記憶體 3.0 MB，CPU 單核的 0.13%（1 倍速、30 秒平均）；較早的版本是 2.6 MB、2.2 MB、0.1 到 0.4%</li><li>Pi 核心沒開 memory cgroup，MemoryMax 不生效，改用 LimitAS（要開得改開機參數，會動到雷達）</li><li>車流參數是假設值：下匝道尖峰每車道 0.0938 輛/秒，平面側車道 0.0782，其餘見資料；到達率本來就是依尖峰現況關鍵車道 v/c 1.0 到 1.15 反推的，加了左轉專用時相、週期變長後，同一個定法乘 68/87 重新推導，不是現場調查值</li><li>新版 simulator 4.36 MB 還沒部署到 Pi</li></ul></aside>
+  <aside class="notes"><ul><li>Pi 3 Model B，64 位元 Debian 12，家裡本來就在跑 FR24 雷達，所以程式要輕</li><li>在 Windows 桌機直接交叉編譯成 aarch64 靜態執行檔，4.36 MB</li><li>12-16 換版後實測：連線時記憶體 3.0 MB，CPU 單核的 0.13%（1 倍速、30 秒平均）；較早的版本是 2.6 MB、2.2 MB、0.1 到 0.4%。這幾個 Pi 數字是 12-16 量的，12-17 的新模型沒有重量</li><li>Pi 核心沒開 memory cgroup，MemoryMax 不生效，改用 LimitAS（要開得改開機參數，會動到雷達）</li><li>模擬內容：兩個路口共 6 個進入點，每秒用 Poisson 抽車輛到達；救護車從路線起點開進來。到達率與轉向比例都是假設值，不是現場調查值，細節看技術文件第 09 節</li></ul></aside>
 </section>
 <section class="slide L-net">
   <div class="hd"><div class="chip"><i class="s"></i><i class="n on"></i><i class="a"></i><b>網路層（本次報告的主軸）</b></div><h1>網路層：三段通訊，三套協定</h1></div>
@@ -295,12 +293,12 @@
     <li>三種事件：state、event、health</li>
     <li>每 15 秒送 ping，防止連線被切掉</li>
     <li>標頭加 no-transform，防止被緩衝</li>
-    <li>控制有 IP 限流和 20 秒冷卻</li>
+    <li>控制要先登入，另有 20 秒冷卻</li>
   </ul>
-  <div class="card"><div class="stat"><div class="n" style="color:var(--net);font-size:80px">10 成功，10 被擋</div><div class="t">外部網址同時送 20 個控制請求的實測</div></div></div>
-</div></div><div class="src">資料：技術文件頁第 04、05 節（外網實測）</div></div>
-  <div class="ft"><span>SignalForge 訊號鍛造場</span><span class="spk">講者 李秉威<span class="pg"></span></span></div>
-  <aside class="notes"><ul><li>瀏覽器連 /api/stream，三種具名事件 state、event、health，每 15 秒 ping</li><li>回應標頭 Cache-Control: no-cache, no-transform，防止中間層緩衝</li><li>按救護車、切情境是 HTTP POST。網址公開，所以 controller 自己做每 IP 限流與 20 秒全站冷卻，不靠 Cloudflare 方案</li><li>外部網址同時送 20 個請求，10 個成功 10 個被擋</li></ul></aside>
+  <div class="card"><div class="stat"><div class="n" style="color:var(--net);font-size:80px">401</div><div class="t">外部網址沒登入就送控制請求，一律被擋（單元測試涵蓋）</div></div></div>
+</div></div><div class="src">資料：技術文件頁第 05、10 節。登入後的操作走 /api/admin/control/*，舊的公開路徑只剩本機可用</div></div>
+  <div class="ft"><span>SignalForge 訊號鍛造場</span><span class="spk">講者 游騰毅<span class="pg"></span></span></div>
+  <aside class="notes"><ul><li>瀏覽器連 /api/stream，三種具名事件 state、event、health，每 15 秒 ping</li><li>回應標頭 Cache-Control: no-cache, no-transform，防止中間層緩衝</li><li>按救護車、切情境是 HTTP POST。現在要先登入（Cloudflare Access，限高科大帳號）：外部網址沒登入就送 /api/control/* 會回 401，舊路徑只剩本機可用，登入後的操作走 /api/admin/control/*，每次操作記錄帳號，登入後仍有 20 秒全站冷卻與前台鎖定</li><li>12-15 那次「外部網址同時送 20 個請求，10 個成功 10 個被擋」是登入制之前量的，現在不再拿來當數字，也沒有重量</li></ul></aside>
 </section>
 <section class="slide L-net">
   <div class="hd"><div class="chip"><i class="s"></i><i class="n on"></i><i class="a"></i><b>網路層（本次報告的主軸）</b></div><h1>網路層 3：Tunnel 與 HTTP/3</h1></div>
@@ -376,42 +374,40 @@
     Ambulance { phase },
 }  <span class="c">// 簡化示意，match 少處理一種就編不過</span></div>
 <div class="card" style="--cc:var(--app)"><p style="font-size:38px"><b>綠燈秒數</b> = 10 + 關鍵車道台數 × 2<br>夾在 10 到 60 秒之間</p></div>
-<ul class="list sm" style="font-size:34px">
+<ul class="list sm" style="font-size:31px">
   <li>關鍵車道：該時相裡排最長的那條</li>
-  <li>沒有需求的時相整個跳過（例如沒人左轉）</li>
-  <li>車走完就提早換燈，倒數寫「最多」</li>
-  <li>連接段快塞滿，就不再放車進去</li>
+  <li>沒有需求的時相整個跳過，車走完就提早換燈</li>
+  <li><b>匝道保護</b>：下匝道排隊達停等區 70% 先放行</li>
 </ul></div></div><div class="src">資料：專案進度紀錄第 9.3 節（多時相與兩路口協調）</div></div>
   <div class="ft"><span>SignalForge 訊號鍛造場</span><span class="spk">講者 游騰毅<span class="pg"></span></span></div>
-  <aside class="notes"><ul><li>號誌狀態是 Rust enum 加 match，少寫任何一種狀態就編譯不過</li><li>狀態機由單一 Tokio task 擁有，外面的指令用 channel 送進來</li><li>配時：綠燈 = 10 + 關鍵車道排隊台數 × 2，夾在 10 到上限 60 秒（實驗用設定值）</li><li>兩個路口各一台狀態機，放行單位是動線（來向到去向）：改善前 3 時相（含左轉專用），改善後 4 時相。需求為 0 的時相整個跳過，例如沒人要左轉就不給左轉專用時相。連接段容量 27 台，占用滿了回堵感知</li><li>型別放在 shared crate，Pi、桌機、瀏覽器 WASM 共用，欄位改了三邊一起編譯失敗</li><li>安全測試：多時相版隨機亂按 1 萬秒，沒有出現衝突綠燈（舊單路口版是 20 萬秒）</li><li>固定配時下東路口比西路口晚 10 秒，約是車開過連接段的時間</li><li>智慧配時滿最短綠燈 10 秒後，本時相的車走完就提早換燈，所以畫面上的倒數寫「最多幾秒」</li></ul></aside>
+  <aside class="notes"><ul><li>號誌狀態是 Rust enum 加 match，少寫任何一種狀態就編譯不過</li><li>狀態機由單一 Tokio task 擁有，外面的指令用 channel 送進來</li><li>配時：綠燈 = 10 + 關鍵車道排隊台數 × 2，夾在 10 到上限 60 秒（實驗用設定值）</li><li>連接段快塞滿時，上游就不再放車進去（連接段容量 27 台）</li><li>兩個路口各一台狀態機，放行單位是動線（來向到去向）；現況與改善後都是 4 個時相。需求為 0 的時相整個跳過，例如沒人要左轉就不給左轉專用時相</li><li>新增的匝道保護（只有智慧配時）：下匝道任一車道的排隊達到停等區容量的 70% 就讓下匝道時相優先。優先順序：救護車、欠放行、匝道保護、連接段優先、輪替。0.7 是我們設定的值，沒有依實驗結果調整，理由是停等區剩 30% 時就要開始放，留一個黃燈加全紅 4 秒讓綠燈來得及亮</li><li>救護車從路線起點開進來，接近時間 8 秒（專題設定值）；救護車的等燈與通過時間從到達停止線起算</li><li>型別放在 shared crate，Pi、桌機、瀏覽器 WASM 共用，欄位改了三邊一起編譯失敗</li><li>固定配時下東路口比西路口晚 10 秒，約是車開過連接段的時間；智慧配時滿最短綠燈 10 秒後車走完就提早換燈，所以畫面上的倒數寫「最多幾秒」</li></ul></aside>
 </section>
 <section class="slide L-app">
-  <div class="hd"><div class="chip"><i class="s"></i><i class="n"></i><i class="a on"></i><b>應用層</b></div><h1>交流道模型：改善前與改善後</h1></div>
+  <div class="hd"><div class="chip"><i class="s"></i><i class="n"></i><i class="a on"></i><b>應用層</b></div><h1>交流道模型：現況與改善後</h1></div>
   <div class="main">
 <div class="row" style="gap:24px;align-items:flex-start">
   <div class="col gap16" style="flex:none;width:640px">
-    <p style="font-size:44px;font-weight:800">改善前（現況）</p>
+    <p style="font-size:44px;font-weight:800">現況</p>
     <svg width="640" height="480" viewBox="0 10 800 600" role="img" style="overflow:hidden"><use href="#map-base"/><use href="#ov-before"/></svg>
-    <svg width="460.2" height="56" viewBox="0 0 460.2 56" role="img"><rect x="0.0" y="0" width="175.8" height="56" rx="0" fill="#FCFCFA" stroke="#114B9B" stroke-width="3"/><text x="87.9" y="38" font-size="28" font-weight="700" text-anchor="middle">東西直行</text><rect x="179.8" y="0" width="96.5" height="56" rx="0" fill="#FCFCFA" stroke="#F4B400" stroke-width="3"/><text x="228.1" y="38" font-size="28" font-weight="700" text-anchor="middle">左轉</text><rect x="280.3" y="0" width="175.8" height="56" rx="0" fill="#FCFCFA" stroke="#24272B" stroke-width="3"/><text x="368.2" y="38" font-size="26" font-weight="700" text-anchor="middle">側車道＋匝道</text></svg>
-    <p style="font-size:34px">3 時相，一圈 87 秒</p>
+    <svg width="640" height="56" viewBox="0 0 640 56" role="img"><rect x="0.0" y="0" width="175.8" height="56" rx="0" fill="#FCFCFA" stroke="#0A6B4A" stroke-width="3"/><text x="87.9" y="38" font-size="28" font-weight="700" text-anchor="middle">側車道</text><rect x="179.8" y="0" width="175.8" height="56" rx="0" fill="#FCFCFA" stroke="#C4161C" stroke-width="3"/><text x="267.7" y="38" font-size="28" font-weight="700" text-anchor="middle">下匝道</text><rect x="359.6" y="0" width="175.8" height="56" rx="0" fill="#FCFCFA" stroke="#114B9B" stroke-width="3"/><text x="447.5" y="38" font-size="28" font-weight="700" text-anchor="middle">中正直行</text><rect x="539.4" y="0" width="96.5" height="56" rx="0" fill="#FCFCFA" stroke="#F4B400" stroke-width="3"/><text x="587.7" y="38" font-size="28" font-weight="700" text-anchor="middle">左轉</text></svg>
+    <p style="font-size:34px">4 時相分開放行，一圈 121 秒</p>
   </div>
   <div class="col grow" style="justify-content:center;height:640px;padding:0 8px">
     <p style="font-size:42px;font-weight:800;margin-bottom:12px">改善做了什麼</p>
-    <ul class="list" style="font-size:40px"><li>實體分隔島</li><li>分流時相</li><li>右轉箭頭</li><li>加長匯入段</li><li>行人觸動號誌</li></ul>
-    <p class="xs">兩邊都有左轉專用時相。時相順序與左轉綠燈 15 秒是假設；右轉箭頭是我們的設計，不是現場現況</p>
+    <ul class="list" style="font-size:40px"><li>右轉專用道</li><li>右轉箭頭燈</li><li>停等區加長</li><li>行人觸動號誌</li></ul>
+    <p class="xs">時相順序來自組員現場觀察，不是官方時制計畫；停等區每車道 9 → 18 台是假設值，只影響回堵這個指標；右轉箭頭是我們的設計，不是現場現況</p>
   </div>
   <div class="col gap16" style="flex:none;width:640px">
     <p style="font-size:44px;font-weight:800;color:var(--good)">改善後</p>
     <svg width="640" height="480" viewBox="0 10 800 600" role="img" style="overflow:hidden"><use href="#map-base"/><use href="#ov-after"/></svg>
-    <svg width="640.0" height="56" viewBox="0 0 640.0 56" role="img"><rect x="0.0" y="0" width="175.8" height="56" rx="0" fill="#FCFCFA" stroke="#114B9B" stroke-width="3"/><text x="87.9" y="38" font-size="28" font-weight="700" text-anchor="middle">東西直行</text><rect x="179.8" y="0" width="96.5" height="56" rx="0" fill="#FCFCFA" stroke="#F4B400" stroke-width="3"/><text x="228.1" y="38" font-size="28" font-weight="700" text-anchor="middle">左轉</text><rect x="280.3" y="0" width="175.8" height="56" rx="0" fill="#FCFCFA" stroke="#0A6B4A" stroke-width="3"/><text x="368.2" y="38" font-size="28" font-weight="700" text-anchor="middle">側車道</text><rect x="460.2" y="0" width="175.8" height="56" rx="0" fill="#FCFCFA" stroke="#C4161C" stroke-width="3"/><text x="548.1" y="38" font-size="28" font-weight="700" text-anchor="middle">下匝道</text></svg>
+    <svg width="640" height="56" viewBox="0 0 640 56" role="img"><rect x="0.0" y="0" width="175.8" height="56" rx="0" fill="#FCFCFA" stroke="#114B9B" stroke-width="3"/><text x="87.9" y="38" font-size="28" font-weight="700" text-anchor="middle">中正直行</text><rect x="179.8" y="0" width="96.5" height="56" rx="0" fill="#FCFCFA" stroke="#F4B400" stroke-width="3"/><text x="228.1" y="38" font-size="28" font-weight="700" text-anchor="middle">左轉</text><rect x="280.3" y="0" width="175.8" height="56" rx="0" fill="#FCFCFA" stroke="#0A6B4A" stroke-width="3"/><text x="368.2" y="38" font-size="28" font-weight="700" text-anchor="middle">側車道</text><rect x="460.1" y="0" width="175.8" height="56" rx="0" fill="#FCFCFA" stroke="#C4161C" stroke-width="3"/><text x="548.0" y="38" font-size="28" font-weight="700" text-anchor="middle">下匝道</text></svg>
     <p style="font-size:34px">4 時相，一圈 121 秒</p>
     <p class="xs">左轉時相同時放行兩條右轉（箭頭）</p>
   </div>
 </div><div class="src">示意圖自行繪製，參考高雄市政府交通局中正路交流道改善構想。</div></div>
   <div class="ft"><span>SignalForge 訊號鍛造場</span><span class="spk">講者 游騰毅<span class="pg"></span></span></div>
-  <aside class="notes"><ul><li>改善前 3 個時相：中正一路直行、左轉專用、平面側車道加下匝道。下匝道和平面側車道同一個時相、沒有分隔島，右轉匯入間隔 3 秒、交織時放行間隔 4 秒</li><li>改善後 4 個時相：中正一路直行、左轉專用加右轉箭頭、平面側車道、下匝道。實體分隔島加分流時相，所以交織結構上是 0。左轉專用時相同時放行下匝道右轉與平面側車道右轉（箭頭燈），因為這兩條右轉和左轉、和外部主線既不交叉也不匯入同一個出口。匯入段加長，右轉間隔回到 2 秒。行人觸動號誌（只在西側路口）</li><li>為什麼有左轉專用時相：使用者指出實際的中正路有。舊模型把左轉和對向直行放在同一個時相，沒有模擬衝突。現在放行單位是動線（來向到去向），同一時相內的動線兩兩不衝突，有一萬秒隨機測試；唯一刻意保留衝突的是現況的第三個時相，那就是交織衝突</li><li>時相長度：固定配時綠燈 30、左轉 15、再加每時相黃燈 3 秒全紅 1 秒。現況 30+15+30 加三個 4 秒，一圈 87 秒；改善後 30+15+30+30 加四個 4 秒，一圈 121 秒（舊模型是 68 與 102 秒）。圖上方塊長度是照時間比例畫的</li><li>老實講：時相順序與左轉綠燈 15 秒是模型假設，沒有取得交通局的時制計畫；右轉箭頭與左轉時相重疊是我們專題的設計，不是現場現況。間隔數字也是假設值，不是校準值</li><li>車道模型：每來向多條車道，左轉採專用時相</li></ul></aside>
-</section>
-<section class="slide L-app">
+  <aside class="notes"><ul><li>現況 4 個時相分開放行：平面側車道、下匝道、中正一路直行、左轉專用，固定配時綠燈 30、30、30、15 秒，每時相再加黃燈 3 秒全紅 1 秒，一圈 30+30+30+15 加四個 4 秒，121 秒。順序來自組員現場觀察</li><li>下匝道匯入中正路的停等區每車道 9 台，是假設值；排隊超過它就算回堵到國道</li><li>改善後也是 4 個時相：中正一路直行、左轉專用加右轉箭頭、平面側車道、下匝道，一圈同樣 121 秒。改善的是車道配置：右轉專用道加右轉箭頭燈（兩條右轉在左轉時相一起放，因為它們和左轉、外部主線既不交叉也不匯入同一個出口）、停等區加長到每車道 18 台、行人觸動號誌（只在西側路口）</li><li>老實講：停等區台數只影響回堵這個指標，不影響車怎麼走（排隊模型裡車道佇列沒有長度限制），所以「回堵歸零」主要反映停等區變長，要連同這個假設一起講。右轉專用道、箭頭、停等區是一起改的，沒有逐項隔離</li><li>其他專題設定值：救護車接近時間 8 秒、匝道保護門檻 0.7；右轉匯入間隔現況 3 秒、改善後 2 秒也是假設，不是校準值</li></ul></aside>
+</section><section class="slide L-app">
   <div class="hd"><div class="chip"><i class="s"></i><i class="n"></i><i class="a on"></i><b>應用層</b></div><h1>儀表板與實測效能</h1></div>
   <div class="main">
 <div class="row" style="gap:36px">
@@ -420,7 +416,7 @@
     <div class="row" style="gap:24px;margin-top:10px">
       <div class="stat grow"><div class="n" style="font-size:64px;color:var(--net)">1920</div><div class="t" style="font-size:30px">8 秒的幀數，沒有一幀超過 12 ms</div></div>
       <div class="stat grow"><div class="n" style="font-size:64px;color:var(--net)">0.5~0.8<small style="font-size:32px">ms</small></div><div class="t" style="font-size:30px">每幀繪製與更新</div></div>
-      <div class="stat grow"><div class="n" style="font-size:64px;color:var(--net)">574<small style="font-size:32px">KB</small></div><div class="t" style="font-size:30px">WASM 大小</div></div>
+      <div class="stat grow"><div class="n" style="font-size:64px;color:var(--net)">575<small style="font-size:32px">KB</small></div><div class="t" style="font-size:30px">WASM 壓縮後傳輸（原檔 1.3 MB）</div></div>
     </div>
   </div>
   <div class="col gap16 grow">
@@ -437,8 +433,8 @@
     <p class="xs">2026-12-16 實測（Chrome 159 無頭模式、1440×900、速度 4×）：每筆上報 195 B、推播延遲 152 ms、畫面 167 fps</p>
   </div>
 </div></div>
-  <div class="ft"><span>SignalForge 訊號鍛造場</span><span class="spk">講者 趙文瀠<span class="pg"></span></span></div>
-  <aside class="notes"><ul><li>前端 Leptos 0.8 編成 WASM，畫面用 Canvas 2D 加 requestAnimationFrame 自己畫，沒有 JS 圖表庫</li><li>資料一秒一次，車輛位置和倒數條在兩次更新之間內插，所以是連續的</li><li>效能數字現場量：推播延遲用往返中點估時鐘差，因為手機與桌機時鐘不同步。幀率用 requestAnimationFrame 計時</li><li>桌機 8 秒 1920 幀沒有任何一幀超過 12 ms，每幀 0.5 到 0.8 ms，WASM 約 574 KB</li><li>倍速：每步仍是模擬 1 秒，k 倍時 Pi 與控制器每 1000/k 毫秒走一步，不是只有動畫加速；倍速放在每次 CoAP 回覆裡。Pi 實機量到 4 倍 4.01 步每秒、8 倍 7.97 步每秒</li><li>上面的桌機 8 秒 1920 幀是階段 3 舊畫面的數字；頁面註記的是 2026-12-16 在正式站換版後量的一次（頁面「資料怎麼來的」那一列：上報 195 B、延遲 152 ms、167 fps，無頭 Chrome、速度 4×），不是完整量測</li></ul></aside>
+  <div class="ft"><span>SignalForge 訊號鍛造場</span><span class="spk">講者 趙文瀠、林家羽<span class="pg"></span></span></div>
+  <aside class="notes"><ul><li>前端 Leptos 0.8 編成 WASM，畫面用 Canvas 2D 加 requestAnimationFrame 自己畫，沒有 JS 圖表庫</li><li>資料一秒一次，車輛位置和倒數條在兩次更新之間內插，所以是連續的</li><li>效能數字現場量：推播延遲用往返中點估時鐘差，因為手機與桌機時鐘不同步。幀率用 requestAnimationFrame 計時</li><li>桌機 8 秒 1920 幀沒有任何一幀超過 12 ms，每幀 0.5 到 0.8 ms，WASM 原檔 1.3 MB，壓縮後傳輸約 575 KB（12-17 測試版量測，舊版 574 KB 是當時的數字）；登入後的控制區有三種樣子：訪客停用並顯示登入、操作員與站長依身分顯示</li><li>倍速：每步仍是模擬 1 秒，k 倍時 Pi 與控制器每 1000/k 毫秒走一步，不是只有動畫加速；倍速放在每次 CoAP 回覆裡。Pi 實機量到 4 倍 4.01 步每秒、8 倍 7.97 步每秒</li><li>上面的桌機 8 秒 1920 幀是階段 3 舊畫面的數字；頁面註記的是 2026-12-16 在正式站換版後量的一次（頁面「資料怎麼來的」那一列：上報 195 B、延遲 152 ms、167 fps，無頭 Chrome、速度 4×），不是完整量測</li></ul></aside>
 </section>
 <section class="slide L-app">
   <div class="hd"><div class="chip"><i class="s"></i><i class="n"></i><i class="a on"></i><b>應用層</b></div><h1>Demo 影片</h1></div>
@@ -449,43 +445,42 @@
   <p class="sm"><span class="todo">待填</span> 影片完成後放這裡，或現場播放</p>
 </div>
 <ul class="list" style="margin-top:28px;display:flex;gap:56px;flex-wrap:wrap">
-  <li style="margin:0">改善前與改善後切換</li><li style="margin:0">叫救護車</li><li style="margin:0">感知層斷線後自動重連</li>
+  <li style="margin:0">現況與改善後切換</li><li style="margin:0">叫救護車</li><li style="margin:0">感知層斷線後自動重連</li>
 </ul></div>
-  <div class="ft"><span>SignalForge 訊號鍛造場</span><span class="spk">講者 趙文瀠<span class="pg"></span></span></div>
-  <aside class="notes"><ul><li>影片約一分鐘，有字幕，內容是改善前後切換、叫救護車、感知層斷線後自動重連</li><li>影片內容完成後要確認</li></ul></aside>
+  <div class="ft"><span>SignalForge 訊號鍛造場</span><span class="spk">講者 趙文瀠、林家羽<span class="pg"></span></span></div>
+  <aside class="notes"><ul><li>影片約一分鐘，有字幕，內容是現況與改善後切換、叫救護車、感知層斷線後自動重連（操作要先登入）</li><li>影片內容完成後要確認</li></ul></aside>
 </section>
 <section class="slide L-app">
   <div class="hd"><div class="chip"><i class="s"></i><i class="n"></i><i class="a on"></i><b>應用層</b></div><h1>實驗：智慧配時比固定配時短</h1></div>
   <div class="main">
-<p style="font-size:34px;margin-bottom:10px">同種子、同車流、同救護車時刻表，只換配時。5 個種子事先固定，沒有挑。</p>
-<div class="row" style="gap:36px"><div style="flex:none"><svg width="1100" height="500" viewBox="0 0 1100 500" role="img"><line x1="90" y1="400.0" x2="1090" y2="400.0" stroke="#C9CDC8" stroke-width="2"/><text x="76" y="410.0" font-size="28" text-anchor="end" style="fill:#5A6068">0</text><line x1="90" y1="328.0" x2="1090" y2="328.0" stroke="#C9CDC8" stroke-width="2"/><text x="76" y="338.0" font-size="28" text-anchor="end" style="fill:#5A6068">10</text><line x1="90" y1="256.0" x2="1090" y2="256.0" stroke="#C9CDC8" stroke-width="2"/><text x="76" y="266.0" font-size="28" text-anchor="end" style="fill:#5A6068">20</text><line x1="90" y1="184.0" x2="1090" y2="184.0" stroke="#C9CDC8" stroke-width="2"/><text x="76" y="194.0" font-size="28" text-anchor="end" style="fill:#5A6068">30</text><line x1="90" y1="112.0" x2="1090" y2="112.0" stroke="#C9CDC8" stroke-width="2"/><text x="76" y="122.0" font-size="28" text-anchor="end" style="fill:#5A6068">40</text><line x1="90" y1="40.0" x2="1090" y2="40.0" stroke="#C9CDC8" stroke-width="2"/><text x="76" y="50.0" font-size="28" text-anchor="end" style="fill:#5A6068">50</text><text x="90" y="18" font-size="30" font-weight="700">平均等待（秒），越短越好</text><rect x="700" y="0" width="26" height="26" fill="#7B8189"/><text x="736" y="24" font-size="30">固定配時</text><rect x="880" y="0" width="26" height="26" fill="#0A6B4A"/><text x="916" y="24" font-size="30">智慧配時</text><rect x="125" y="137.7" width="90" height="262.3" fill="#7B8189"/><line x1="170" y1="121.0" x2="170" y2="171.3" stroke="#24272B" stroke-width="3"/><line x1="158" y1="121.0" x2="182" y2="121.0" stroke="#24272B" stroke-width="3"/><line x1="158" y1="171.3" x2="182" y2="171.3" stroke="#24272B" stroke-width="3"/><text x="170" y="111.0" font-size="32" font-weight="800" text-anchor="middle">36.4</text><rect x="230" y="193.7" width="90" height="206.3" fill="#0A6B4A"/><line x1="275" y1="170.7" x2="275" y2="225.0" stroke="#24272B" stroke-width="3"/><line x1="263" y1="170.7" x2="287" y2="170.7" stroke="#24272B" stroke-width="3"/><line x1="263" y1="225.0" x2="287" y2="225.0" stroke="#24272B" stroke-width="3"/><text x="275" y="160.7" font-size="32" font-weight="800" text-anchor="middle">28.7</text><text x="230" y="446" font-size="32" font-weight="800" text-anchor="middle">尖峰</text><text x="230" y="484" font-size="30" text-anchor="middle" style="fill:#5A6068">改善前</text><rect x="375" y="70.5" width="90" height="329.5" fill="#7B8189"/><line x1="420" y1="59.5" x2="420" y2="85.9" stroke="#24272B" stroke-width="3"/><line x1="408" y1="59.5" x2="432" y2="59.5" stroke="#24272B" stroke-width="3"/><line x1="408" y1="85.9" x2="432" y2="85.9" stroke="#24272B" stroke-width="3"/><text x="420" y="49.5" font-size="32" font-weight="800" text-anchor="middle">45.8</text><rect x="480" y="154.0" width="90" height="246.0" fill="#0A6B4A"/><line x1="525" y1="128.8" x2="525" y2="176.7" stroke="#24272B" stroke-width="3"/><line x1="513" y1="128.8" x2="537" y2="128.8" stroke="#24272B" stroke-width="3"/><line x1="513" y1="176.7" x2="537" y2="176.7" stroke="#24272B" stroke-width="3"/><text x="525" y="118.8" font-size="32" font-weight="800" text-anchor="middle">34.2</text><text x="480" y="446" font-size="32" font-weight="800" text-anchor="middle">尖峰</text><text x="480" y="484" font-size="30" text-anchor="middle" style="fill:#5A6068">改善後</text><rect x="625" y="215.2" width="90" height="184.8" fill="#7B8189"/><line x1="670" y1="204.2" x2="670" y2="228.0" stroke="#24272B" stroke-width="3"/><line x1="658" y1="204.2" x2="682" y2="204.2" stroke="#24272B" stroke-width="3"/><line x1="658" y1="228.0" x2="682" y2="228.0" stroke="#24272B" stroke-width="3"/><text x="670" y="194.2" font-size="32" font-weight="800" text-anchor="middle">25.7</text><rect x="730" y="285.6" width="90" height="114.4" fill="#0A6B4A"/><line x1="775" y1="267.4" x2="775" y2="294.6" stroke="#24272B" stroke-width="3"/><line x1="763" y1="267.4" x2="787" y2="267.4" stroke="#24272B" stroke-width="3"/><line x1="763" y1="294.6" x2="787" y2="294.6" stroke="#24272B" stroke-width="3"/><text x="775" y="257.4" font-size="32" font-weight="800" text-anchor="middle">15.9</text><text x="730" y="446" font-size="32" font-weight="800" text-anchor="middle">離峰</text><text x="730" y="484" font-size="30" text-anchor="middle" style="fill:#5A6068">改善前</text><rect x="875" y="140.1" width="90" height="259.9" fill="#7B8189"/><line x1="920" y1="118.8" x2="920" y2="152.6" stroke="#24272B" stroke-width="3"/><line x1="908" y1="118.8" x2="932" y2="118.8" stroke="#24272B" stroke-width="3"/><line x1="908" y1="152.6" x2="932" y2="152.6" stroke="#24272B" stroke-width="3"/><text x="920" y="108.8" font-size="32" font-weight="800" text-anchor="middle">36.1</text><rect x="980" y="234.1" width="90" height="165.9" fill="#0A6B4A"/><line x1="1025" y1="212.7" x2="1025" y2="247.4" stroke="#24272B" stroke-width="3"/><line x1="1013" y1="212.7" x2="1037" y2="212.7" stroke="#24272B" stroke-width="3"/><line x1="1013" y1="247.4" x2="1037" y2="247.4" stroke="#24272B" stroke-width="3"/><text x="1025" y="202.7" font-size="32" font-weight="800" text-anchor="middle">23.0</text><text x="980" y="446" font-size="32" font-weight="800" text-anchor="middle">離峰</text><text x="980" y="484" font-size="30" text-anchor="middle" style="fill:#5A6068">改善後</text></svg></div>
+<p style="font-size:34px;margin-bottom:10px">同種子、同車流、同救護車時刻表，只換配時。5 個種子事先固定，沒有挑。圖是 600 秒，一小時另跑 20 組。</p>
+<div class="row" style="gap:36px"><div style="flex:none"><svg width="1100" height="520" viewBox="0 0 1100 520" role="img"><line x1="90" y1="420.0" x2="1090" y2="420.0" stroke="#C9CDC8" stroke-width="2"/><text x="76" y="430.0" font-size="28" text-anchor="end" style="fill:#5A6068">0</text><line x1="90" y1="366.0" x2="1090" y2="366.0" stroke="#C9CDC8" stroke-width="2"/><text x="76" y="376.0" font-size="28" text-anchor="end" style="fill:#5A6068">10</text><line x1="90" y1="312.0" x2="1090" y2="312.0" stroke="#C9CDC8" stroke-width="2"/><text x="76" y="322.0" font-size="28" text-anchor="end" style="fill:#5A6068">20</text><line x1="90" y1="258.0" x2="1090" y2="258.0" stroke="#C9CDC8" stroke-width="2"/><text x="76" y="268.0" font-size="28" text-anchor="end" style="fill:#5A6068">30</text><line x1="90" y1="204.0" x2="1090" y2="204.0" stroke="#C9CDC8" stroke-width="2"/><text x="76" y="214.0" font-size="28" text-anchor="end" style="fill:#5A6068">40</text><line x1="90" y1="150.0" x2="1090" y2="150.0" stroke="#C9CDC8" stroke-width="2"/><text x="76" y="160.0" font-size="28" text-anchor="end" style="fill:#5A6068">50</text><line x1="90" y1="96.0" x2="1090" y2="96.0" stroke="#C9CDC8" stroke-width="2"/><text x="76" y="106.0" font-size="28" text-anchor="end" style="fill:#5A6068">60</text><line x1="90" y1="42.0" x2="1090" y2="42.0" stroke="#C9CDC8" stroke-width="2"/><text x="76" y="52.0" font-size="28" text-anchor="end" style="fill:#5A6068">70</text><text x="90" y="18" font-size="30" font-weight="700">平均等待（秒），越短越好</text><rect x="700" y="0" width="26" height="26" fill="#7B8189"/><text x="736" y="24" font-size="30">固定配時</text><rect x="880" y="0" width="26" height="26" fill="#0A6B4A"/><text x="916" y="24" font-size="30">智慧配時</text><rect x="125" y="117.3" width="90" height="302.7" fill="#7B8189"/><line x1="170" y1="102.7" x2="170" y2="136.7" stroke="#24272B" stroke-width="3"/><line x1="158" y1="102.7" x2="182" y2="102.7" stroke="#24272B" stroke-width="3"/><line x1="158" y1="136.7" x2="182" y2="136.7" stroke="#24272B" stroke-width="3"/><text x="170" y="92.7" font-size="32" font-weight="800" text-anchor="middle">56.1</text><rect x="230" y="196.2" width="90" height="223.8" fill="#0A6B4A"/><line x1="275" y1="171.8" x2="275" y2="243.4" stroke="#24272B" stroke-width="3"/><line x1="263" y1="171.8" x2="287" y2="171.8" stroke="#24272B" stroke-width="3"/><line x1="263" y1="243.4" x2="287" y2="243.4" stroke="#24272B" stroke-width="3"/><text x="275" y="161.8" font-size="32" font-weight="800" text-anchor="middle">41.4</text><text x="230" y="466" font-size="32" font-weight="800" text-anchor="middle">尖峰</text><text x="230" y="504" font-size="30" text-anchor="middle" style="fill:#5A6068">現況</text><rect x="375" y="173.0" width="90" height="247.0" fill="#7B8189"/><line x1="420" y1="165.1" x2="420" y2="184.4" stroke="#24272B" stroke-width="3"/><line x1="408" y1="165.1" x2="432" y2="165.1" stroke="#24272B" stroke-width="3"/><line x1="408" y1="184.4" x2="432" y2="184.4" stroke="#24272B" stroke-width="3"/><text x="420" y="155.1" font-size="32" font-weight="800" text-anchor="middle">45.7</text><rect x="480" y="245.0" width="90" height="175.0" fill="#0A6B4A"/><line x1="525" y1="236.1" x2="525" y2="259.0" stroke="#24272B" stroke-width="3"/><line x1="513" y1="236.1" x2="537" y2="236.1" stroke="#24272B" stroke-width="3"/><line x1="513" y1="259.0" x2="537" y2="259.0" stroke="#24272B" stroke-width="3"/><text x="525" y="226.1" font-size="32" font-weight="800" text-anchor="middle">32.4</text><text x="480" y="466" font-size="32" font-weight="800" text-anchor="middle">尖峰</text><text x="480" y="504" font-size="30" text-anchor="middle" style="fill:#5A6068">改善後</text><rect x="625" y="198.1" width="90" height="221.9" fill="#7B8189"/><line x1="670" y1="187.1" x2="670" y2="207.7" stroke="#24272B" stroke-width="3"/><line x1="658" y1="187.1" x2="682" y2="187.1" stroke="#24272B" stroke-width="3"/><line x1="658" y1="207.7" x2="682" y2="207.7" stroke="#24272B" stroke-width="3"/><text x="670" y="177.1" font-size="32" font-weight="800" text-anchor="middle">41.1</text><rect x="730" y="287.6" width="90" height="132.4" fill="#0A6B4A"/><line x1="775" y1="278.3" x2="775" y2="292.5" stroke="#24272B" stroke-width="3"/><line x1="763" y1="278.3" x2="787" y2="278.3" stroke="#24272B" stroke-width="3"/><line x1="763" y1="292.5" x2="787" y2="292.5" stroke="#24272B" stroke-width="3"/><text x="775" y="268.3" font-size="32" font-weight="800" text-anchor="middle">24.5</text><text x="730" y="466" font-size="32" font-weight="800" text-anchor="middle">離峰</text><text x="730" y="504" font-size="30" text-anchor="middle" style="fill:#5A6068">現況</text><rect x="875" y="225.6" width="90" height="194.4" fill="#7B8189"/><line x1="920" y1="209.1" x2="920" y2="234.4" stroke="#24272B" stroke-width="3"/><line x1="908" y1="209.1" x2="932" y2="209.1" stroke="#24272B" stroke-width="3"/><line x1="908" y1="234.4" x2="932" y2="234.4" stroke="#24272B" stroke-width="3"/><text x="920" y="199.1" font-size="32" font-weight="800" text-anchor="middle">36.0</text><rect x="980" y="298.9" width="90" height="121.1" fill="#0A6B4A"/><line x1="1025" y1="282.7" x2="1025" y2="308.8" stroke="#24272B" stroke-width="3"/><line x1="1013" y1="282.7" x2="1037" y2="282.7" stroke="#24272B" stroke-width="3"/><line x1="1013" y1="308.8" x2="1037" y2="308.8" stroke="#24272B" stroke-width="3"/><text x="1025" y="272.7" font-size="32" font-weight="800" text-anchor="middle">22.4</text><text x="980" y="466" font-size="32" font-weight="800" text-anchor="middle">離峰</text><text x="980" y="504" font-size="30" text-anchor="middle" style="fill:#5A6068">改善後</text></svg></div>
 <div class="col gap24 grow">
-  <div class="stat"><div class="n" style="color:var(--good)">20 / 20</div><div class="t" style="font-size:36px;color:var(--ink)">每一次模擬，智慧的平均等待都比固定短</div></div>
-  <div class="stat"><div class="n" style="color:var(--good);font-size:80px">2.2~3.0<small>秒</small></div><div class="t" style="font-size:34px;color:var(--ink)">救護車平均通過時間，固定配時是 32 或 47 秒</div></div>
-  <p class="xs">智慧沒有減少現況的交織衝突（71.0 對 70.6 次）。尖峰現況的中正一路東行，智慧較慢（32.7 對 28.1 秒）。左轉車自己的等待，智慧多數格子較長</p>
-</div></div><div class="src">資料：實驗原始資料 interchange-multiseed-2026-12-16-left-phase（實驗編號 45–64），每格為 5 個種子平均</div></div>
-  <div class="ft"><span>SignalForge 訊號鍛造場</span><span class="spk">講者 林家羽<span class="pg"></span></span></div>
-  <aside class="notes"><ul><li>設計：同一顆種子，同樣車流與救護車時刻表，只換配時，差異只來自演算法</li><li>5 個種子 20261222 到 20261226，每次 600 秒，救護車每 120 秒一台，事先固定沒有挑。這是加了左轉專用時相、到達率重新推導之後的 20 組結果</li><li>細線是 5 個種子的最小到最大。尖峰與離峰兩種情境，改善前後兩種配置，共 20 次模擬，智慧全部比固定短，各組少 17 到 45%</li><li>平均：尖峰改善前 36.4 對 28.7 秒，尖峰改善後 45.8 對 34.2，離峰改善前 25.7 對 15.9，離峰改善後 36.1 對 23.0</li><li>救護車平均 2.2 到 3.0 秒，固定配時 32（改善前）或 47（改善後）秒，固定配時不給救護車優先，是對照組</li><li>一小時之後：尖峰改善前，固定配時排隊 60 台累積到 108 台、平均等待 36.4 到 57.4 秒，智慧配時 39 台到 42 台、28.7 到 30.7 秒。200% 車流過載十分鐘後回到 100%，智慧配時十次全部退回平常水位，固定配時只有四次</li><li>老實講：智慧配時沒有減少現況的交織衝突，改善的是等待；尖峰現況的中正一路東行智慧較慢；左轉車自己的等待在智慧配時下八格有六格較長，推測是沒有需求時整個跳過左轉專用時相，沒做隔離驗證</li><li>未駛離的車不算進平均等待，會讓排隊持續變長的一方被低估，這對我們的方案不利，不是美化</li></ul></aside>
-</section>
-<section class="slide L-app">
-  <div class="hd"><div class="chip"><i class="s"></i><i class="n"></i><i class="a on"></i><b>應用層</b></div><h1>改善後：交織歸零，整體等待變長</h1></div>
+  <div class="stat"><div class="n" style="color:var(--good)">40 / 40</div><div class="t" style="font-size:36px;color:var(--ink)">每一次模擬，智慧的平均等待都比固定短（少 6～45%）</div></div>
+  <div class="stat"><div class="n" style="color:var(--good);font-size:80px">0<small>秒</small></div><div class="t" style="font-size:34px;color:var(--ink)">智慧配時的救護車到停止線後等燈，660 台全部；固定配時平均 40～44 秒</div></div>
+  <p class="xs">智慧沒有贏的地方：一小時尖峰現況，西側平面側車道的車被讓路，直行上國道 43.0 → 86.6 秒；連接段滿載 179 → 657 秒；東側最長排隊 56 → 71 台</p>
+</div></div><div class="src">資料：實驗原始資料 interchange-multiseed-2026-12-17-ramp（實驗編號 65–104），每格為 5 個種子平均，細線是最小到最大</div></div>
+  <div class="ft"><span>SignalForge 訊號鍛造場</span><span class="spk">講者 李秉威<span class="pg"></span></span></div>
+  <aside class="notes"><ul><li>設計：同一顆種子，同樣車流與救護車時刻表，只換配時，差異只來自演算法。5 個種子 20261222 到 20261226，事先固定沒有挑。600 秒與 3600 秒各 20 組（2 情境 × 2 配置 × 5 種子），共 40 次，在正式站用新模型跑的</li><li>平均等待（600 秒、固定對智慧）：尖峰現況 56.1 對 41.4，尖峰改善後 45.7 對 32.4，離峰現況 41.1 對 24.5，離峰改善後 36.0 對 22.4</li><li>一小時（3600 秒）：尖峰現況 68.6 對 55.7，尖峰改善後 51.7 對 33.8，離峰現況 43.1 對 27.4，離峰改善後 38.3 對 24.9</li><li>40 次模擬智慧的平均等待全部比固定短，各組少 6 到 45%</li><li>救護車：智慧配時 660 台從到達停止線到通過都是 0 秒；固定配時不給優先（對照組），600 秒平均 43.5 秒、一小時平均 40.3 秒</li><li>老實講智慧配時沒有贏的地方（一小時、尖峰、現況）：下匝道被保護，所以西側平面側車道被讓路，直行上國道 43.0 到 86.6 秒、直行平面道路 38.9 到 54.9 秒；連接段滿載秒數 179.0 到 656.8（5 個種子全部變差）；東側最長排隊 55.6 到 70.6 台；未駛離 98.6 到 108.4 台；最大等待有 現況尖峰（3600 秒、種子 20261226）固定 223 對智慧 300 秒，是智慧較長的一個種子</li><li>這次模型改了（現況改成四個時相分開放行、加了停等區與匝道保護、救護車從路線起點開進來），所以結論和 12-16 舊版不同，不可混用舊數字</li><li>未駛離的車不算進平均等待，會讓排隊持續變長的一方被低估，這對我們的方案不利，不是美化。這次資料裡沒有各轉向（左轉等待）的欄位，所以不評左轉車；過載後恢復也沒有在新模型下重跑，不放數字</li></ul></aside>
+</section><section class="slide L-app">
+  <div class="hd"><div class="chip"><i class="s"></i><i class="n"></i><i class="a on"></i><b>應用層</b></div><h1>改善後：回堵歸零，整體等待也變短</h1></div>
   <div class="main"><div class="row" style="gap:48px">
 <div class="col gap24" style="width:640px">
   <div class="card" style="--cc:var(--good);background:#FCFCFA">
-    <p style="font-size:40px;font-weight:800;color:var(--good)">交織衝突（尖峰）</p>
-    <div class="stat"><div class="n" style="color:var(--bad);font-size:88px">70.6 <span style="color:var(--ink);font-size:56px">到</span> <span style="color:var(--good)">0</span></div><div class="t" style="color:var(--ink);font-size:34px">固定配時，智慧配時是 71 到 0。改善後 10 組實驗全部歸零</div></div>
+    <p style="font-size:40px;font-weight:800;color:var(--good)">匝道回堵秒數（一小時、尖峰）</p>
+    <div class="stat"><div class="n" style="color:var(--bad);font-size:80px">2383.6 <span style="color:var(--ink);font-size:52px">到</span> <span style="color:var(--good)">0</span></div><div class="t" style="color:var(--ink);font-size:34px">固定配時，智慧配時是 28.6 到 0。改善後（10 組，固定與智慧）全部是 0</div></div>
   </div>
-  <p class="sm">右轉箭頭加分流：西側下匝道右轉的等待 54.5 到 20.5 秒，平面側車道上國道 53.8 到 42.5 秒（尖峰、固定配時）</p>
+  <p class="sm">右轉專用道加箭頭：西側下匝道右轉的等待 137.1 到 19.8 秒（一小時、尖峰、固定配時）</p>
+  <p class="xs">停等區 9 → 18 台是假設值、只影響回堵這個指標，所以回堵歸零主要反映停等區變長，不是證明</p>
 </div>
 <div class="col gap16 grow">
-  <p style="font-size:42px;font-weight:800;color:var(--bad)">代價：整體平均等待變長</p>
-  <svg width="1000" height="520" viewBox="0 0 1000 520" role="img"><rect x="0" y="0" width="26" height="26" fill="#7B8189"/><text x="36" y="24" font-size="30">改善前</text><rect x="200" y="0" width="26" height="26" fill="#C4161C"/><text x="236" y="24" font-size="30">改善後</text><text x="420" y="24" font-size="30" style="fill:#5A6068">平均等待（秒）</text><text x="0" y="126" font-size="34" font-weight="800">尖峰 固定</text><rect x="220" y="68" width="510" height="44" fill="#7B8189"/><text x="742" y="104" font-size="36" font-weight="800">36.4</text><rect x="220" y="120" width="641" height="44" fill="#C4161C"/><text x="873" y="156" font-size="36" font-weight="800">45.8</text><text x="0" y="240" font-size="34" font-weight="800">尖峰 智慧</text><rect x="220" y="182" width="401" height="44" fill="#7B8189"/><text x="633" y="218" font-size="36" font-weight="800">28.7</text><rect x="220" y="234" width="478" height="44" fill="#C4161C"/><text x="710" y="270" font-size="36" font-weight="800">34.2</text><text x="0" y="354" font-size="34" font-weight="800">離峰 固定</text><rect x="220" y="296" width="359" height="44" fill="#7B8189"/><text x="591" y="332" font-size="36" font-weight="800">25.7</text><rect x="220" y="348" width="505" height="44" fill="#C4161C"/><text x="737" y="384" font-size="36" font-weight="800">36.1</text><text x="0" y="468" font-size="34" font-weight="800">離峰 智慧</text><rect x="220" y="410" width="223" height="44" fill="#7B8189"/><text x="455" y="446" font-size="36" font-weight="800">15.9</text><rect x="220" y="462" width="323" height="44" fill="#C4161C"/><text x="555" y="498" font-size="36" font-weight="800">23.0</text></svg>
-  <p class="xs">20 組比較全部是改善後較長。可能是多一個時相，一圈從 87 秒變 121 秒。這只是推測，沒有另外做實驗驗證</p>
-</div></div><div class="src">資料：實驗原始資料（5 個種子平均），尖峰不對稱情境交織衝突，離峰改善前為 31.0 與 32.8 次（固定、智慧）</div></div>
-  <div class="ft"><span>SignalForge 訊號鍛造場</span><span class="spk">講者 林家羽<span class="pg"></span></span></div>
-  <aside class="notes"><ul><li>改善後的好處（標誌標線）：交織衝突全部歸零（10 組 × 兩種配時），尖峰固定 70.6 次到 0；右轉箭頭加分流讓西側下匝道右轉的等待從 54.5 降到 20.5 秒（尖峰、固定），智慧配時 37.3 到 22.4 秒</li><li>代價：整體平均等待 20 組都比改善前長，尖峰固定 36.4 到 45.8 秒，智慧 28.7 到 34.2 秒；離峰固定 25.7 到 36.1，智慧 15.9 到 23.0</li><li>推測原因是多一個時相、固定週期從 87 秒變 121 秒，是推論，沒另外驗證。右轉箭頭、分流時相、右轉匯入間隔三項是一起改的，沒有逐項隔離，不能說多少是箭頭的功勞</li><li>報告說法：改善方案的效果是消除交織衝突、縮短下匝道右轉等路線的等待，但在這組車流與固定配時下，整體平均等待變長。不能講改善後整體更快</li></ul></aside>
-</section>
-<section class="slide L-sense">
+  <p style="font-size:42px;font-weight:800;color:var(--good)">整體平均等待：改善後也比較短</p>
+  <svg width="1000" height="520" viewBox="0 0 1000 520" role="img"><rect x="0" y="0" width="26" height="26" fill="#7B8189"/><text x="36" y="24" font-size="30">現況</text><rect x="200" y="0" width="26" height="26" fill="#0A6B4A"/><text x="236" y="24" font-size="30">改善後</text><text x="420" y="24" font-size="30" style="fill:#5A6068">一小時平均等待（秒）</text><text x="0" y="126" font-size="34" font-weight="800">尖峰 固定</text><rect x="220" y="68" width="651" height="44" fill="#7B8189"/><text x="883" y="104" font-size="36" font-weight="800">68.6</text><rect x="220" y="120" width="491" height="44" fill="#0A6B4A"/><text x="723" y="156" font-size="36" font-weight="800">51.7</text><text x="0" y="240" font-size="34" font-weight="800">尖峰 智慧</text><rect x="220" y="182" width="529" height="44" fill="#7B8189"/><text x="761" y="218" font-size="36" font-weight="800">55.7</text><rect x="220" y="234" width="321" height="44" fill="#0A6B4A"/><text x="553" y="270" font-size="36" font-weight="800">33.8</text><text x="0" y="354" font-size="34" font-weight="800">離峰 固定</text><rect x="220" y="296" width="410" height="44" fill="#7B8189"/><text x="642" y="332" font-size="36" font-weight="800">43.1</text><rect x="220" y="348" width="364" height="44" fill="#0A6B4A"/><text x="596" y="384" font-size="36" font-weight="800">38.3</text><text x="0" y="468" font-size="34" font-weight="800">離峰 智慧</text><rect x="220" y="410" width="260" height="44" fill="#7B8189"/><text x="492" y="446" font-size="36" font-weight="800">27.4</text><rect x="220" y="462" width="237" height="44" fill="#0A6B4A"/><text x="469" y="498" font-size="36" font-weight="800">24.9</text></svg>
+  <p class="xs">40 組配對中 39 組改善後較短，例外：600 秒離峰智慧的一個種子（24.6 對 25.4 秒）。與 12-16 舊版相反，是模型改了</p>
+</div></div><div class="src">資料：實驗原始資料（5 個種子平均，實驗編號 85–104）；回堵秒數 = 下匝道排隊超過停等區的累計秒數</div></div>
+  <div class="ft"><span>SignalForge 訊號鍛造場</span><span class="spk">講者 李秉威<span class="pg"></span></span></div>
+  <aside class="notes"><ul><li>新指標「匝道回堵秒數」＝下匝道排隊超過停等區容量的累計秒數；舊的「交織衝突」已停用（新模型下恆為 0，欄位保留但不再當結果講）</li><li>一小時尖峰現況：固定配時回堵 2383.6 秒（約占 3600 秒的 66%，5 個種子最嚴重的一次回堵到國道 53 輛），智慧配時 28.6 秒（5 個種子有 4 個還有回堵，最多 13 輛），改善後固定與智慧全部是 0。600 秒：固定 111.4、智慧 0.4 秒</li><li>要講清楚：停等區每車道 9 台和 18 台是假設值，而且只影響回堵這個指標，不影響車怎麼走，所以改善後回堵歸零主要反映「停等區變長」，不能當成方案成效的獨立證據</li><li>會影響等待的是右轉專用道加右轉箭頭：西側下匝道右轉的等待（一小時、尖峰）固定配時 137.1 到 19.8 秒，智慧配時 44.5 到 17.3 秒</li><li>整體平均等待（一小時）：尖峰固定 68.6 到 51.7、智慧 55.7 到 33.8；離峰固定 43.1 到 38.3、智慧 27.4 到 24.9。600 秒也是改善後較短（尖峰固定 56.1 到 45.7、智慧 41.4 到 32.4）</li><li>為什麼和 12-16 舊版相反：舊版現況是兩股車流同時放行，改善後多一個時相週期變長；新模型現況就是四個時相分開放行、週期同樣 121 秒，改善後沒有多出的週期代價。這是模型改了，不是實驗變好，照實講</li><li>右轉專用道、右轉箭頭、停等區是一起改的，沒有逐項隔離，不能說多少是箭頭的功勞</li></ul></aside>
+</section><section class="slide L-sense">
   <div class="hd"><div class="chip"><i class="s on"></i><i class="n"></i><i class="a"></i><b>感知層</b></div><h1>Pi 硬體：換電源、加散熱器</h1></div>
   <div class="main"><div class="row" style="gap:40px"><div style="flex:none"><svg width="1000" height="560" viewBox="0 0 1000 560" role="img"><line x1="40" y1="50" x2="1000" y2="50" stroke="#C4161C" stroke-width="4" stroke-dasharray="14 10"/><text x="996" y="38" font-size="30" text-anchor="end" style="fill:#C4161C" font-weight="700">約 80 度開始降頻</text><line x1="40" y1="450" x2="1000" y2="450" stroke="#24272B" stroke-width="3"/><rect x="70" y="100.0" width="150" height="350.0" fill="#F4B400"/><text x="145" y="150.0" font-size="38" font-weight="800" text-anchor="middle" style="fill:#24272B">68~70</text><text x="145" y="490" font-size="32" font-weight="800" text-anchor="middle">11/26</text><text x="145" y="530" font-size="30" text-anchor="middle" style="fill:#5A6068">換電源後</text><rect x="305" y="74.0" width="150" height="376.0" fill="#C4161C"/><text x="380" y="124.0" font-size="38" font-weight="800" text-anchor="middle" style="fill:#fff">75.2</text><text x="380" y="490" font-size="32" font-weight="800" text-anchor="middle">12/7</text><text x="380" y="530" font-size="30" text-anchor="middle" style="fill:#5A6068">加散熱器前</text><rect x="540" y="171.0" width="150" height="279.0" fill="#0A6B4A"/><text x="615" y="157.0" font-size="38" font-weight="800" text-anchor="middle">55.8</text><text x="615" y="490" font-size="32" font-weight="800" text-anchor="middle">12/7</text><text x="615" y="530" font-size="30" text-anchor="middle" style="fill:#5A6068">加散熱器後</text><rect x="775" y="189.5" width="150" height="260.5" fill="#0A6B4A"/><text x="850" y="175.5" font-size="38" font-weight="800" text-anchor="middle">52.1</text><text x="850" y="490" font-size="32" font-weight="800" text-anchor="middle">12/15</text><text x="850" y="530" font-size="30" text-anchor="middle" style="fill:#5A6068">部署後</text></svg></div>
 <div class="col gap16 grow">
@@ -501,61 +496,59 @@
   <aside class="notes"><ul><li>11/23 供電不足：dmesg 多次 Undervoltage，USB 的 RTL2832 接收器消失，整台掉線。結論是電源不夠</li><li>11/26 換新電源，throttled 0x0，但開機就 68 到 70 度</li><li>12/7 加散熱器：裝之前 75.2 度（throttled 0x20000，曾被降頻），裝之後開機 25 分鐘 55.8 度、0x0、1.2 GHz 全速</li><li>12/15 部署後實測 52.1 度，連續運行 8 天，undervoltage 0 次，可用記憶體 738 MB，fr24feed 仍連線</li><li>這些都是用 vcgencmd 量的，不是憑感覺</li></ul></aside>
 </section>
 <section class="slide L-app">
-  <div class="hd"><div class="chip"><i class="s"></i><i class="n"></i><i class="a on"></i><b>應用層</b></div><h1>維運：後台與開發中的功能</h1></div>
+  <div class="hd"><div class="chip"><i class="s"></i><i class="n"></i><i class="a on"></i><b>應用層</b></div><h1>維運：後台、登入與 CI</h1></div>
   <div class="main">
 <div class="row" style="gap:40px">
   <div class="col gap16" style="flex:none;width:940px">
     <img class="shot" src="img/admin.webp" width="940" height="454" alt="後台畫面（本機）">
-    <p class="xs">後台畫面。本機沒接 Pi，所以 Pi 那張卡顯示尚未收到</p>
+    <p class="xs">後台畫面（本機測試站，站長身分）。本機沒接 Pi，所以 Pi 那張卡顯示尚未收到</p>
   </div>
   <div class="col gap16 grow">
-    <div class="card"><div class="row" style="gap:16px;align-items:center"><span class="tag mid">本機完成</span><h3 style="margin:0">後台</h3></div>
-      <p style="margin-top:8px">看桌機與 Pi 的數值、鎖定前台控制。<b>Access</b> 是在網站前加一道 Google 登入。</p><p class="xs" style="margin-top:6px">還沒經 Cloudflare 真的登入走過一次</p></div>
+    <div class="card"><div class="row" style="gap:16px;align-items:center"><span class="tag ok">完成</span><h3 style="margin:0">登入與後台</h3></div>
+      <p style="margin-top:8px">前台要登入（限高科大帳號），操作記帳號。<b>站長</b>全管，<b>操作員</b>唯讀。</p><p class="xs" style="margin-top:6px">12-17 已實際登入確認</p></div>
     <div class="card"><div class="row" style="gap:16px;align-items:center"><span class="tag mid">部分</span><h3 style="margin:0">OpenTelemetry</h3></div>
       <p style="margin-top:8px">Pi 到 controller 串成同一條 trace。程式已接好，實機匯出還沒跑。</p></div>
-    <div class="card"><div class="row" style="gap:16px;align-items:center"><span class="tag no">未開始</span><h3 style="margin:0">GitHub Actions</h3></div>
-      <p style="margin-top:8px">自動交叉編譯</p></div>
-    <p class="xs">報告前最後狀態 <span class="todo">待填：12/21 前更新</span></p>
+    <div class="card"><div class="row" style="gap:16px;align-items:center"><span class="tag ok">完成</span><h3 style="margin:0">GitHub Actions</h3></div>
+      <p style="margin-top:8px">檢查與交叉編譯，最近四次都成功</p><p class="xs" style="margin-top:6px">CI 產物在 Pi 上執行：沒紀錄</p></div>
   </div>
-</div><div class="src">資料：專案進度紀錄第 10 節（後台與可觀測性）</div></div>
-  <div class="ft"><span>SignalForge 訊號鍛造場</span><span class="spk">講者 李秉威<span class="pg"></span></span></div>
-  <aside class="notes"><ul><li>後台：Cloudflare Access 擋在前面，Google 登入，controller 再驗一次 JWT。可看桌機與 Pi 數值、鎖定前台、配時、模擬斷線、跑實驗</li><li>狀態照實講：本機測過，沒真的經 Cloudflare 登入走過。Pi 數值在 Windows 讀不到，實機沒驗</li><li>OpenTelemetry：程式接線完成並用 in-memory exporter 測過跨裝置 trace，實機 OTLP 匯出沒跑</li><li>GitHub Actions 還沒開始</li><li>12/21 前更新這頁的狀態，完成的才能講成完成</li></ul></aside>
+</div><div class="src">資料：專案進度紀錄第 10 節與 2026-12-17 補記</div></div>
+  <div class="ft"><span>SignalForge 訊號鍛造場</span><span class="spk">講者 游騰毅<span class="pg"></span></span></div>
+  <aside class="notes"><ul><li>前台操作改成登入後才能用：限高科大帳號（Cloudflare Access 的 Google 登入），controller 再驗一次 JWT；外部沒登入的控制請求回 401，舊的 /api/control/* 只剩本機可用，登入後走 /api/admin/control/*，每次操作記錄帳號，後台看得到登入與操作紀錄</li><li>兩種角色：站長可以全部管理（重置展示、鎖定前台、開關實驗室、配時、模擬斷線、執行實驗、停用帳號）；操作員唯讀，看得到站長區塊但按了沒反應，後端也會擋（回 403 並記被拒）</li><li>12-17 使用者用 Google 帳號實際登入後台成功。Pi 數值在 Windows 讀不到，Pi 欄位與 OTLP 匯出沒在實機上跑過</li><li>OpenTelemetry：程式接線完成並用 in-memory exporter 測過跨裝置 trace，實機 OTLP 匯出沒跑</li><li>GitHub Actions：workflow 在 repo 裡（fmt、clippy、test、aarch64 musl 交叉編譯、WASM），12-17 查最近四次都成功；CI 產物在 Pi 上實際執行沒有紀錄，不能講成已驗證</li></ul></aside>
 </section>
 <section class="slide L-app">
-  <div class="hd"><div class="chip"><i class="s"></i><i class="n"></i><i class="a on"></i><b>應用層</b></div><h1>結論：標誌標線與燈號控制都很重要</h1></div>
+  <div class="hd"><div class="chip"><i class="s"></i><i class="n"></i><i class="a on"></i><b>應用層</b></div><h1>結論：車道配置解回堵，燈號控制換等待</h1></div>
   <div class="main">
 <div class="row" style="gap:28px;align-items:stretch">
   <div class="card grow" style="--cc:var(--good);background:#FCFCFA">
-    <h3 style="color:var(--good)">標誌標線</h3>
-    <div class="stat"><div class="n" style="color:var(--good);font-size:80px">70.6 <span style="color:var(--ink);font-size:48px">到</span> 0</div><div class="t" style="color:var(--ink);font-size:32px">交織衝突（尖峰、固定配時），10 組全部歸零</div></div>
-    <div class="stat" style="margin-top:20px"><div class="n" style="color:var(--good);font-size:80px">54.5 <span style="color:var(--ink);font-size:48px">到</span> 20.5</div><div class="t" style="color:var(--ink);font-size:32px">西側下匝道右轉的等待（秒，尖峰、固定配時）</div></div>
+    <h3 style="color:var(--good)">車道配置（改善後）</h3>
+    <div class="stat"><div class="n" style="color:var(--good);font-size:80px">2384 <span style="color:var(--ink);font-size:48px">到</span> 0</div><div class="t" style="color:var(--ink);font-size:32px">匝道回堵秒數（一小時、尖峰、固定配時）；停等區是假設值</div></div>
+    <div class="stat" style="margin-top:20px"><div class="n" style="color:var(--good);font-size:80px">137 <span style="color:var(--ink);font-size:48px">到</span> 20</div><div class="t" style="color:var(--ink);font-size:32px">西側下匝道右轉的等待（秒，一小時、尖峰、固定）</div></div>
   </div>
   <div class="card grow" style="--cc:var(--net);background:#FCFCFA">
-    <h3 style="color:var(--net)">燈號控制</h3>
-    <div class="stat"><div class="n" style="color:var(--net);font-size:80px">20 / 20</div><div class="t" style="color:var(--ink);font-size:32px">智慧配時的平均等待都比固定短（少 17 到 45%）</div></div>
-    <div class="stat" style="margin-top:20px"><div class="n" style="color:var(--net);font-size:80px">10 / 10</div><div class="t" style="color:var(--ink);font-size:32px">200% 車流過載後回得來；固定配時只有 4 / 10</div></div>
+    <h3 style="color:var(--net)">燈號控制（智慧配時）</h3>
+    <div class="stat"><div class="n" style="color:var(--net);font-size:80px">40 / 40</div><div class="t" style="color:var(--ink);font-size:32px">平均等待都比固定短（少 6 到 45%）；救護車等燈 0 秒</div></div>
+    <div class="stat" style="margin-top:20px"><div class="n" style="color:var(--net);font-size:80px">2384 <span style="color:var(--ink);font-size:48px">到</span> 29</div><div class="t" style="color:var(--ink);font-size:32px">匝道保護：現況一小時尖峰的回堵秒數（固定到智慧）</div></div>
   </div>
   <div class="card grow" style="--cc:var(--bad);background:#FCFCFA">
     <h3 style="color:var(--bad)">代價，照實講</h3>
     <ul class="list" style="font-size:34px">
-      <li>改善後整體平均等待，20 組全部比現況長</li>
-      <li>智慧配時沒有減少現況的交織衝突</li>
-      <li>左轉車自己的等待，智慧多數格子較長</li>
+      <li>一小時尖峰現況，智慧配時仍有回堵 28.6 秒</li>
+      <li>平面側車道被讓路：直行上國道 43 到 87 秒</li>
+      <li>連接段滿載 179 到 657 秒，東側最長排隊 56 到 71 台</li>
     </ul>
   </div>
 </div>
-<p style="margin-top:44px;font-size:48px;font-weight:800;line-height:1.35">交織衝突是標線與分流消除的；<br>等待與過載後的恢復，是燈號控制決定的。</p></div>
-  <div class="ft"><span>SignalForge 訊號鍛造場</span><span class="spk">講者 林家羽<span class="pg"></span></span></div>
+<p style="margin-top:44px;font-size:48px;font-weight:800;line-height:1.35">回堵是車道配置解掉的；<br>智慧配時把等待降下來，代價是別的方向。</p></div>
+  <div class="ft"><span>SignalForge 訊號鍛造場</span><span class="spk">講者 李秉威<span class="pg"></span></span></div>
   <aside class="notes"><ul>
-    <li>這頁是整份報告要讓大家帶走的結論：標誌標線與燈號控制，各管一件事</li>
-    <li>標誌標線（改善後的車道配置）：交織衝突 10 組全部歸零，尖峰固定配時 70.6 次到 0。右轉箭頭加分流讓西側下匝道右轉的等待從 54.5 降到 20.5 秒（尖峰、固定）。這是標線與分流消除的，智慧配時做不到：現況配置下智慧配時的交織衝突是 71.0 次，和固定配時的 70.6 次差不多</li>
-    <li>燈號控制：智慧配時 20 組平均等待都比固定短，少 17 到 45%；救護車平均 2.2 到 3.0 秒，固定配時 32 或 47 秒。跑一小時，尖峰改善前固定配時排隊 60 台累積到 108 台，智慧配時穩定在 40 台左右。200% 車流過載十分鐘後回到 100%，智慧配時 10 次全部回到平常水位，固定配時只有 4 次</li>
-    <li>代價：改善後整體平均等待 20 組都比現況長（多一個時相、週期 87 變 121 秒，是推測）；智慧配時沒有減少現況的交織衝突；左轉車自己的等待在智慧配時下八格有六格較長</li>
-    <li>同時採用標線與智慧配時，比現況固定配時短（尖峰 34.2 對 36.4 秒、離峰 23.0 對 25.7 秒）且交織歸零，但比只換智慧配時的現況（28.7、15.9 秒）長</li>
-    <li>假設：時相順序與左轉綠燈 15 秒是模型假設，右轉箭頭是我們的設計，不是現場現況；車流是模擬、到達率是假設值</li>
+    <li>這頁是整份報告要讓大家帶走的結論：車道配置與燈號控制，各管一件事</li>
+    <li>車道配置（改善後）：一小時尖峰現況固定配時回堵 2383.6 秒，改善後 0；右轉專用道加箭頭讓西側下匝道右轉的等待從 137.1 降到 19.8 秒。注意停等區 9 和 18 台是假設值、只影響回堵這個指標，所以回堵歸零主要反映停等區變長</li>
+    <li>燈號控制：40 次模擬智慧配時的平均等待全部比固定短，少 6 到 45%；救護車到停止線後等燈 0 秒（660 台），固定配時平均 40 到 44 秒；匝道保護讓一小時尖峰現況的回堵從 2383.6 降到 28.6 秒</li>
+    <li>代價：智慧配時在一小時尖峰現況仍有回堵（5 個種子有 4 個，最多回堵 13 輛），不是 0；因為優先放行下匝道，西側平面側車道的車等更久（直行上國道 43.0 到 86.6 秒），連接段滿載秒數 179.0 到 656.8，東側最長排隊 55.6 到 70.6 台</li>
+    <li>同時採用改善後配置與智慧配時，一小時尖峰平均等待 33.8 秒，現況固定是 68.6 秒，兩種手段都用最短</li>
+    <li>假設與限制：時相順序來自組員現場觀察，不是官方時制計畫；停等區 9／18 台是假設值；接近時間 8 秒、匝道保護門檻 0.7 是本專題設定值；右轉箭頭是我們的設計；車流是模擬、到達率是假設值；5 個種子，600 秒與一小時各 20 組。舊的「交織衝突」指標已停用，不再當結果</li>
   </ul></aside>
-</section>
-<section class="slide L-all">
+</section><section class="slide L-all">
   <div class="hd"><div class="chip"><i class="s on"></i><i class="n on"></i><i class="a on"></i><b>感知層、網路層、應用層</b></div><h1>延伸與結論</h1></div>
   <div class="main">
 <div class="row" style="gap:28px">
@@ -564,11 +557,11 @@
   <div class="card grow"><h3 style="color:var(--app)">技術延伸</h3>
     <ul class="list sm" style="font-size:34px"><li>Pi 接攝影機，用 YOLO 偵測車輛，上報介面不用改</li><li>多路口綠波</li><li>AI 預測配時</li><li>夜間閃黃燈</li><li>V2X：救護車提前請求路權</li></ul></div>
   <div class="card grow" style="--cc:var(--bad)"><h3 style="color:var(--bad)">限制要講</h3>
-    <ul class="list sm" style="font-size:34px"><li>車流是模擬，比例是假設值</li><li>5 個種子，每次 600 秒</li><li>時相順序、左轉綠燈 15 秒是假設</li><li>Pi 實際拔網路線沒測 <span class="todo">待填</span></li></ul></div>
+    <ul class="list sm" style="font-size:34px"><li>車流是模擬，比例是假設值</li><li>5 個種子，共 40 組模擬</li><li>停等區 9／18 台是假設</li><li>Pi 實際拔網路線沒測 <span class="todo">待填</span></li></ul></div>
 </div>
 <div style="margin-top:24px;display:flex;align-items:center;justify-content:center;gap:44px"><img src="img/qr-site.png" width="200" height="200" alt="traffic.kbs0830.com 的 QR code" style="image-rendering:pixelated"><div><p style="font-size:68px;font-weight:800;color:var(--net)" class="mono">traffic.kbs0830.com</p><p class="sm">手機掃 QR code 就能開，現場可以自己按按看</p></div></div></div>
-  <div class="ft"><span>SignalForge 訊號鍛造場</span><span class="spk">講者 林家羽<span class="pg"></span></span></div>
-  <aside class="notes"><ul><li>延伸：Pi 加 YOLO 車輛偵測、多路口綠波、AI 配時預測、夜間閃黃燈、V2X 救護車提前請求</li><li>回頭扣特色：全棧 Rust、DTLS 1.3 沒有降級、三種通訊、數字現場量</li><li>限制：車流是模擬、種子 5 個、時相順序與左轉綠燈 15 秒是模型假設、右轉箭頭是我們的設計、Pi 實際拔網路線沒測（依最後狀態更新）</li><li>網址 traffic.kbs0830.com，現場可以開來按。謝謝各位</li></ul></aside>
+  <div class="ft"><span>SignalForge 訊號鍛造場</span><span class="spk">講者 李秉威<span class="pg"></span></span></div>
+  <aside class="notes"><ul><li>延伸：Pi 加 YOLO 車輛偵測、多路口綠波、AI 配時預測、夜間閃黃燈、V2X 救護車提前請求</li><li>回頭扣特色：全棧 Rust、DTLS 1.3 沒有降級、三種通訊、數字現場量、前台操作要登入</li><li>限制：車流是模擬、種子 5 個（600 秒與一小時各 20 組）、時相順序來自組員現場觀察不是官方時制計畫、停等區 9／18 台與接近時間 8 秒、匝道保護門檻 0.7 是設定值、右轉箭頭是我們的設計、智慧配時在一小時尖峰現況仍有回堵、Pi 實際拔網路線沒測（依最後狀態更新）</li><li>網址 traffic.kbs0830.com，現場可以開來按。謝謝各位</li></ul></aside>
 </section>
 <section class="slide L-all">
   <div class="hd"><div class="chip"><i class="s on"></i><i class="n on"></i><i class="a on"></i><b>感知層、網路層、應用層</b></div><h1>問答</h1></div>
@@ -590,8 +583,8 @@
   <p class="lead">謝謝各位。網址 <span class="mono" style="color:var(--net);font-weight:800">traffic.kbs0830.com</span></p>
   <img src="img/qr-site.png" width="190" height="190" alt="traffic.kbs0830.com 的 QR code" style="image-rendering:pixelated;display:block;margin:20px auto 0">
 </div></div>
-  <div class="ft"><span>SignalForge 訊號鍛造場</span><span class="spk">講者 全員<span class="pg"></span></span></div>
-  <aside class="notes"><ul><li>為什麼不用 MQTT：規格禁用，MQTT 要多一個 broker，CoAP 是一問一答，Pi 這邊更輕</li><li>為什麼 DTLS 用憑證不用 PSK：dimpl 的 PSK 只支援 1.2，我們不降級</li><li>Pi 斷線時號誌怎麼辦：智慧模式改固定秒數繼續輪轉，恢復後再回動態配時</li><li>數字是不是挑過種子：5 個種子事先固定（20261222 到 20261226），全部列出，沒有挑</li><li>Pi 帶去學校怎麼辦：Pi 留在家裡，經 Tunnel 連線</li><li>改善後為什麼整體等待變長：推測是 4 時相、固定週期從 87 秒變 121 秒，沒另外驗證</li></ul></aside>
+  <div class="ft"><span>SignalForge 訊號鍛造場</span><span class="spk">講者 李秉威<span class="pg"></span></span></div>
+  <aside class="notes"><ul><li>為什麼不用 MQTT：規格禁用，MQTT 要多一個 broker，CoAP 是一問一答，Pi 這邊更輕</li><li>為什麼 DTLS 用憑證不用 PSK：dimpl 的 PSK 只支援 1.2，我們不降級</li><li>Pi 斷線時號誌怎麼辦：智慧模式改固定秒數繼續輪轉，恢復後再回動態配時</li><li>數字是不是挑過種子：5 個種子事先固定（20261222 到 20261226），全部列出，沒有挑；今天（12-17）新模型在正式站重跑</li><li>Pi 帶去學校怎麼辦：Pi 留在家裡，經 Tunnel 連線</li><li>智慧配時有沒有比較差的地方：有。一小時尖峰現況仍有回堵，平面側車道被讓路、連接段滿載與東側最長排隊也變差；平均等待 40 次全部比固定短</li><li>回堵歸零是不是停等區加倍造成的：主要是。停等區 9 和 18 台是假設值，只影響回堵這個指標</li><li>為什麼要登入：公開網址上的控制要有人負責，限高科大帳號，每次操作記錄帳號</li></ul></aside>
 </section>
 </div>
 </div>
