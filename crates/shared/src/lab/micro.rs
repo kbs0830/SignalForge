@@ -1750,6 +1750,7 @@ impl LabSim {
         // 不堵路口：出口段入口處沒有空間就不進去
         // 路口淨空（號誌路口、飢餓救濟開著時）：已經在路口方框裡、要去同一條出口車道的車也要算進去，
         // 出口段（含連接段）剩下的空間容不下它們加上我，綠燈也不進方框，停在停止線後
+        let relief_node = matches!(nn.control, Control::Signal(_)) && self.relief(node);
         let box_full = v.route.get(v.ri + 2).is_some_and(|&(es, _)| {
             self.by_seg[es].last().is_some_and(|&ui| {
                 let reserved = if matches!(nn.control, Control::Signal(_)) && self.relief(node) {
@@ -1761,8 +1762,10 @@ impl LabSim {
                 } else {
                     0.0
                 };
+                // 出口段有排隊（任何一輛停著）時，最後一輛還在動也不算有空間：它很快就會停在排隊尾端
+                let queued = self.by_seg[es].iter().any(|&u| self.veh[u].v < 2.0);
                 self.veh[ui].pos - self.veh[ui].len < v.len + 1.0 + reserved * (v.len + 1.5)
-                    && self.veh[ui].v < 2.0
+                    && (self.veh[ui].v < 2.0 || (reserved > 0.0 || relief_node) && queued)
             })
         });
         let closed = |min_gap: f64| Gate {

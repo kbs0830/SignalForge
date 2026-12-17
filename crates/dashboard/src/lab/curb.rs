@@ -86,6 +86,7 @@ pub fn live_sentence(name_a: &str, name_b: &str, a: &SideLive, b: &SideLive, t_s
 
 fn side(label: &str, bay: bool) -> Side {
     let (mut map, demand) = curb_junction(bay);
+    map.smart_signals();
     map.name = label.to_string();
     Side {
         label: label.to_string(),

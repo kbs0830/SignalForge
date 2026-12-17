@@ -346,6 +346,18 @@ impl Node {
 }
 
 impl LabMap {
+    /// 所有號誌路口改成智慧（感應）號誌（2026-12-17，使用者要求實驗室每個題目的號誌都是智慧號誌）：
+    /// 最小綠、空檔延長、每個時相的最大綠燈＝當下流量 Webster 綠燈 ×1.5、沒有呼叫的時相跳過；
+    /// 有左轉專用時相時左轉也跟著感應（智慧左轉）。參數沿用「智慧號誌」題目的感應式，不逐題調。
+    pub fn smart_signals(&mut self) {
+        for n in &mut self.nodes {
+            if let Control::Signal(c) = &mut n.control {
+                c.timing = Timing::Actuated;
+                c.max_green_factor = Some(super::timing::MAX_GREEN_FACTOR);
+            }
+        }
+    }
+
     /// 某來向若有連接段，回傳對面的 (node, arm)。
     pub fn link_of(&self, node: usize, arm: usize) -> Option<(usize, usize)> {
         self.links.iter().find_map(|l| {

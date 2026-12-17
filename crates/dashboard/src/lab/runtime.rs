@@ -240,6 +240,8 @@ pub struct Titles {
     pub present: [Present; 2],
     /// 這一組主要看哪一類車（決定數字列與差距句看什麼）。
     pub focus: Focus,
+    /// 兩側路口的號誌是哪一種（畫面上名牌旁邊的標示）；沒有號誌的路口是 `None`。
+    pub signal: [Option<&'static str>; 2],
 }
 
 /// 頁面上所有與模擬有關的 signal 與執行期狀態（全部 `Copy`，可直接搬進閉包）。
@@ -338,6 +340,7 @@ impl SimCtl {
                         let scene = RScene::new(&demand, sim.layout());
                         let scene_nodes = scene.node_geos();
                         titles.names[i].clone_from(&def.label);
+                        titles.signal[i] = pairs::signal_tag(&def.map);
                         titles.present[i] = scene.present;
                         r.sides[i] = Some(One {
                             sim,

@@ -65,7 +65,6 @@ str_field!(g_yellow, s_yellow, yellow);
 str_field!(g_all_red, s_all_red, all_red);
 str_field!(g_ped, s_ped, pedestrian);
 str_field!(g_min_green, s_min_green, min_green);
-str_field!(g_max_green, s_max_green, max_green);
 str_field!(g_gap, s_gap, gap);
 str_field!(g_ring_radius, s_ring_radius, ring_radius);
 str_field!(g_major_vph, s_major_vph, major_vph);
@@ -260,11 +259,11 @@ pub fn CustomForm(ctl: SimCtl) -> impl IntoView {
                                     actuated()
                                         .then(|| {
                                             view! {
-                                                <div class="mt-2 grid grid-cols-3 gap-2">
+                                                <div class="mt-2 grid grid-cols-2 gap-2">
                                                     <NumField label="最短綠" unit="秒" form=form get=g_min_green set=s_min_green />
-                                                    <NumField label="最長綠" unit="秒" form=form get=g_max_green set=s_max_green />
                                                     <NumField label="斷流空檔" unit="秒" form=form get=g_gap set=s_gap />
                                                 </div>
+                                                <p class="note mt-1">"每個時相的最大綠燈＝當下車流量用 Webster 法算出的綠燈 ×1.5（下限 11 秒），和所有題目的智慧號誌同一套。"</p>
                                             }
                                         })
                                 }}

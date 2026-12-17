@@ -1,4 +1,4 @@
-//! 「停車再開 對 紅綠燈」（八車道幹道）：兩側、結論用的情境與結論文字。
+//! 「停車再開 對 智慧號誌」（八車道幹道）：兩側、結論用的情境與結論文字。
 //!
 //! 路口規格與每個參數的出處在 `MapSpec::wide_arterial`（shared）：幹道雙向各 4 車道、支道雙向各 1 車道，同一組車流，
 //! A 在支道設停車再開標誌（幹道不管制），B 改裝固定配時的兩時相號誌。這裡只負責把它變成兩側與結論。
@@ -15,8 +15,8 @@ pub const PRESET_ID: &str = "wide_stop_signal";
 
 pub const TOPIC: super::topics::Topic = super::topics::Topic {
     id: PRESET_ID,
-    heading: "這一題的結論：八車道幹道，停車再開 對 紅綠燈",
-    claim_title: "停車再開 對 紅綠燈",
+    heading: "這一題的結論：八車道幹道，停車再開 對 智慧號誌",
+    claim_title: "停車再開 對 智慧號誌",
     scenarios,
     claim,
 };
@@ -27,13 +27,13 @@ pub fn spec(control: ControlKind) -> MapSpec {
 }
 
 pub const LABEL_STOP: &str = "支道停車再開（八車道幹道）";
-pub const LABEL_SIGNAL: &str = "固定配時紅綠燈（八車道幹道）";
+pub const LABEL_SIGNAL: &str = "智慧號誌（八車道幹道）";
 
 /// 預設組的兩側。
 pub fn sides() -> Result<(Side, Side), String> {
     Ok((
         Side::from_spec(LABEL_STOP, &spec(ControlKind::TwoWayStop))?,
-        Side::from_spec(LABEL_SIGNAL, &spec(ControlKind::Signal))?,
+        Side::from_spec(LABEL_SIGNAL, &spec(ControlKind::Signal))?.smart(),
     ))
 }
 
@@ -77,6 +77,7 @@ pub fn scenarios() -> Vec<Scenario> {
             let Ok((mut map, demand)) = spec(control).build() else {
                 continue;
             };
+            map.smart_signals();
             map.name = label.to_string();
             v.push(Scenario {
                 name: name_of(stop, pct),
@@ -95,31 +96,31 @@ fn unstable(r: &ScenarioResult) -> bool {
     r.mean_delay_sd_s > 0.3 * delay(r)
 }
 
-/// 平均等待：停車再開（A）對紅綠燈（B）。回傳一句，如實說誰比較短、或看不出差別。
+/// 平均等待：停車再開（A）對智慧號誌（B）。回傳一句，如實說誰比較短、或看不出差別。
 fn delay_verdict(a: &ScenarioResult, b: &ScenarioResult) -> String {
     let (da, db) = (delay(a), delay(b));
     if within_noise(a, b) {
         return format!(
-            "平均等待看不出差別（停車再開 {} 秒、紅綠燈 {} 秒，差距在 5 個種子的變動範圍內）",
+            "平均等待看不出差別（停車再開 {} 秒、智慧號誌 {} 秒，差距在 5 個種子的變動範圍內）",
             f1(da),
             f1(db)
         );
     }
     match dir(da, db, 0.5) {
         Dir::Down => format!(
-            "紅綠燈比停車再開每輛車平均少等 {} 秒（{} 秒對 {} 秒）",
+            "智慧號誌比停車再開每輛車平均少等 {} 秒（{} 秒對 {} 秒）",
             f1(da - db),
             f1(db),
             f1(da)
         ),
         Dir::Up => format!(
-            "停車再開反而比紅綠燈每輛車平均少等 {} 秒（{} 秒對 {} 秒）",
+            "停車再開反而比智慧號誌每輛車平均少等 {} 秒（{} 秒對 {} 秒）",
             f1(db - da),
             f1(da),
             f1(db)
         ),
         Dir::Same => format!(
-            "平均等待差不多（停車再開 {} 秒、紅綠燈 {} 秒）",
+            "平均等待差不多（停車再開 {} 秒、智慧號誌 {} 秒）",
             f1(da),
             f1(db)
         ),
@@ -129,14 +130,14 @@ fn delay_verdict(a: &ScenarioResult, b: &ScenarioResult) -> String {
 fn conflict_verdict(a: &ScenarioResult, b: &ScenarioResult) -> String {
     let (ca, cb) = (a.mean.conflicts, b.mean.conflicts);
     let w = match dir(ca, cb, 0.25) {
-        Dir::Down => "紅綠燈較少",
+        Dir::Down => "智慧號誌較少",
         Dir::Up => "停車再開較少",
         Dir::Same => "差不多",
     };
     format!("衝突 {} 次對 {} 次（{w}）", f1(ca), f1(cb))
 }
 
-/// 「停車再開 對 紅綠燈」的結論：全部由 5 個固定種子、每個 600 秒的平均產生，沒有寫死。
+/// 「停車再開 對 智慧號誌」的結論：全部由 5 個固定種子、每個 600 秒的平均產生，沒有寫死。
 /// 三個流量檔各說一次；哪邊比較好就說哪邊，沒有差別就說沒有差別。
 pub fn claim(rs: &[ScenarioResult]) -> Option<Claim> {
     let mut c = Claim::default();
@@ -160,14 +161,14 @@ pub fn claim(rs: &[ScenarioResult]) -> Option<Claim> {
             metric: m_delay,
             a_name: "停車再開",
             a: delay(a),
-            b_name: "紅綠燈",
+            b_name: "智慧號誌",
             b: delay(b),
         });
         c.rows.push(BarRow {
             metric: m_conf,
             a_name: "停車再開",
             a: a.mean.conflicts,
-            b_name: "紅綠燈",
+            b_name: "智慧號誌",
             b: b.mean.conflicts,
         });
         if unstable(a) || unstable(b) {
@@ -177,7 +178,7 @@ pub fn claim(rs: &[ScenarioResult]) -> Option<Claim> {
                 f1(b.mean_delay_sd_s)
             ));
         }
-        for (who, r) in [("停車再開", a), ("紅綠燈", b)] {
+        for (who, r) in [("停車再開", a), ("智慧號誌", b)] {
             if let Some(n) = super::gap::minor_starved_note(
                 &format!("{name}、{who}"),
                 r.mean.finished_minor.round() as u32,
@@ -190,7 +191,7 @@ pub fn claim(rs: &[ScenarioResult]) -> Option<Claim> {
         let (ua, ub) = (a.mean.unfinished, b.mean.unfinished);
         if ua.max(ub) >= 20.0 {
             c.notes.push(format!(
-                "{name}：600 秒結束時還沒通過路口的車，停車再開平均 {} 輛、紅綠燈 {} 輛；這些車的等待算到結束那一刻為止，所以實際等待比數字更長。",
+                "{name}：600 秒結束時還沒通過路口的車，停車再開平均 {} 輛、智慧號誌 {} 輛；這些車的等待算到結束那一刻為止，所以實際等待比數字更長。",
                 f1(ua),
                 f1(ub)
             ));
@@ -202,7 +203,7 @@ pub fn claim(rs: &[ScenarioResult]) -> Option<Claim> {
         find(rs, &name_of(false, 100)),
     ) {
         c.notes.push(format!(
-            "平常流量下各動線的平均等待：停車再開左轉 {}、直行 {}、右轉 {} 秒；紅綠燈左轉 {}、直行 {}、右轉 {} 秒。兩時相的許可式左轉要在對向四車道的空檔裡穿越，左轉車與跟在後面的同車道直行車都會等比較久。",
+            "平常流量下各動線的平均等待：停車再開左轉 {}、直行 {}、右轉 {} 秒；智慧號誌左轉 {}、直行 {}、右轉 {} 秒。兩時相的許可式左轉要在對向四車道的空檔裡穿越，左轉車與跟在後面的同車道直行車都會等比較久。",
             f1(a.mean.delay_left_s),
             f1(a.mean.delay_through_s),
             f1(a.mean.delay_right_s),
@@ -224,7 +225,7 @@ pub fn claim(rs: &[ScenarioResult]) -> Option<Claim> {
         "車流量是本專題的假設（幹道每進口 1000 veh/h、支道 250 veh/h，各 4 與 1 條車道，每條車道約 250 veh/h，沿用其他號誌題目的做法），不是實測。".to_string(),
     );
     c.notes.push(
-        "號誌是兩時相、許可式左轉、Webster 自動配時；沒有算行人穿越八車道所需的綠燈時間，真實的號誌週期會比這裡長。對向的左轉車與右轉車駛入同一個出口車道時，照《道路交通安全規則》第 102 條第 1 項第 8 款：右轉車讓左轉車先行；支道出口只有一條車道所以適用，幹道出口四條車道，右轉進外側、左轉進內側，不互讓。".to_string(),
+        "智慧（感應式）號誌：兩時相、許可式左轉、最小綠＋空檔延長、每個時相最大綠燈＝當下流量 Webster 綠燈 ×1.5。因為每個進口只有一條共用車道，改成保護式只能四個進口輪流放行，就算感應式會跳過沒車的時相，100% 的平均等待仍由 28.3 秒變 44.4 秒，所以維持許可式（docs/LAB-MODEL.md §19）；沒有算行人穿越八車道所需的綠燈時間，真實的號誌週期會比這裡長。對向的左轉車與右轉車駛入同一個出口車道時，照《道路交通安全規則》第 102 條第 1 項第 8 款：右轉車讓左轉車先行；支道出口只有一條車道所以適用，幹道出口四條車道，右轉進外側、左轉進內側，不互讓。".to_string(),
     );
     Some(c)
 }
@@ -310,7 +311,7 @@ mod tests {
     }
 
     #[test]
-    fn 紅綠燈比較好時照實寫() {
+    fn 智慧號誌比較好時照實寫() {
         let rs = all_levels(
             [(10.0, 1.0), (50.0, 2.0), (70.0, 4.0)],
             [(15.0, 0.5), (30.0, 1.0), (45.0, 0.5)],
@@ -320,23 +321,23 @@ mod tests {
         // 大字講平常流量
         assert!(c.text.starts_with("平常"), "{}", c.text);
         assert!(
-            c.text.contains("紅綠燈比停車再開每輛車平均少等 20.0 秒"),
+            c.text.contains("智慧號誌比停車再開每輛車平均少等 20.0 秒"),
             "{}",
             c.text
         );
         assert!(
-            c.text.contains("衝突 2.0 次對 1.0 次（紅綠燈較少）"),
+            c.text.contains("衝突 2.0 次對 1.0 次（智慧號誌較少）"),
             "{}",
             c.text
         );
         let all = c.details.concat();
-        // 離峰是停車再開比較快：不能硬說紅綠燈比較好
+        // 離峰是停車再開比較快：不能硬說智慧號誌比較好
         assert!(
-            all.contains("離峰（流量 50%）：停車再開反而比紅綠燈每輛車平均少等 5.0 秒"),
+            all.contains("離峰（流量 50%）：停車再開反而比智慧號誌每輛車平均少等 5.0 秒"),
             "{all}"
         );
         assert!(
-            all.contains("尖峰（流量 130%）：紅綠燈比停車再開每輛車平均少等 25.0 秒"),
+            all.contains("尖峰（流量 130%）：智慧號誌比停車再開每輛車平均少等 25.0 秒"),
             "{all}"
         );
         assert_eq!(c.rows.len(), 6);
