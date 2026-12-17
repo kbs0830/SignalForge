@@ -306,6 +306,9 @@ pub struct LabSim {
     conflicts_by_kind: [u32; 3],
     red_entries: u32,
     risky_gaps: u32,
+    /// 圓環環道內換車道的次數，與換進去時目標車道上有車太近的次數（只量不管，見 `note_ring_change`）。
+    ring_changes: u32,
+    ring_changes_risky: u32,
     overlap_active: Vec<(u32, u32)>,
     /// 同車種的前一台（同一路段、同一類車；沒有為 NONE）。
     ahead: Vec<usize>,
@@ -417,6 +420,8 @@ impl LabSim {
             ahead: Vec::new(),
             red_entries: 0,
             risky_gaps: 0,
+            ring_changes: 0,
+            ring_changes_risky: 0,
             overlap_active: Vec::new(),
             sneak_used: vec![0; total + 16],
             arm_offset,
@@ -1095,6 +1100,60 @@ impl LabSim {
             cs.bypass += bypassed;
         }
         changed
+    }
+
+    /// 圓環環道內換車道（出環前從內側切到外側車道）：車剛從環道的上一段 `prev_seg` 換到下一段，兩段車道不同就算一次。
+    /// 只量不管：模型裡這個換道不用等空檔（見 LAB-MODEL.md §14），這裡另外數「換進去的當下，目標車道上有沒有車太近」——
+    /// 上游來車（不是要離開環道的）依 `ring_guard` 同樣的算法，到達時間小於 `SAFE_GAP_S` 秒，或目標路段上有車的車身（含 3 公尺餘裕）蓋住我的位置。
+    /// 進環（進口車道接到環道）不算環內換道。
+    fn note_ring_change(&mut self, i: usize, prev_seg: usize) {
+        let v = &self.veh[i];
+        let (cur, _) = v.route[v.ri];
+        let (SegKind::Ring { lane: l0, .. }, SegKind::Ring { node, k, lane: l1 }) =
+            (self.net.segs[prev_seg].kind, self.net.segs[cur].kind)
+        else {
+            return;
+        };
+        if l0 == l1 {
+            return;
+        }
+        let ring = self.net.nodes[node]
+            .ring
+            .as_ref()
+            .unwrap_or_else(|| unreachable!());
+        let n = ring.order.len();
+        let upstream_seg = ring.segs[(k + n - 1) % n][l1];
+        let on_seg = |u: &Veh, s: usize| u.route[u.ri].0 == s;
+        let mut risky = false;
+        for (s, upstream) in [(upstream_seg, true), (cur, false)] {
+            for &ui in &self.by_seg[s] {
+                if ui == i {
+                    continue;
+                }
+                let u = &self.veh[ui];
+                if !on_seg(u, s) {
+                    continue;
+                }
+                if upstream {
+                    let leaves = u.route.get(u.ri + 1).is_some_and(|&(ns, _)| {
+                        !matches!(self.net.segs[ns].kind, SegKind::Ring { .. })
+                    });
+                    if leaves {
+                        continue;
+                    }
+                    let dist = self.net.segs[s].len - u.pos + v.pos;
+                    if dist / u.v.max(V_MIN_ARRIVE) < SAFE_GAP_S {
+                        risky = true;
+                    }
+                } else if u.pos > v.pos - v.len && u.pos - u.len < v.pos + 3.0 {
+                    risky = true;
+                }
+            }
+        }
+        self.ring_changes += 1;
+        if risky {
+            self.ring_changes_risky += 1;
+        }
     }
 
     /// 避車灣下一台車該停哪一格（0＝最前面那一格）：停在灣內（或正在進灣）最後面那台車的後面；灣滿了回傳 `None`。
@@ -1914,6 +1973,7 @@ impl LabSim {
                 v.pos -= len;
                 v.ri += 1;
                 v.pos += v.route[v.ri].1;
+                self.note_ring_change(i, s);
             }
         }
         if !finished.is_empty() {
@@ -2079,6 +2139,8 @@ impl LabSim {
             avg_cycle,
             self.conflicts_by_kind,
         );
+        m.ring_changes = f64::from(self.ring_changes);
+        m.ring_changes_risky = f64::from(self.ring_changes_risky);
         if let Some(c) = &self.curb {
             m.curb_stops = f64::from(c.stops_done);
             m.blocked_by_stop = f64::from(c.blocked);
@@ -2168,7 +2230,7 @@ impl LabSim {
                         let rl = |l: usize| {
                             radius_m - (f64::from(ring_lanes) - l as f64) * LANE_W + LANE_W / 2.0
                         };
-                        let f = 1.0 - ((v.pos - st) / 8.0).clamp(0.0, 1.0);
+                        let f = 1.0 - ((v.pos - st) / RING_BLEND_M).clamp(0.0, 1.0);
                         let c = self.net.nodes[node].center;
                         let (dx, dy) = (x - c[0], y - c[1]);
                         let d = dx.hypot(dy).max(1e-9);

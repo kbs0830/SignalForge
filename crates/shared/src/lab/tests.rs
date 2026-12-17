@@ -1568,6 +1568,7 @@ fn ring_table() {
             let (mut d, mut q, mut f, mut u, mut c, mut r, mut forced) =
                 (0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0);
             let (mut dl, mut dt, mut dr) = (0.0, 0.0, 0.0);
+            let (mut rc, mut rr) = (0.0, 0.0);
             let mut ds = vec![];
             for seed in 1..=5 {
                 let mut s = LabSim::new(&p.map, &p.demand.scaled(pct), seed).unwrap();
@@ -1583,10 +1584,12 @@ fn ring_table() {
                 dl += m.delay_left_s / 5.0;
                 dt += m.delay_through_s / 5.0;
                 dr += m.delay_right_s / 5.0;
+                rc += m.ring_changes / 5.0;
+                rr += m.ring_changes_risky / 5.0;
                 forced += s.forced_released();
             }
             println!(
-                "RING x{pct} {id} 等待 {d:.1} 排隊 {q:.1} 通過 {f:.0} 未通過 {u:.0} 衝突 {c:.1} 危險空檔 {r:.1} 左{dl:.1} 直{dt:.1} 右{dr:.1} 放行 {forced} {ds:.1?}"
+                "RING x{pct} {id} 等待 {d:.1} 排隊 {q:.1} 通過 {f:.0} 未通過 {u:.0} 衝突 {c:.1} 危險空檔 {r:.1} 左{dl:.1} 直{dt:.1} 右{dr:.1} 環內換道 {rc:.1} 其中太近 {rr:.1} 放行 {forced} {ds:.1?}"
             );
         }
     }
@@ -2081,4 +2084,153 @@ fn zz_chongzheng_left() {
             }
         }
     }
+}
+
+/// 把兩個圓環的畫面資料（版面＋某一時刻的車）寫成 JSON，給外部腳本畫圖檢查：
+/// `RING_DUMP_DIR=<資料夾> cargo test --release -p signalforge-shared lab::tests::dump_ring_layout -- --ignored`
+#[test]
+#[ignore]
+fn dump_ring_layout() {
+    let Ok(dir) = std::env::var("RING_DUMP_DIR") else {
+        return;
+    };
+    for id in ["roundabout_2", "nl_turbo_roundabout"] {
+        let p = LabMap::template(id).unwrap();
+        let mut s = LabSim::new(&p.map, &p.demand.scaled(1.3), 1).unwrap();
+        s.run(120.0);
+        let frame = s.snapshot();
+        let v = serde_json::json!({ "layout": s.layout(), "vehicles": frame.vehicles });
+        std::fs::write(
+            std::path::Path::new(&dir).join(format!("{id}.json")),
+            serde_json::to_string(&v).unwrap(),
+        )
+        .unwrap();
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 圓環：一般雙車道 對 渦輪式（畫面資料與環內換道的指標）
+// ---------------------------------------------------------------------------
+
+fn ring_layout(id: &str) -> super::layout::LabLayout {
+    let p = LabMap::template(id).unwrap();
+    LabSim::new(&p.map, &p.demand, 1).unwrap().layout()
+}
+
+fn count_lines(l: &super::layout::LabLayout, k: super::layout::LineKind) -> usize {
+    l.lines.iter().filter(|x| x.kind == k).count()
+}
+
+fn count_zones(l: &super::layout::LabLayout, k: super::layout::ZoneKind) -> usize {
+    l.zones.iter().filter(|x| x.kind == k).count()
+}
+
+#[test]
+fn 圓環畫面資料兩邊形狀不同() {
+    use super::layout::{LineKind, ZoneKind};
+    let (a, b) = (
+        ring_layout("roundabout_2"),
+        ring_layout("nl_turbo_roundabout"),
+    );
+    assert!(!a.nodes[0].ring_turbo && b.nodes[0].ring_turbo);
+    assert_eq!((a.nodes[0].ring_lanes, b.nodes[0].ring_lanes), (2, 2));
+    // 一般圓環：環道兩車道之間一條虛線、四個換道位置的標示，沒有實體分隔
+    assert_eq!(count_lines(&a, LineKind::RaisedDivider), 0);
+    assert_eq!(count_zones(&a, ZoneKind::RingWeave), 4);
+    // 渦輪式：環道中間一圈實體分隔，加上四個進口、四個出口靠近環道的一段；沒有換道標示
+    assert_eq!(count_lines(&b, LineKind::RaisedDivider), 1 + 4 + 4);
+    assert_eq!(count_zones(&b, ZoneKind::RingWeave), 0);
+    // 進口車道線：渦輪式整條都是實線（進口前就選好車道），一般圓環近路口才是實線、其後是虛線
+    let solid_len = |l: &super::layout::LabLayout| -> f64 {
+        l.lines
+            .iter()
+            .filter(|x| x.kind == LineKind::LaneSolid)
+            .map(|x| {
+                x.pts
+                    .windows(2)
+                    .map(|w| (w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1]))
+                    .sum::<f64>()
+            })
+            .sum()
+    };
+    assert!(
+        solid_len(&b) > solid_len(&a) + 100.0,
+        "{} 對 {}",
+        solid_len(&b),
+        solid_len(&a)
+    );
+    assert_eq!(
+        count_lines(&a, LineKind::LaneDashed),
+        count_lines(&b, LineKind::LaneDashed) + 1 + 4,
+        "一般圓環多了環道中間的虛線一條與四個進口遠端的虛線，其餘相同"
+    );
+    // 進口箭頭：兩邊都有；渦輪式另外在更遠處多一組預告箭頭
+    assert_eq!((a.arrows.len(), b.arrows.len()), (8, 16));
+    // 兩種圓環的車道分隔都落在兩個環道車道之間（外緣半徑 26 m、車道寬 3.25 m）
+    let c = [a.nodes[0].x, a.nodes[0].y];
+    let r_div = 26.0 - super::params::LANE_W;
+    for l in [&a, &b] {
+        let ring_line = l
+            .lines
+            .iter()
+            .find(|x| {
+                matches!(x.kind, LineKind::RaisedDivider | LineKind::LaneDashed) && x.pts.len() > 90
+            })
+            .unwrap();
+        for p in &ring_line.pts {
+            assert!(((p[0] - c[0]).hypot(p[1] - c[1]) - r_div).abs() < 1e-6);
+        }
+    }
+    // 渦輪式的進口分隔線終點、出口分隔線起點，剛好接在環道分隔圈上（分隔線連續，和車走的路一致）
+    for x in b
+        .lines
+        .iter()
+        .filter(|x| x.kind == LineKind::RaisedDivider && x.pts.len() < 90)
+    {
+        let near = |p: &[f64; 2]| ((p[0] - c[0]).hypot(p[1] - c[1]) - r_div).abs() < 0.05;
+        assert!(
+            near(&x.pts[0]) || near(x.pts.last().unwrap()),
+            "分隔線沒有接上環道分隔圈"
+        );
+    }
+    // 其他圓環與路口不受影響：單車道圓環沒有新標線、也沒有箭頭
+    let one = ring_layout("roundabout_1");
+    assert_eq!(count_lines(&one, LineKind::RaisedDivider), 0);
+    assert_eq!(count_zones(&one, ZoneKind::RingWeave), 0);
+    assert!(one.arrows.is_empty());
+    assert!(!one.nodes[0].ring_turbo);
+    // 舊版 JSON（沒有新欄位）仍讀得進來
+    let mut v = serde_json::to_value(&a.nodes[0]).unwrap();
+    v.as_object_mut().unwrap().remove("ring_turbo");
+    v.as_object_mut().unwrap().remove("ring_lanes");
+    let n: super::layout::LayoutNode = serde_json::from_value(v).unwrap();
+    assert!(!n.ring_turbo && n.ring_lanes == 0);
+}
+
+#[test]
+fn 圓環環內換道只有一般雙車道圓環有() {
+    for (id, want_changes) in [
+        ("roundabout_1", false),
+        ("roundabout_2", true),
+        ("nl_turbo_roundabout", false),
+    ] {
+        let p = LabMap::template(id).unwrap();
+        let mut s = LabSim::new(&p.map, &p.demand, 1).unwrap();
+        s.run(300.0);
+        let m = s.metrics();
+        assert_eq!(
+            m.ring_changes > 0.0,
+            want_changes,
+            "{id}: {}",
+            m.ring_changes
+        );
+        assert!(m.ring_changes_risky <= m.ring_changes, "{id}");
+        // 一輛車最多在最後一段換一次道
+        assert!(m.ring_changes <= m.finished + m.unfinished, "{id}");
+    }
+    // 非圓環沒有
+    let p = LabMap::template("cross").unwrap();
+    let mut s = LabSim::new(&p.map, &p.demand, 1).unwrap();
+    s.run(120.0);
+    assert_eq!(s.metrics().ring_changes, 0.0);
 }
