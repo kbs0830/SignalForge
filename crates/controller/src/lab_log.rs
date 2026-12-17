@@ -167,7 +167,7 @@ mod tests {
             r#"{"action":"topic"}"#,
             r#"{"action":"topic","topic":"Has Space"}"#,
             r#"{"action":"topic","topic":"路邊臨停"}"#,
-            r#"{"action":"topic","topic":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}"#,
+            r#"{"action":"topic","topic":"topic_name_that_is_way_too_long_zzzzzzzzzzzz"}"#,
             r#"{"action":"topic","topic":""}"#,
             r#"{"action":"speed"}"#,
             r#"{"action":"speed","value":1000}"#,
