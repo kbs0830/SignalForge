@@ -1050,6 +1050,18 @@ impl LabSim {
                             ok = false;
                         }
                     }
+                    Rel::MergeYield(tc) => {
+                        // 對方已在路口裡就等；還在進口道上，只有「正在動」且比我早到合流點才等，
+                        // 停著等對向空檔的不算（它自己都還走不了，不能讓它擋住後面的車）
+                        if in_zone || (u.v >= 0.5 && t_u - t_v < tc) {
+                            ok = false;
+                        }
+                    }
+                    Rel::MergeFirst => {
+                        if in_zone {
+                            ok = false;
+                        }
+                    }
                     Rel::Free => {}
                 }
             }

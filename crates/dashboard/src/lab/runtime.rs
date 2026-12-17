@@ -159,6 +159,8 @@ pub struct SideLive {
     pub moto_delay_s: f64,
     pub moto_queue: usize,
     pub moto_conflicts: u32,
+    /// 這次模擬裡，因為互相等待太久、由模型放行的車數（本專題的假設）。
+    pub forced: u32,
 }
 
 impl SideLive {
@@ -436,6 +438,7 @@ impl SimCtl {
                             .filter(|v| v.kind == VehicleKind::Motorcycle && v.speed < 0.5)
                             .count(),
                         moto_conflicts: fr.conflicts_by_kind[1],
+                        forced: o.sim.forced_released(),
                     }
                 };
                 let live = Live {
@@ -447,7 +450,7 @@ impl SimCtl {
                 r.eff_ref = (!paused).then_some((ts, fa.t));
                 let perf = r.frames.summary().map(|frame| PerfLine {
                     eff_speed,
-                    fps: fps.map(|f| f.median_fps),
+                    fps: fps.map(|f| f.avg_fps),
                     frame,
                     step_p50: r.step_ms.summary().map_or(0.0, |s| s.p50_ms),
                     draw_p50: r.draw_ms.summary().map_or(0.0, |s| s.p50_ms),

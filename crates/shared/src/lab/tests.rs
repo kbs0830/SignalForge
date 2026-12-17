@@ -1051,9 +1051,9 @@ fn explore_nl_factors() {
 // 八車道幹道（停車再開 對 紅綠燈）與合流優先順序
 // ---------------------------------------------------------------------------
 
-fn wide_build(control: ControlKind, merge_prio: bool) -> (LabMap, Demand) {
+fn wide_build(control: ControlKind, merge_tw102: bool) -> (LabMap, Demand) {
     let mut spec = MapSpec::wide_arterial(control);
-    spec.facility.merge_by_priority = merge_prio;
+    spec.facility.merge_rule_tw102 = merge_tw102;
     spec.build().unwrap()
 }
 
@@ -1092,48 +1092,69 @@ fn 八車道幹道的車道數與管制() {
     assert_eq!(sim.layout().phases[0].len(), 2);
 }
 
-/// 左轉車與對向右轉車駛入同一條出口車道：預設先到先走；打開 `merge_by_priority` 後左轉車要找空檔、右轉車不必讓。
+/// 《道路交通安全規則》第 102 條第 1 項第 8 款：左轉車與對向右轉車駛入同一條出口車道時，右轉車讓左轉車先行；
+/// 出口有兩條以上車道時右轉進外側、左轉進內側，不互讓。預設（沒打開）維持先到先走。
 #[test]
-fn 合流優先順序只在打開時生效() {
+fn 合流規則只在打開時生效且出口多車道時不互讓() {
     use super::net::{Net, Rel};
     for control in [ControlKind::TwoWayStop, ControlKind::Signal] {
         for on in [false, true] {
             let (map, _) = wide_build(control, on);
             let net = Net::compile(&map).unwrap();
-            let mut seen = 0;
+            let mut same_lane = 0;
             for m in &net.moves {
                 for c in &m.confs {
                     let o = &net.moves[c.other];
-                    let merge = m.out_arm == o.out_arm && m.out_lane == o.out_lane;
-                    if !merge || m.in_arm == o.in_arm {
+                    let opposite_turns = matches!(
+                        (m.turn, o.turn),
+                        (Turn::Left, Turn::Right) | (Turn::Right, Turn::Left)
+                    );
+                    if !opposite_turns || m.in_arm == o.in_arm || m.out_arm != o.out_arm {
                         continue;
                     }
-                    match (m.turn, o.turn, on) {
-                        (Turn::Left, Turn::Right, true) => {
-                            assert!(matches!(c.rel, Rel::Gap(_)), "{control:?} 左轉要讓右轉");
-                            seen += 1;
+                    if m.out_lane != o.out_lane {
+                        // 出口多車道：不是同一條車道，不套合流規則
+                        assert!(
+                            !matches!(c.rel, Rel::MergeYield(_) | Rel::MergeFirst),
+                            "{control:?} 不同出口車道不該套合流規則"
+                        );
+                        continue;
+                    }
+                    match (m.turn, on) {
+                        (Turn::Left, true) => {
+                            assert_eq!(c.rel, Rel::MergeFirst, "{control:?} 左轉先行");
                         }
-                        (Turn::Right, Turn::Left, true) => {
-                            assert_eq!(c.rel, Rel::Free, "{control:?} 右轉不必讓左轉");
-                            seen += 1;
+                        (Turn::Right, true) => {
+                            assert!(
+                                matches!(c.rel, Rel::MergeYield(_)),
+                                "{control:?} 右轉讓左轉"
+                            );
                         }
-                        (Turn::Left, Turn::Right, false) | (Turn::Right, Turn::Left, false) => {
+                        (_, false) => {
                             assert_eq!(c.rel, Rel::Fcfs, "{control:?} 沒打開時維持先到先走");
-                            seen += 1;
                         }
-                        _ => {}
+                        (Turn::Through, true) => unreachable!(),
+                    }
+                    same_lane += 1;
+                }
+            }
+            assert!(same_lane > 0, "{control:?} on={on}：沒有找到同車道合流");
+            // 出口 4 車道的幹道：對向左轉與右轉各走內側與外側，不會進同一條車道
+            for l in net.moves.iter().filter(|m| m.turn == Turn::Left) {
+                for r in net.moves.iter().filter(|m| m.turn == Turn::Right) {
+                    if l.out_arm == r.out_arm && map.nodes[0].arms[l.out_arm].out_lanes >= 2 {
+                        assert!(l.out_lane < r.out_lane, "{control:?} 左轉內側、右轉外側");
                     }
                 }
             }
-            assert!(seen > 0, "{control:?} on={on}：沒有找到左轉對右轉的合流");
         }
     }
 }
 
-/// 打開合流優先順序後，號誌路口的右轉車不再被卡在停著等空檔的對向左轉車後面（延滯大幅下降），
-/// 而且同一個種子、同樣設定重跑結果相同。
+/// 停著等對向空檔、還沒轉進路口的左轉車，不會擋住對向右轉車：打開合流規則後右轉延滯大幅下降，
+/// 而且不產生重疊或衝突暴增；同一個種子、同樣設定重跑結果相同。
 #[test]
-fn 合流優先順序讓八車道號誌的右轉車不被卡住() {
+fn 等空檔的左轉車不擋對向右轉車() {
     let run = |on: bool| {
         let (m, d) = wide_build(ControlKind::Signal, on);
         let mut s = LabSim::new(&m, &d, 1).unwrap();

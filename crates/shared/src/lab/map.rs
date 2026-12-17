@@ -194,11 +194,11 @@ pub struct Facility {
     pub bike_lane: bool,
     /// 轉角護島：右轉車看得到直行自行車（沒有右轉死角）。
     pub protected_corner: bool,
-    /// 合流照優先順序：左轉車與對向的右轉車駛入同一條出口車道時，左轉車讓右轉車（模型自己的優先順序
-    /// 直行 > 右轉 > 左轉），而不是先到先走。預設 `false`（先到先走，既有題目都是這樣）。
-    /// 幹道很寬時，排在停止線的許可式左轉車要等很久的空檔，先到先走會讓後到的右轉車一起卡住，
-    /// 所以八車道的題目（`MapSpec::wide_arterial`）打開它；打開與否的差別由 `tests.rs` 的測試鎖住。
-    pub merge_by_priority: bool,
+    /// 合流規則照《道路交通安全規則》第 102 條第 1 項第 8 款：對向的左轉車與右轉車要進入同一車道時，
+    /// 右轉車讓左轉車先行；進入兩條以上車道時，右轉進外側、左轉進內側（模型本來就這樣分配出口車道，不會互讓）。
+    /// 「讓」只對已經駛入路口、或正在動的左轉車；還停在停止線等對向空檔的左轉車不算，免得右轉車被它卡住。
+    /// 預設 `false`（先到先走，既有題目都是這樣）；八車道題目（`MapSpec::wide_arterial`）打開它。
+    pub merge_rule_tw102: bool,
 }
 
 /// 路口管制方式。
@@ -652,7 +652,7 @@ impl MapSpec {
     /// - 穿越八車道要多久：模型的讓行判斷本來就要求「空檔 ≥ 自己從停止線走到各衝突點所需時間＋0.5 s」
     ///   （`micro.rs` 的 `guard`、`CLEAR_MARGIN_S`），衝突點越遠（幹道越寬）要的空檔越長，由幾何與 `IDM_A` 算出來，不是另外給的數字。
     /// - 號誌：黃燈依速限取 3 s（設置規則第 231 條）、全紅依路口大小算、Webster 週期（飽和流量 `SAT_FLOW`），與其他固定配時題目相同。
-    /// - `Facility::merge_by_priority = true`：見該欄位說明；這是為了讓八車道的比較不被先到先走的合流規則扭曲。
+    /// - `Facility::merge_rule_tw102 = true`：合流照道安規則第 102 條第 1 項第 8 款（右轉車讓左轉車），見該欄位說明。
     pub fn wide_arterial(control: ControlKind) -> MapSpec {
         MapSpec {
             major_through_lanes: 4,
@@ -661,7 +661,7 @@ impl MapSpec {
             control,
             signal: SignalCfg::default(),
             facility: Facility {
-                merge_by_priority: true,
+                merge_rule_tw102: true,
                 ..Facility::default()
             },
             major_vph: 1000.0,

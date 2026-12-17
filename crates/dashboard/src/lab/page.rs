@@ -485,6 +485,19 @@ fn SideView(ctl: SimCtl, idx: usize) -> impl IntoView {
             <div class="mt-2 grid grid-cols-2 gap-x-4 gap-y-2 sm:grid-cols-4">
                 {move || (0..4).map(kpi).collect_view()}
             </div>
+            {move || {
+                let n = ctl.live.with(|l| l.as_ref().map_or(0, |l| side_of(l, idx).forced));
+                (n > 0)
+                    .then(|| {
+                        view! {
+                            <p class="note mt-2" role="status">
+                                {format!(
+                                    "這次有 {n} 輛車是互相等待太久、誰也走不了，才由模型放行的（本專題的假設，不是實際的交通規則）。"
+                                )}
+                            </p>
+                        }
+                    })
+            }}
         </div>
     }
 }
@@ -785,7 +798,7 @@ fn PerfNote(ctl: SimCtl) -> impl IntoView {
                         p.frame.p99_ms,
                         p.step_p50,
                         p.draw_p50,
-                        p.fps.map(|f| format!("；{f:.0} fps")).unwrap_or_default(),
+                        p.fps.map(|f| format!("；{f:.0} fps（近 1 秒平均）")).unwrap_or_default(),
                         p.eff_speed
                             .map(|e| format!("；實際推進約 {e:.1}×"))
                             .unwrap_or_default(),
