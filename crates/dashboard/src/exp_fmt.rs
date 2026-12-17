@@ -260,7 +260,7 @@ pub fn metric_rows(e: &ExperimentSummary) -> Vec<MetricRow> {
             ramp_known(e, s),
         ),
         row(
-            "救護車平均通過時間",
+            "救護車平均停等時間",
             "秒",
             1,
             Better::Lower,
@@ -340,12 +340,12 @@ pub fn detail_rows(e: &ExperimentSummary) -> Vec<(String, String, String)> {
             format!("{}／{}", s.ambulances, s.ambulances_passed),
         ),
         row(
-            "救護車平均通過時間",
+            "救護車平均停等時間",
             opt_s(f.ambulance_avg_s),
             opt_s(s.ambulance_avg_s),
         ),
         row(
-            "救護車最長通過時間",
+            "救護車最長停等時間",
             max_s(f.ambulance_max_s),
             max_s(s.ambulance_max_s),
         ),
@@ -502,7 +502,7 @@ pub fn layout_compare_rows(
             },
         ),
         (
-            "救護車平均通過時間".to_string(),
+            "救護車平均停等時間".to_string(),
             pick(|m| m.ambulance_avg_s, 1, "秒"),
         ),
     ]
@@ -848,7 +848,7 @@ mod tests {
         let rows = detail_rows(&sample());
         let unfinished = rows.iter().find(|r| r.0.contains("仍在排隊")).unwrap();
         assert_eq!(unfinished.1, "3 輛");
-        let amb = rows.iter().find(|r| r.0 == "救護車平均通過時間").unwrap();
+        let amb = rows.iter().find(|r| r.0 == "救護車平均停等時間").unwrap();
         assert_eq!(amb.2, "—");
     }
 

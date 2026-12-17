@@ -517,7 +517,7 @@ pub fn ControlPanel() -> impl IntoView {
                                 let (name, tip) = match sc {
                                     Scenario::PeakAsymmetric => ("尖峰", "尖峰不對稱：下匝道與平面側車道車流大"),
                                     Scenario::OffPeakBalanced => ("離峰", "離峰均衡：各進入點車流都小"),
-                                    Scenario::Surge => ("突發壅塞", "下匝道車流暫時暴增，之後自動回尖峰"),
+                                    Scenario::Surge => ("突發壅塞", "下匝道車流暫時暴增 60 模擬秒，之後感知層自動回尖峰"),
                                 };
                                 let on = Signal::derive(move || scenario.get() == Some(sc));
                                 seg(
@@ -530,6 +530,9 @@ pub fn ControlPanel() -> impl IntoView {
                             })
                             .collect_view()}
                     </div>
+                    <p class="note mt-1.5">
+                        "突發壅塞：下匝道車流暴增 60 模擬秒（4× 約 15 秒），之後感知層自動回到尖峰；按鈕會一直亮著，要自己再選別的情境。"
+                    </p>
                 </Row>
 
                 <Row label="道路" cooldown=cd_trf>
