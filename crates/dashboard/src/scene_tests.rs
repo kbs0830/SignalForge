@@ -1468,21 +1468,59 @@ fn 車型以小客車為主_四種都有_車色不越界() {
 /// 兩條軌跡在方框裡只是交叉，不是前後併入；兩條北向右轉的軌跡則一出停止線就併在一起。
 #[test]
 fn 併入起點離路口方框夠遠_方框中間的直行車不受右轉車影響() {
-    let mut through = world::build_path(Arm::Wb, 2, Dest::West, true);
-    through.key = 32001;
-    let mut turn = world::build_path(Arm::OffRamp, 2, Dest::West, true);
-    turn.key = 12001;
-    let (m1, m2) = merge_start(&through, &turn);
-    // 直行車的軌跡從停止線外 12 px 起，方框在 26–142 之間；併入點要在方框之後，且離方框夠遠
-    assert!(m1 > 142.0 + MERGE_ZONE, "直行車的併入起點 {m1:.0}");
-    assert!(m2 > 150.0, "右轉車的併入起點 {m2:.0}");
-    // 兩條北向右轉：併入起點在轉彎段裡，一出停止線就在併入區內
-    let mut a = world::build_path(Arm::OffRamp, 2, Dest::West, true);
-    a.key = 12001;
-    let mut b = world::build_path(Arm::OffRamp, 1, Dest::West, true);
-    b.key = 11001;
-    let (ma, mb) = merge_start(&a, &b);
-    assert!(ma < 200.0 && mb < 200.0, "{ma:.0} {mb:.0}");
+    // 原本檢查：直行車（Wb 來向往西）與右轉車的軌跡終點相同，兩者「併入起點」離方框夠遠
+    // （> 方框 142 ＋ MERGE_ZONE），方框中間的直行車才不會被右轉車擋在路口裡；
+    // 兩條北向右轉（下匝道 L2、L1）的併入起點在轉彎段裡（< 200）。
+    // 現在檢查：右轉車各走各的接收車道，已經沒有「在方框裡併入」這件事——
+    // (1) 任何右轉軌跡的終點都和直行軌跡的終點不同（`find_lead` 的併入排序只看終點相同的軌跡，
+    //     所以直行車與右轉車之間沒有排先後，方框中間的直行車一定不受右轉車影響）；
+    // (2) 四條右轉軌跡裡終點相同的只剩匯入車道（接收車道 3）併進隔壁車道（接收車道 2）那一對，
+    //     它們的併入起點在方框西緣外面（x < BOX_L − 20），併入排序不會把車擋在方框中間；
+    // (3) 其餘右轉軌跡兩兩終點不同，不併入。
+    for after in [false, true] {
+        let rights: Vec<(Arm, usize, Path)> = [
+            (Arm::Frontage, 3),
+            (Arm::Frontage, 2),
+            (Arm::OffRamp, 2),
+            (Arm::OffRamp, 1),
+        ]
+        .into_iter()
+        .map(|(arm, lane)| (arm, lane, world::build_path(arm, lane, Dest::West, after)))
+        .collect();
+        let end = |p: &Path| *p.pts.last().unwrap();
+        for through_lane in [1, 2] {
+            let t = world::build_path(Arm::Wb, through_lane, Dest::West, after);
+            for (arm, lane, r) in &rights {
+                let (e1, e2) = (end(&t), end(r));
+                assert!(
+                    (e1.0 - e2.0).hypot(e1.1 - e2.1) >= 1.5,
+                    "直行 L{through_lane} 與右轉 {arm:?} L{lane} 的終點相同（會被當成併入排先後）"
+                );
+            }
+        }
+        let mut same_end = Vec::new();
+        for (i, (a1, l1, p1)) in rights.iter().enumerate() {
+            for (a2, l2, p2) in &rights[i + 1..] {
+                let (e1, e2) = (end(p1), end(p2));
+                if (e1.0 - e2.0).hypot(e1.1 - e2.1) < 1.5 {
+                    same_end.push(((*a1, *l1), (*a2, *l2)));
+                    let (m1, m2) = merge_start(p1, p2);
+                    for (m, p) in [(m1, p1), (m2, p2)] {
+                        let (x, _, _) = p.at(m);
+                        assert!(
+                            x < world::BOX_L - 20.0,
+                            "after={after} 併入起點在 x={x:.0}，離方框太近"
+                        );
+                    }
+                }
+            }
+        }
+        assert_eq!(
+            same_end,
+            vec![((Arm::Frontage, 3), (Arm::Frontage, 2))],
+            "after={after} 只有匯入車道併進隔壁車道這一對終點相同"
+        );
+    }
 }
 
 // ---------------------------------------------------------------- 救護車一路開過去（位置單調、通過前不消失）
@@ -2290,17 +2328,16 @@ struct AmbStuckRun {
     ped_frames: usize,
     /// 燈色與實際放行不一致的（燈頭, 秒）數：綠燈但沒放行、或放行了卻不是綠燈。
     lamp_mismatch: usize,
+    /// 每條車道群（路口索引、來向索引、車道）的「畫面 − 後端」差累計。
+    lane_acc: std::collections::BTreeMap<(usize, usize, usize), LaneAcc>,
     /// 描述最糟的一刻，方便除錯。
     worst: String,
 }
 
-/// 畫面車數與後端排隊數的對帳：回傳 (畫面車數, 各車道正差加總, 單一車道最大正差)。
-/// 車道群的車數 ＝ 該車道排隊車 ＋ 同一條車道上還沒過停止線的駛離車；
-/// 允許數 ＝ min(後端該車道排隊數, 車道容量)。
-fn lane_load(s: &Scene, st: &LiveState) -> (usize, usize, usize) {
-    let cars = s.lanes.iter().map(|l| l.cars.len()).sum::<usize>()
-        + s.movers.iter().filter(|c| c.fade == 0.0).count();
-    let (mut tot, mut one) = (0usize, 0usize);
+/// 每條車道群「畫面車數 − 後端允許數」（有正有負）：畫面車數 ＝ 排隊車 ＋ 同一條車道上還沒過停止線的駛離車；
+/// 允許數 ＝ min(後端該車道排隊數, 車道容量)。回傳 (路口索引, 來向索引, 車道, 差)。
+fn lane_diffs(s: &Scene, st: &LiveState) -> Vec<(usize, usize, usize, i32)> {
+    let mut out = Vec::new();
     for l in &s.lanes {
         let Some(a) = st
             .intersection(l.j)
@@ -2325,7 +2362,23 @@ fn lane_load(s: &Scene, st: &LiveState) -> (usize, usize, usize) {
                             && *dist < SLOT0)
             })
             .count();
-        let over = (l.cars.len() + pre).saturating_sub(allowed);
+        out.push((
+            l.j.index(),
+            l.arm.index(),
+            l.lane,
+            (l.cars.len() + pre) as i32 - allowed as i32,
+        ));
+    }
+    out
+}
+
+/// 畫面車數與後端排隊數的對帳：回傳 (畫面車數, 各車道正差加總, 單一車道最大正差)。
+fn lane_load(s: &Scene, st: &LiveState) -> (usize, usize, usize) {
+    let cars = s.lanes.iter().map(|l| l.cars.len()).sum::<usize>()
+        + s.movers.iter().filter(|c| c.fade == 0.0).count();
+    let (mut tot, mut one) = (0usize, 0usize);
+    for (_, _, _, d) in lane_diffs(s, st) {
+        let over = d.max(0) as usize;
         tot += over;
         one = one.max(over);
     }
@@ -2575,6 +2628,14 @@ fn amb_stuck_run(p: &AmbScan) -> AmbStuckRun {
             out.max_cars = out.max_cars.max(cars);
             out.max_lane_excess = out.max_lane_excess.max(tot);
             out.max_one_lane_excess = out.max_one_lane_excess.max(one);
+            if sec >= p.warm_s {
+                for (j, a, l, d) in lane_diffs(&s, &st) {
+                    out.lane_acc
+                        .entry((j, a, l))
+                        .or_default()
+                        .add(sec - p.warm_s, d);
+                }
+            }
         }
         for j in Junction::ALL {
             let inter = st.intersection(j);
@@ -2891,6 +2952,42 @@ fn amb_stuck_run(p: &AmbScan) -> AmbStuckRun {
     }
     out.stats = s.stats;
     out
+}
+
+/// 單一車道群的「畫面 − 後端」差的累計（每秒取樣）：平均、最大、每 150 模擬秒一格的平均（看有沒有一路爬升）。
+#[derive(Default, Debug, Clone)]
+struct LaneAcc {
+    n: u32,
+    sum_diff: f64,
+    sum_over: f64,
+    max_over: i32,
+    win_sum: Vec<(f64, u32)>,
+}
+
+impl LaneAcc {
+    fn add(&mut self, sec: u32, d: i32) {
+        self.n += 1;
+        self.sum_diff += f64::from(d);
+        self.sum_over += f64::from(d.max(0));
+        self.max_over = self.max_over.max(d);
+        let w = (sec / 150) as usize;
+        if self.win_sum.len() <= w {
+            self.win_sum.resize(w + 1, (0.0, 0));
+        }
+        self.win_sum[w].0 += f64::from(d.max(0));
+        self.win_sum[w].1 += 1;
+    }
+
+    fn mean_over(&self) -> f64 {
+        self.sum_over / f64::from(self.n.max(1))
+    }
+
+    fn windows(&self) -> Vec<f64> {
+        self.win_sum
+            .iter()
+            .map(|&(s, n)| s / f64::from(n.max(1)))
+            .collect()
+    }
 }
 
 /// 掃描情境的上限（模擬秒）。正常通過時方框裡不會靜止，所以上限抓「卡住」等級：
@@ -3218,13 +3315,14 @@ fn 救護車隨機單跑() {
 }
 
 /// 畫面車數的對帳門檻（見 `lane_load`），1800 模擬秒、32 倍速、改善後、智慧樣、尖峰／突發壅塞的實測值為依據：
-/// - 單一車道群比後端排隊數（受車道容量限制）多出的台數 ≤ 40（修好後實測 ≤ 35；修好之前一路堆到 60 以上）；
+/// - 單一車道群比後端排隊數（受車道容量限制）多出的台數 ≤ 24（右轉各走各的接收車道之後，長跑實測 17／14、矩陣 ≤ 13；
+///   之前放 40 是因為下匝道 L1 的右轉車讓行併入，實測 31～33；退回成單一匯入車道時突發壅塞長跑 32，會失敗）；
 /// - 各車道多出台數的加總 ≤ 90（修好後 ≤ 68；連接段容量加大到東行 54／西行 72 之後實測 ≤ 82；修好之前 82～218）；
 /// - 畫面車數 ≤ 300（全部車道容量加總約 200 ＋ 行駛中約 60；修好之前 379）；
 /// - 沒被停止線的牆擋著、卻靜止超過 20 秒的線前駛離車 ≤ 40（修好後 ≤ 34）；
 /// - 最後防線（`Stats::capped`）每 1800 秒 ≤ 100 次（修好後 0～79，修好之前 114～239；觸發代表畫面的放行追不上後端）；
 /// - 每幀（模擬部分，不含繪圖）≤ 16 ms，發行版才檢查（60 fps 一幀 16.7 ms；實測平均約 1 ms，偶爾尖峰到 10 ms 上下）。
-const SCAN_LANE_EXCESS_MAX: usize = 40;
+const SCAN_LANE_EXCESS_MAX: usize = 24;
 const SCAN_TOTAL_EXCESS_MAX: usize = 90;
 const SCAN_CARS_MAX: usize = 300;
 const SCAN_IDLE_PRE_MAX: usize = 40;
@@ -3461,5 +3559,94 @@ fn 站著不動的車前面不會空一大段_下匝道與平面側車道() {
             holes <= 20,
             "站著不動的車前面空了一大段：{first}（共 {holes} 筆）"
         );
+    }
+}
+
+// ---------------------------------------------------------------- 右轉車道：畫面通過能力不低於後端的放行率
+
+/// 印出每條車道群「畫面 − 後端」差的表（平均／最大／每 150 秒一格的平均），只看下匝道與平面側車道。
+fn lane_table(label: &str, r: &AmbStuckRun) -> String {
+    let mut out = format!("== {label}\n");
+    for (&(j, a, l), acc) in &r.lane_acc {
+        let arm = Arm::from_index(a).unwrap_or(Arm::Frontage);
+        if !matches!(arm, Arm::Frontage | Arm::OffRamp) {
+            continue;
+        }
+        let w: Vec<String> = acc.windows().iter().map(|v| format!("{v:.1}")).collect();
+        out += &format!(
+            "{:?} {:?} L{l}: 平均超出 {:.2}  平均差 {:+.2}  最大 {}  每150秒 [{}]\n",
+            Junction::ALL[j],
+            arm,
+            acc.mean_over(),
+            acc.sum_diff / f64::from(acc.n.max(1)),
+            acc.max_over,
+            w.join(" ")
+        );
+    }
+    out
+}
+
+/// 右轉車道的回歸：改善後與現況、尖峰與突發壅塞，32 倍速、智慧樣號誌連跑 1800 模擬秒（和長跑測試同一組設定，
+/// 有隨機救護車與行人觸動）。能右轉的車道（平面側 L2、L3，下匝道 L1、L2，W、E 兩個路口各四條）上，
+/// 「畫面車數（排隊車＋已放行還沒過停止線的駛離車）− 後端排隊數」不能累積：
+/// 修正之前（右轉車全部擠進同一條匯入車道，下匝道 L1 老是讓行）下匝道 L1 平均多 5～22 台（現況 17～20）、最多 27～33 台，
+/// 而且每 150 秒一格的平均一路爬升；修正後（各右轉車道各走各的接收車道）實測平均 ≤ 1.2、最多 ≤ 8，沒有爬升。
+/// 門檻是實測值再加餘裕：平均 ≤ 2.5、最多 ≤ 14、最後四格的平均不比最前四格高 3 台以上。
+#[test]
+fn 長跑_右轉車道畫面車數不累積_各走各的接收車道() {
+    for layout in [Layout::After, Layout::Before] {
+        for (seed, scenario) in [
+            (20_261_222u64, Scenario::PeakAsymmetric),
+            (20_261_223, Scenario::Surge),
+        ] {
+            let p = AmbScan {
+                erratic: true,
+                scenario,
+                total_s: 1800,
+                random_amb: 0.005,
+                chain_gap: 100_000,
+                ped: true,
+                ..AmbScan::base(seed, layout, 32.0)
+            };
+            let r = amb_stuck_run(&p);
+            eprintln!(
+                "{layout:?} {scenario:?}: 防線{} ttl_killed={} trimmed={} dropped={} 淡出(卡住)={} 救護車重疊幀={}\n{}",
+                r.stats.capped,
+                r.stats.ttl_killed,
+                r.stats.trimmed,
+                r.stats.dropped,
+                r.stats.stuck_faded,
+                r.amb_overlap_frames,
+                lane_table(&format!("{layout:?} {scenario:?}"), &r)
+            );
+            assert_eq!(r.stats.stuck_faded, 0, "{layout:?} {scenario:?}");
+            assert_eq!(r.amb_overlap_frames, 0, "{layout:?} {scenario:?}");
+            let mut checked = 0;
+            for (&(j, a, l), acc) in &r.lane_acc {
+                let (junction, arm) = (Junction::ALL[j], Arm::from_index(a).unwrap_or(Arm::Eb));
+                if !matches!(arm, Arm::Frontage | Arm::OffRamp)
+                    || !signalforge_shared::geo::lane_dests(junction, arm)[l]
+                        .contains(&junction.right_out())
+                {
+                    continue;
+                }
+                checked += 1;
+                let ctx = format!("{layout:?} {scenario:?} {junction:?} {arm:?} L{l}");
+                assert!(
+                    acc.mean_over() <= 2.5,
+                    "{ctx}: 平均多 {:.2}",
+                    acc.mean_over()
+                );
+                assert!(acc.max_over <= 14, "{ctx}: 最多多 {}", acc.max_over);
+                let w = acc.windows();
+                let (head, tail) = (&w[..4], &w[w.len() - 4..]);
+                let (h, t) = (
+                    head.iter().sum::<f64>() / 4.0,
+                    tail.iter().sum::<f64>() / 4.0,
+                );
+                assert!(t <= h + 3.0, "{ctx}: 一路爬升 {h:.1} → {t:.1}");
+            }
+            assert_eq!(checked, 8, "兩個路口各四條右轉車道");
+        }
     }
 }

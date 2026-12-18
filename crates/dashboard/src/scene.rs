@@ -3777,10 +3777,14 @@ pub mod tests {
     }
 
     #[test]
-    fn 匯入段兩股右轉車流不重疊() {
-        // 下匝道右轉車道與平面側車道右轉車道同時放行，兩股在匯入段併成一列
+    fn 四條右轉車道同時放行_各走各的接收車道_不重疊() {
+        // 原本檢查：下匝道兩條右轉車道（L2、L1）與平面側一條右轉車道（L2）同時放行，
+        // 三股在匯入段併成一列，全程車身不重疊、同一條軌跡上間距夠。
+        // 現在檢查：四條右轉車道（平面側 L3、L2，下匝道 L2、L1）全部同時放行，各自開進自己的接收車道，
+        // 全程車身不重疊、間距夠，而且四股車流在出口段的橫向位置真的分在四條不同的車道上。
         let mut s = Scene::new();
         s.on_state(&live(1, 8, vec![]), 0.0, true);
+        let mut lanes_seen = std::collections::BTreeSet::new();
         for sec in 2..=50u32 {
             let mut st = live(sec, 8, vec![]);
             if sec % 2 == 0 {
@@ -3794,18 +3798,39 @@ pub mod tests {
                         dest: Dest::West,
                     },
                 ];
-                st.intersections[0].arms[Arm::Frontage.index()].departed = vec![ArmDeparture {
-                    lane: 2,
-                    dest: Dest::West,
-                }];
+                st.intersections[0].arms[Arm::Frontage.index()].departed = vec![
+                    ArmDeparture {
+                        lane: 2,
+                        dest: Dest::West,
+                    },
+                    ArmDeparture {
+                        lane: 3,
+                        dest: Dest::West,
+                    },
+                ];
             }
             s.on_state(&st, f64::from(sec) * 1000.0, false);
             for _ in 0..62 {
                 s.update(0.016);
-                assert_lane_spacing(&s, "匯入");
-                assert_no_overlap(&s, "匯入");
+                assert_lane_spacing(&s, "右轉");
+                assert_no_overlap(&s, "右轉");
+                // 方框西緣到匯入段尾端之間（x 在 215～250）：記下車所在的西行車道
+                for m in &s.movers {
+                    if m.x > 215.0 && m.x < 250.0 && m.v > 1.0 {
+                        for k in 0..4 {
+                            if (m.y - world::y_wb(k)).abs() < 1.0 {
+                                lanes_seen.insert(k);
+                            }
+                        }
+                    }
+                }
             }
         }
+        assert_eq!(
+            lanes_seen.into_iter().collect::<Vec<_>>(),
+            vec![0, 1, 2, 3],
+            "四股右轉車流要分在西行四條車道上"
+        );
     }
 
     #[test]
