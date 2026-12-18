@@ -425,6 +425,14 @@ impl Builder {
         *self.pts.last().unwrap_or(&(0.0, 0.0))
     }
 
+    /// 目前折線的長度。
+    fn length(&self) -> f64 {
+        self.pts
+            .windows(2)
+            .map(|w| (w[1].0 - w[0].0).hypot(w[1].1 - w[0].1))
+            .sum()
+    }
+
     fn line(&mut self, p: (f64, f64)) -> &mut Self {
         self.pts.push(p);
         self
@@ -470,6 +478,36 @@ pub const fn merge_taper_start_x(after: bool) -> f64 {
     EB_STOP - merge_len(after) + 30.0
 }
 
+/// 右轉往西的軌跡終點 x（本地座標）。比直行車（Wb 來向往西）的終點（-30）多開 2 px：
+/// 兩條終點相同的軌跡會被 `scene::find_lead` 當成「併進同一條出口車道」互排先後，
+/// 但右轉車與直行車從不同時相放行、開進同一條車道只靠幾何前車偵測就夠；
+/// 不讓它們互排先後，方框中間的直行車才不會被右轉車擋住（問題紀錄 #46）。
+/// 右轉車之間（匯入車道併進隔壁車道的兩股）終點相同，照舊互排先後。
+pub const RIGHT_EXIT_X: f64 = -32.0;
+
+/// 右轉往西（本地座標）的接收車道（`y_wb` 的編號，0＝最靠分向帶，3＝最靠路緣的匯入車道）。
+///
+/// 所有能右轉往西的來向車道（平面側車道、下匝道）依車道中心的 x 由西到東排，第 `i` 條接到
+/// 西行第 `3 − i` 車道：最西邊（轉彎半徑最小）的接最靠路緣的那條，越東邊的越往分向帶那邊，
+/// 彼此平行、不交叉。W 路口目前有 4 條（平面側 L3、L2，下匝道 L2、L1）剛好對到 4 條；
+/// E 路口是點對稱，本地座標下同一張表。
+pub fn right_target_lane(arm: Arm, lane: usize) -> usize {
+    let mut srcs: Vec<(f64, Arm, usize)> = Vec::new();
+    for a in [Arm::Frontage, Arm::OffRamp] {
+        for (l, ds) in lane_dests(Junction::W, a).iter().enumerate() {
+            if ds.contains(&Dest::West) {
+                srcs.push((lane_lat(a, l), a, l));
+            }
+        }
+    }
+    srcs.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let i = srcs
+        .iter()
+        .position(|&(_, a, l)| a == arm && l == lane)
+        .unwrap_or(0);
+    3 - i.min(3)
+}
+
 /// 進連接段的軌跡接到連接段的哪一條車道（0＝最靠分向帶）。中正一路東行三條直行車道照原來的位置進連接段
 /// （0、1、2；多出來的車道不是直行）。下匝道直左進來的車接到內側直行車道（1），不擠進最左邊那一道。
 /// 不能全部擠進 1、2：三條車道的車流進兩條連接段車道，畫面上的連接段會塞，對岸路口的到達接不上。
@@ -485,6 +523,8 @@ pub fn link_lane(arm: Arm, lane: usize) -> usize {
 pub fn build_path(arm: Arm, lane: usize, dest: Dest, after: bool) -> Path {
     let la = lane_lat(arm, lane);
     let mut turn_end = 0.5;
+    // 轉彎結束的絕對距離（有就優先於 `turn_end` 的比例）
+    let mut turn_end_dist: Option<f64> = None;
     let mut b;
     match arm {
         Arm::Frontage | Arm::OffRamp => {
@@ -523,21 +563,27 @@ pub fn build_path(arm: Arm, lane: usize, dest: Dest, after: bool) -> Path {
                     turn_end = 0.7;
                 }
                 Dest::West => {
-                    b.line((xa, BOX_T - 8.0));
-                    b.cubic(
-                        (xa, BOX_T + 3.0),
-                        (xa - 12.0, y_wb(3)),
-                        (xa - 26.0, y_wb(3)),
-                    );
-                    let xs = merge_taper_start_x(after);
-                    b.line((xs, y_wb(3)));
-                    b.cubic(
-                        (xs - 15.0, y_wb(3)),
-                        (xs - 15.0, y_wb(2)),
-                        (xs - 30.0, y_wb(2)),
-                    );
-                    b.line((-30.0, y_wb(2)));
-                    turn_end = 0.3;
+                    // 右轉往西：每條右轉車道各自開進自己的接收車道（`right_target_lane`），
+                    // 不再全部擠進同一條匯入車道。左邊（東邊）的來向車道轉進離路緣較遠的車道，
+                    // 彼此平行、不交叉。轉彎段用一個轉角（`xa, ye`）當控制點的二次貝茲曲線：
+                    // 從方框北緣外 8 px 垂直往南起彎，轉成朝西，剛好落在接收車道的中心線上。
+                    let k = right_target_lane(arm, lane);
+                    let ye = y_wb(k);
+                    let y0 = BOX_T - 8.0;
+                    b.line((xa, y0));
+                    // 彎得越遠的車道（接收車道離路緣越遠）水平方向也多走一點，曲率半徑才不會太小
+                    b.quad((xa, ye), (xa - ((ye - y0) + 11.0), ye));
+                    turn_end_dist = Some(b.length());
+                    if k == 3 {
+                        // 最靠路緣的接收車道（匯入車道）：開到匯入段尾端併進隔壁車道（y_wb(2)），
+                        // 匯入段長度改善前 50、改善後 150（`merge_len`）
+                        let xs = merge_taper_start_x(after);
+                        b.line((xs, ye));
+                        b.cubic((xs - 15.0, ye), (xs - 15.0, y_wb(2)), (xs - 30.0, y_wb(2)));
+                        b.line((RIGHT_EXIT_X, y_wb(2)));
+                    } else {
+                        b.line((RIGHT_EXIT_X, ye));
+                    }
                 }
             }
         }
@@ -577,6 +623,9 @@ pub fn build_path(arm: Arm, lane: usize, dest: Dest, after: bool) -> Path {
         }
     }
     let mut path = Path::new(b.pts, turn_end);
+    if let Some(d) = turn_end_dist {
+        path.turn_end = d;
+    }
     if arm == Arm::OffRamp {
         path.ramp_lat = Some(la);
     }
@@ -725,6 +774,66 @@ mod tests {
                         }
                     }
                 }
+            }
+        }
+    }
+
+    /// 四條右轉車道（平面側 L3、L2，下匝道 L2、L1）各接一條不同的西行車道，由西到東對應 3、2、1、0；
+    /// 軌跡兩兩之間任何時候都隔著一個車道寬以上（兩股平行、不交叉、車身不重疊）。
+    /// 例外是匯入車道（3）併進隔壁車道（2）的那一對：只檢查併入開始之前（匯入段尾端之前）。
+    #[test]
+    fn 右轉軌跡各走各的接收車道_互不交叉_間距夠() {
+        let srcs = [
+            (Arm::Frontage, 3, 3usize),
+            (Arm::Frontage, 2, 2),
+            (Arm::OffRamp, 2, 1),
+            (Arm::OffRamp, 1, 0),
+        ];
+        for (arm, lane, want) in srcs {
+            assert_eq!(right_target_lane(arm, lane), want, "{arm:?} L{lane}");
+        }
+        for after in [false, true] {
+            let paths: Vec<Path> = srcs
+                .iter()
+                .map(|&(a, l, _)| build_path(a, l, Dest::West, after))
+                .collect();
+            // 終點的橫向位置：除了匯入車道併進隔壁車道，其餘各在自己的車道中心線上
+            for (p, &(_, _, k)) in paths.iter().zip(&srcs) {
+                let (x, y, _) = p.at(p.len);
+                let want_y = y_wb(if k == 3 { 2 } else { k });
+                assert!((y - want_y).abs() < 0.5 && x < 0.0, "k={k} 終點 ({x},{y})");
+            }
+            for i in 0..paths.len() {
+                for j in i + 1..paths.len() {
+                    // 匯入車道（i＝0）對隔壁車道（j＝1）：只比到匯入段尾端
+                    let limit_x = if (i, j) == (0, 1) {
+                        merge_taper_start_x(after)
+                    } else {
+                        f64::NEG_INFINITY
+                    };
+                    let mut min = f64::MAX;
+                    let mut d = 0.0;
+                    while d <= paths[i].len {
+                        let (x, y, _) = paths[i].at(d);
+                        d += 1.0;
+                        if x < limit_x {
+                            break;
+                        }
+                        for e in 0..=(paths[j].len as usize) {
+                            let (x2, y2, _) = paths[j].at(e as f64);
+                            min = min.min((x - x2).hypot(y - y2));
+                        }
+                    }
+                    assert!(
+                        min >= LW - 2.0,
+                        "after={after} 軌跡 {i} 與 {j} 最近只有 {min:.1} px"
+                    );
+                }
+            }
+            // 轉彎結束的距離（不再打方向燈）在轉彎段尾端，比整條軌跡的 0.3 短得多或相近，且都在方框附近
+            for p in &paths {
+                let (x, _, _) = p.at(p.turn_end);
+                assert!(x > 150.0, "轉彎結束點 x={x}");
             }
         }
     }
