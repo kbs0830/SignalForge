@@ -2,8 +2,9 @@
 
 來源（都是 repo 內有紀錄、已審過的）：
   1. 對照實驗：正式站 GET /api/experiments（只讀）。2026-12-17 新模型（現況四時相分開放行、下匝道停等區 9／18 台、匝道保護）
-     在正式站重跑：600 秒編號 105–124、3600 秒編號 125–144（12-17 晚上重跑；中午那批是 65–104），各 20 組＝2 情境 × 2 配置 × 種子 20261222–20261226。
-     離線或網路不通時改用 --file 讀 docs/experiments/interchange-multiseed-2026-12-17-ramp.json（同一批資料的原始備份，內有 runs_600、runs_3600）。
+     在正式站重跑（2026-12-18，新車道配置、長隊優先、連接段容量東行 54／西行 72）：3600 秒編號 145–164、600 秒編號 165–184
+     （舊的 105–144 是 12-17 舊車道配置；65–104 更早），各 20 組＝2 情境 × 2 配置 × 種子 20261222–20261226。
+     離線或網路不通時改用 --file 讀 docs/experiments/interchange-multiseed-2026-12-18-new-layout.json（同一批資料的原始備份，內有 runs_600、runs_3600）。
   2. 彙整在本檔的 summ()（欄位含匝道回堵秒數 ramp_overflow_s）；舊→新對照的舊版是 12-16 左轉專用時相版，
      用 tools/experiments/summarize.py 的 summarize() 彙整。
   3. 左轉車等待、left 被跳過比例、一小時對照、過載恢復：解析 docs/experiments/ 下檔名含 2026-12-17-ramp 的三個文字檔
@@ -15,6 +16,8 @@ import argparse
 import json
 import re
 import sys
+import time
+import urllib.error
 import urllib.request
 from datetime import datetime
 
@@ -24,7 +27,7 @@ sys.path.insert(0, str(ROOT / "tools" / "experiments"))
 import summarize as S  # noqa: E402
 
 EXP_DIR = ROOT / "docs" / "experiments"
-NEW_FILE = EXP_DIR / "interchange-multiseed-2026-12-17-night.json"
+NEW_FILE = EXP_DIR / "interchange-multiseed-2026-12-18-new-layout.json"
 OLD_FILE = EXP_DIR / "interchange-multiseed-2026-12-16-left-phase.json"  # 舊→新對照的舊版：12-16 左轉專用時相版
 TABLES = EXP_DIR / "left-phase-tables-2026-12-17-ramp.txt"
 LONGRUN = EXP_DIR / "overload-longrun-2026-12-17-ramp.txt"
@@ -42,11 +45,53 @@ def fetch_all(base):
     req = urllib.request.Request(base.rstrip("/") + "/api/experiments", headers={"User-Agent": "curl/8"})
     body = json.load(urllib.request.urlopen(req, timeout=30))
     out = {}
-    for key, dur, lo, hi in (("runs_600", 600, 105, 124), ("runs_3600", 3600, 125, 144)):
+    for key, dur, lo, hi in (("runs_600", 600, 165, 184), ("runs_3600", 3600, 145, 164)):
         rows = [e for e in body["experiments"] if lo <= e["id"] <= hi and e.get("model") == "interchange" and e["duration_s"] == dur]
         if sorted(e["id"] for e in rows) != list(range(lo, hi + 1)):
             raise SystemExit(f"正式站沒有完整的編號 {lo}–{hi}（取到 {sorted(e['id'] for e in rows)}）")
         out[key] = rows
+    return out
+
+
+def end_queues(base, runs, backup_eq):
+    """每筆實驗每種模式結束時（最後一個 tick）兩路口總排隊：優先用備份檔裡記的，沒有就 GET 匯出的 ticks CSV。"""
+    out = {}
+    for r in runs:
+        key = str(r["id"])
+        if key in backup_eq:
+            out[key] = backup_eq[key]
+            continue
+        req = urllib.request.Request(f"{base.rstrip('/')}/api/experiments/{r['id']}/export?format=csv&table=ticks", headers={"User-Agent": "curl/8"})
+        for attempt in range(40):  # 匯出端點有限流：被擋（429）就等一下再試
+            try:
+                rows = urllib.request.urlopen(req, timeout=60).read().decode("utf-8").splitlines()
+                break
+            except urllib.error.HTTPError as e:
+                if e.code != 429 or attempt == 39:
+                    raise
+                time.sleep(6)
+        hdr = rows[0].split(",")
+        last = {}
+        for line in rows[1:]:
+            c = line.split(",")
+            last[c[0]] = int(c[hdr.index("queue_w")]) + int(c[hdr.index("queue_e")])
+        out[key] = last
+    return out
+
+
+def longrun_from_runs(runs, eq, dur):
+    """長時間對照表（結束時的排隊）改由新資料算：每格 [固定, 智慧]，5 個種子平均。"""
+    out = {}
+    for sc in SCEN:
+        for lay in LAYS:
+            rs = [r for r in runs if r["scenario"] == sc and r["layout"] == lay]
+            f = lambda k, m: mean([r[m][k] for r in rs])
+            out.setdefault(sc, {}).setdefault(lay, {})[str(dur)] = {
+                "avg_wait": [f("avg_wait_s", "fixed"), f("avg_wait_s", "smart")],
+                "p90": [f("p90_wait_s", "fixed"), f("p90_wait_s", "smart")],
+                "end_queue": [mean([eq[str(r["id"])]["fixed"] for r in rs]), mean([eq[str(r["id"])]["smart"] for r in rs])],
+                "unfinished": [f("unfinished", "fixed"), f("unfinished", "smart")],
+            }
     return out
 
 
@@ -202,11 +247,20 @@ def main(argv=None):
     backup = json.load(open(NEW_FILE, encoding="utf-8"))
     if a.file:
         got = json.load(open(a.file, encoding="utf-8"))
-        source = f"檔案 {a.file}（同一批實驗編號 105–144 的原始備份）"
+        source = f"檔案 {a.file}（同一批實驗編號 145–184 的原始備份）"
     else:
         got = fetch_all(a.base)
-        source = "GET /api/experiments（只讀），實驗編號 105–124（600 秒）與 125–144（3600 秒；12-17 晚上救護車優先綠燈改為維持到開出路口後重跑）"
+        source = "GET /api/experiments（只讀），實驗編號 165–184（600 秒）與 145–164（3600 秒；12-18 新車道配置、長隊優先、連接段容量東行 54／西行 72 重跑）"
     r6, r36 = got["runs_600"], got["runs_3600"]
+    base = a.base
+    eq = end_queues(base, r6 + r36, backup.get("end_queue", {}))
+    lg = {}
+    for sc_, lays_ in longrun_from_runs(r6, eq, 600).items():
+        for lay_, v_ in lays_.items():
+            lg.setdefault(sc_, {}).setdefault(lay_, {}).update(v_)
+    for sc_, lays_ in longrun_from_runs(r36, eq, 3600).items():
+        for lay_, v_ in lays_.items():
+            lg[sc_][lay_].update(v_)
     c6, c36 = summ(r6), summ(r36)
     b6, b36 = summ(backup["runs_600"]), summ(backup["runs_3600"])
     fields = ("avg_wait", "p90", "ramp_total", "unfinished", "link_full", "amb_avg")
@@ -226,9 +280,9 @@ def main(argv=None):
                            "prev_source": "docs/experiments/interchange-multiseed-2026-12-16-left-phase.json（12-16 左轉專用時相版；現況是三個時相、車道停等區不影響指標）",
                            "worse600": worse_cells(c6), "worse3600": worse_cells(c36),
                            "worse_routes600": worse_routes(c6), "worse_routes3600": worse_routes(c36)}
-    data["leftphase"] = {"source": "docs/experiments/left-phase-tables-2026-12-17-ramp.txt（新模型上重跑，controller 的 左轉專用時相對照表 測試輸出）", "tables": parse_tables()}
-    data["longrun"] = {"source": "docs/experiments/overload-longrun-2026-12-17-ramp.txt（新模型上重跑，controller 的 長時間對照 測試輸出）；每格 [固定, 智慧]", "cells": parse_longrun()}
-    data["recover"] = {"source": "docs/experiments/overload-recover-2026-12-17-ramp.txt（新模型上重跑，controller 的 過載後智慧配時退得回來 測試輸出）；calm_s＝兩路口合計排隊連續 60 秒不超過 100 台，null＝2 小時內沒達到", "rows": parse_recover()}
+    data["leftphase"] = {"source": "docs/experiments/left-phase-tables-2026-12-17-ramp.txt（12-17 中午的模型、舊車道配置，controller 的 左轉專用時相對照表 測試輸出；2026-12-18 新車道配置沒有重跑）", "tables": parse_tables()}
+    data["longrun"] = {"source": "同一批實驗 145–184：平均等待、p90、未駛離取自實驗結果，結束佇列＝最後一個 tick 的兩路口總排隊（GET /api/experiments/{id}/export?format=csv&table=ticks）；每格 [固定, 智慧]，5 個種子平均", "cells": lg, "end_queue": eq}
+    data["recover"] = {"source": "docs/experiments/overload-recover-2026-12-17-ramp.txt（12-17 中午的模型、舊車道配置，controller 的 過載後智慧配時退得回來 測試輸出；2026-12-18 新車道配置沒有重跑）；calm_s＝兩路口合計排隊連續 60 秒不超過 100 台，null＝2 小時內沒達到", "rows": parse_recover()}
     DATA.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
     print("來源", source, "；與 repo 備份相同：", same)
     print("tally600", meta["tally"]); print("tally3600", meta["tally3600"])

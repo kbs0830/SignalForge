@@ -111,7 +111,7 @@ def build(out):
     lp_cells = [(x, sc_, l_) for x in LP for sc_ in LP[x] for l_ in LP[x][sc_]]
     lp_longer = sum(1 for x, sc_, l_ in lp_cells if LP[x][sc_][l_]["smart"]["left_wait"] > LP[x][sc_][l_]["fixed"]["left_wait"])
     lane, sign, tm, lf, cy = d("lab.lane"), d("lab.sign"), d("lab.timing"), d("lab.left"), d("lab.cycle")
-    exp_src = "tools/report/data.json 的 experiments（5 個種子平均）；docs/experiments/interchange-multiseed-2026-12-17-night.json（新模型，正式站編號 105 至 144）"
+    exp_src = "tools/report/data.json 的 experiments（5 個種子平均）；docs/experiments/interchange-multiseed-2026-12-18-new-layout.json（2026-12-18 新車道配置，正式站編號 145 至 184）"
 
     # ================= 0 =================
     H1("0　這份檔案怎麼用")
@@ -258,17 +258,18 @@ def build(out):
     t4.append(["平均等待：現況 → 改善後（尖峰、固定／智慧，3600 秒）", f"{pk('before','fixed',c='cells3600'):.1f}／{pk('before','smart',c='cells3600'):.1f} 秒", f"{pk('after','fixed',c='cells3600'):.1f}／{pk('after','smart',c='cells3600'):.1f} 秒", "改善後較短", "experiments"])
     t4.append(["西側下匝道右轉中正一路的等待：現況 → 改善後（尖峰，600 秒）", f"固定 {exp_route('peak_asymmetric','before','fixed','w_off_ramp_right'):.1f}／智慧 {exp_route('peak_asymmetric','before','smart','w_off_ramp_right'):.1f} 秒", f"固定 {exp_route('peak_asymmetric','after','fixed','w_off_ramp_right'):.1f}／智慧 {exp_route('peak_asymmetric','after','smart','w_off_ramp_right'):.1f} 秒", "右轉專用道、右轉箭頭、匯入間隔三個改動合在一起，沒有逐項隔離", "experiments"])
     # 不利
-    t4.append(["【對我們不利】連接段滿載秒數：固定 → 智慧（現況尖峰，600 秒／3600 秒）", f"{pk('before','fixed','link_full'):.1f}／{pk('before','fixed','link_full','cells3600'):.1f} 秒", f"{pk('before','smart','link_full'):.1f}／{pk('before','smart','link_full','cells3600'):.1f} 秒", "智慧配時在現況尖峰變長；東側最大排隊也變長（一小時 %.1f → %.1f 台）" % (pk('before','fixed','queue_e','cells3600'), pk('before','smart','queue_e','cells3600')), "experiments"])
+    t4.append(["連接段滿載秒數：固定 → 智慧（現況尖峰，600 秒／3600 秒）", f"{pk('before','fixed','link_full'):.1f}／{pk('before','fixed','link_full','cells3600'):.1f} 秒", f"{pk('before','smart','link_full'):.1f}／{pk('before','smart','link_full','cells3600'):.1f} 秒", "智慧配時的連接段不再塞滿；東側最大排隊也較短（一小時 %.1f → %.1f 台）" % (pk('before','fixed','queue_e','cells3600'), pk('before','smart','queue_e','cells3600')), "experiments"])
+    t4.append(["【對我們不利】西側最大排隊：固定 → 智慧（現況尖峰，600 秒／3600 秒）", f"{pk('before','fixed','queue_w'):.1f}／{pk('before','fixed','queue_w','cells3600'):.1f} 台", f"{pk('before','smart','queue_w'):.1f}／{pk('before','smart','queue_w','cells3600'):.1f} 台", "一小時智慧配時較長（5 個種子裡 4 個變差）；600 秒兩者接近", "experiments"])
     t4.append(["【對我們不利】西側平面側車道直行上國道的等待：固定 → 智慧（現況尖峰，600 秒／3600 秒）", f"{exp_route('peak_asymmetric','before','fixed','w_frontage_on_ramp'):.1f}／{exp_route('peak_asymmetric','before','fixed','w_frontage_on_ramp',cells='cells3600'):.1f} 秒", f"{exp_route('peak_asymmetric','before','smart','w_frontage_on_ramp'):.1f}／{exp_route('peak_asymmetric','before','smart','w_frontage_on_ramp',cells='cells3600'):.1f} 秒", "推測是匝道保護把綠燈讓給下匝道（沒有另做實驗隔離）；平面側車道直行與右轉也變長", "experiments"])
-    t4.append(["【對我們不利】一小時的未駛離與結束佇列：固定 → 智慧（現況尖峰）", f"未駛離 {pk('before','fixed','unfinished','cells3600'):.1f}／結束佇列 {raw()['longrun']['cells']['peak_asymmetric']['before']['3600']['end_queue'][0]:.1f} 台", f"未駛離 {pk('before','smart','unfinished','cells3600'):.1f}／結束佇列 {raw()['longrun']['cells']['peak_asymmetric']['before']['3600']['end_queue'][1]:.1f} 台", "智慧配時反而多", "experiments；docs/experiments/overload-longrun-2026-12-17-ramp.txt"])
+    t4.append(["一小時的未駛離與結束佇列：固定 → 智慧（現況尖峰）", f"未駛離 {pk('before','fixed','unfinished','cells3600'):.1f}／結束佇列 {raw()['longrun']['cells']['peak_asymmetric']['before']['3600']['end_queue'][0]:.1f} 台", f"未駛離 {pk('before','smart','unfinished','cells3600'):.1f}／結束佇列 {raw()['longrun']['cells']['peak_asymmetric']['before']['3600']['end_queue'][1]:.1f} 台", "未駛離智慧較少，結束佇列只少一點（幾乎沒有改善）", "experiments；data.json 的 longrun（結束佇列取自實驗每秒紀錄）"])
     c600 = LP["600"]["peak_asymmetric"]["before"]
-    t4.append([f"【對我們不利】左轉車自己的平均等待：固定 → 智慧（尖峰、現況、600 秒；{len(lp_cells)} 格裡 {lp_longer} 格智慧較長）", f"{c600['fixed']['left_wait']:.1f} 秒", f"{c600['smart']['left_wait']:.1f} 秒", f"智慧反而多 {c600['smart']['left_wait']-c600['fixed']['left_wait']:.1f} 秒（推測是沒有左轉需求時整個左轉時相被跳過，跳過 {c600['smart']['left_skipped_pct']:.0f}%，沒有另做實驗隔離）", "docs/experiments/left-phase-tables-2026-12-17-ramp.txt"])
+    t4.append([f"【對我們不利】左轉車自己的平均等待：固定 → 智慧（尖峰、現況、600 秒；{len(lp_cells)} 格裡 {lp_longer} 格智慧較長；12-17 舊車道配置量的，新配置沒有重跑）", f"{c600['fixed']['left_wait']:.1f} 秒", f"{c600['smart']['left_wait']:.1f} 秒", f"智慧反而多 {c600['smart']['left_wait']-c600['fixed']['left_wait']:.1f} 秒（推測是沒有左轉需求時整個左轉時相被跳過，跳過 {c600['smart']['left_skipped_pct']:.0f}%，沒有另做實驗隔離）", "docs/experiments/left-phase-tables-2026-12-17-ramp.txt"])
     # 救護車
     t4.append(["救護車平均通過：固定（不優先）→ 智慧（尖峰、現況／改善後）", f"{pk('before','fixed','amb_avg'):.1f}／{pk('after','fixed','amb_avg'):.1f} 秒", f"{pk('before','smart','amb_avg'):.1f}／{pk('after','smart','amb_avg'):.1f} 秒", "固定配時依規格不給優先，是設計差異", "experiments；PLAN §9.12"])
     # 過載
     rb, ra = rec["before"], rec["after"]
     cnt = lambda rs, m_: sum(1 for r in rs if r[m_]["calm_s"] is not None)
-    t4.append(["200% 車流 10 分鐘後能不能回到平常水位（兩路口合計排隊 ≤ 100 台）：改善後", f"固定配時 {cnt(ra,'fixed')}／{len(ra)} 次回得來", f"智慧配時 {cnt(ra,'smart')}／{len(ra)} 次都回得來", f"智慧 {min(r['smart']['calm_s'] for r in ra)//60} 至 {max(r['smart']['calm_s'] for r in ra)//60} 分鐘；固定回得來的要 {min(r['fixed']['calm_s'] for r in ra if r['fixed']['calm_s'])//60} 至 {max(r['fixed']['calm_s'] for r in ra if r['fixed']['calm_s'])//60} 分鐘", "data.json 的 recover；docs/experiments/overload-recover-2026-12-17-ramp.txt"])
+    t4.append(["200% 車流 10 分鐘後能不能回到平常水位（兩路口合計排隊 ≤ 100 台）：改善後（12-17 舊車道配置量的，新配置沒有重跑）", f"固定配時 {cnt(ra,'fixed')}／{len(ra)} 次回得來", f"智慧配時 {cnt(ra,'smart')}／{len(ra)} 次都回得來", f"智慧 {min(r['smart']['calm_s'] for r in ra)//60} 至 {max(r['smart']['calm_s'] for r in ra)//60} 分鐘；固定回得來的要 {min(r['fixed']['calm_s'] for r in ra if r['fixed']['calm_s'])//60} 至 {max(r['fixed']['calm_s'] for r in ra if r['fixed']['calm_s'])//60} 分鐘", "data.json 的 recover；docs/experiments/overload-recover-2026-12-17-ramp.txt"])
     t4.append(["【對我們不利】同上：現況（四時相、v/c 約 1.02，幾乎沒有餘裕）", f"固定配時 {cnt(rb,'fixed')}／{len(rb)} 次回得來", f"智慧配時 {cnt(rb,'smart')}／{len(rb)} 次回得來", "兩種配時都很難在 2 小時內退回平常；智慧配時並沒有穩定地比固定好", "data.json 的 recover"])
     # 資料大小
     t4.append(["同一筆上報大小：JSON → CBOR（一般）", f"{d('payload.json_b')} B", f"{d('payload.cbor_b')} B", f"少 {d('payload.json_b')-d('payload.cbor_b')} B（JSON 是 CBOR 的 {d('payload.ratio')} 倍）", "payload.*；docs/bench/results.md §3"])
@@ -284,8 +285,8 @@ def build(out):
     t4.append(["【對我們不利】路口實驗室：許可式 → 保護式左轉（平均延滯）", f"{lf[0][2]} 秒（衝突 {lf[0][5]}）", f"{lf[1][2]} 秒（衝突 {lf[1][5]}）", f"延滯是 {lf[1][2]/lf[0][2]:.1f} 倍，換來衝突歸零", "lab.left"])
     t4.append(["【對我們不利】路口實驗室：固定配時 → 感應式（平均延滯）", f"{tm[1][2]} 秒", f"{tm[2][2]} 秒", "感應式沒有優勢（這組是對稱、中等流量；它的好處要不對稱需求才出現，這組沒有跑）", "lab.timing"])
     tn = TABLE("改前改後對照（【對我們不利】的列也要講）", ["項目", "改之前", "改之後", "差多少", "出處"], t4, [4.6, 2.7, 2.7, 4.0, 2.4], ["l", "c", "c", "l", "l"], 8.5)
-    P("出處欄的 experiments 是 tools/report/data.json 的 experiments 區塊（正式站實驗編號 105 至 144，2 情境 × 2 配置 × 5 顆種子 × 600 秒與 3600 秒，每格 5 種子平均）；PLAN 是 docs/PLAN.md。", size=10, space_after=4)
-    P(f"**模型改版前後（不可和上面混用）：** 12-16 的版本，現況是三個時相、平面側車道與下匝道同時放行，尖峰現況固定／智慧的平均等待是 {exp_prev('peak_asymmetric','before','fixed'):.1f}／{exp_prev('peak_asymmetric','before','smart'):.1f} 秒，現在的模型是 {pk('before','fixed'):.1f}／{pk('before','smart'):.1f} 秒。現況改成四個時相分開放行後，舊版「改善後整體等待比現況長」的結論方向相反。兩版只能拿來看變化，不要放在同一張圖。", size=10, space_after=4)
+    P("出處欄的 experiments 是 tools/report/data.json 的 experiments 區塊（正式站實驗編號 145 至 184，2 情境 × 2 配置 × 5 顆種子 × 600 秒與 3600 秒，每格 5 種子平均）；PLAN 是 docs/PLAN.md。", size=10, space_after=4)
+    P(f"**模型改版前後（不可和上面混用）：** 12-16 的版本，現況是三個時相、平面側車道與下匝道同時放行，尖峰現況固定／智慧的平均等待是 {exp_prev('peak_asymmetric','before','fixed'):.1f}／{exp_prev('peak_asymmetric','before','smart'):.1f} 秒，現在的模型是 {pk('before','fixed'):.1f}／{pk('before','smart'):.1f} 秒。現況改成四個時相分開放行後，舊版「改善後整體等待比現況長」的結論方向相反（現在 40 組配對全部是改善後較短）。兩版只能拿來看變化，不要放在同一張圖。", size=10, space_after=4)
 
     block("4.1　固定配時對智慧配時、現況對改善後：平均等待", "fig_wait.png", "平均等待（上排 600 秒、下排 3600 秒；長條上的線是 5 個種子的最小到最大）",
           "智慧配時（綠）在每一組都比固定配時（灰）短；改善後也比現況短。",
@@ -389,7 +390,7 @@ def build(out):
         f"路口配置決定下匝道回堵：現況尖峰固定配時，下匝道排隊超過停等區的累計秒數一小時內是 {pk('before','fixed','ramp_total','cells3600'):,.1f} 秒（約 {pk('before','fixed','ramp_total','cells3600')/3600*100:.0f}% 的時間），改善後（右轉專用道、右轉箭頭燈、加長停等區）是 0，平均等待也從 {pk('before','fixed'):.1f} 降到 {pk('after','fixed'):.1f} 秒（600 秒）。停等區 9／18 台是假設值，回堵差距有一部分來自門檻不同。（第 4 節表、圖 4.1、圖 4.2；路口實驗室：左轉專用道讓延滯從 {lane[0][2]} 降到 {lane[1][2]} 秒，圖 5.3）",
         f"路口配置也讓下匝道右轉的車等得更短：西側下匝道右轉中正一路，尖峰固定配時從 {exp_route('peak_asymmetric','before','fixed','w_off_ramp_right'):.1f} 秒降到 {exp_route('peak_asymmetric','after','fixed','w_off_ramp_right'):.1f} 秒。（第 4 節表）",
         f"燈號控制決定等待與恢復：智慧配時的平均等待在 {n_cmp} 次比較裡有 {n_short} 次比固定配時短，少 {min(pr):.0f}% 到 {max(pr):.0f}%；匝道保護讓現況尖峰的回堵從 {pk('before','fixed','ramp_total'):.1f} 降到 {pk('before','smart','ramp_total'):.1f} 秒（600 秒）；過載 200% 後，改善後配置智慧配時 {cnt(ra,'smart')}／{len(ra)} 次回到平常，固定配時 {cnt(ra,'fixed')}／{len(ra)} 次。（圖 4.1、4.2、4.3）",
-        f"智慧配時不是全面更好，這要照實講：現況尖峰的連接段滿載秒數與東側排隊變長（一小時連接段 {pk('before','fixed','link_full','cells3600'):.0f} → {pk('before','smart','link_full','cells3600'):.0f} 秒），西側平面側車道的等待變長，左轉車的等待在 {len(lp_cells)} 格裡有 {lp_longer} 格比固定長，現況配置過載後智慧配時沒有穩定地比固定好。兩者各管一件事：配置決定回堵，燈號控制決定等待。同時用改善後配置與智慧配時，等待最短（尖峰 {pk('after','smart'):.1f} 對現況固定 {pk('before','fixed'):.1f} 秒）。",
+        f"智慧配時不是全面更好，這要照實講：現況尖峰一小時的西側最大排隊變長（{pk('before','fixed','queue_w','cells3600'):.0f} → {pk('before','smart','queue_w','cells3600'):.0f} 台），一小時仍有 {pk('before','smart','ramp_total','cells3600'):.0f} 秒回堵，西側平面側車道的等待變長，有一個種子（一小時尖峰現況）智慧的平均等待比固定長；左轉車的等待在 {len(lp_cells)} 格裡有 {lp_longer} 格比固定長、現況配置過載後智慧配時沒有穩定地比固定好（這兩項是 12-17 舊車道配置量的，新配置沒有重跑）。兩者各管一件事：配置決定回堵，燈號控制決定等待。同時用改善後配置與智慧配時，等待最短（尖峰 {pk('after','smart'):.1f} 對現況固定 {pk('before','fixed'):.1f} 秒）。",
         f"路口實驗室也是同一個方向：裝固定配時號誌讓衝突從 {tm[0][5]} 次降到 {tm[1][5]} 次，代價是延滯從 {tm[0][2]} 增加到 {tm[1][2]} 秒；保護式左轉衝突歸零，延滯是許可式的 {lf[1][2]/lf[0][2]:.1f} 倍。（圖 5.3、圖 5.4）這個模型的許多參數是模型假設，只能說「模型裡是這樣」，不能當成設計有效的證據。",
     ]
     for i, t_ in enumerate(concl, 1):

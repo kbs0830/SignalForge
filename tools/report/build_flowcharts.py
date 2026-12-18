@@ -325,7 +325,7 @@ def flow_e():
 # - DuckDB 用 SQL 算指標並匯出 Parquet 與 CSV：experiment/mod.rs:7、analysis.rs
 # - 同一時間只跑一個實驗；POST /api/experiments/run 要管理 token：experiment/mod.rs:11；http.rs:7、90；CLAUDE.md「不可違反」
 # - 600 秒與 3600 秒、5 個事先固定的連續種子 20261222 至 20261226、2 情境 × 2 配置各 20 組：docs/experiments/interchange-multiseed-2026-12-17-ramp.json；data.json experiments.meta
-# - 指標名稱：平均等待、p90、最大等待、未駛離、匝道回堵秒數、連接段滿載秒數、救護車通過時間：tools/report/build_report.py 6.1 節；PLAN §9.12 表
+# - 指標名稱：平均等待、p90、最大等待、未駛離、匝道回堵秒數、連接段滿載秒數、救護車停等時間：tools/report/build_report.py 6.1 節；PLAN §9.12 表
 def flow_f():
     fig, ax = canvas()
     title(ax, "對照實驗怎麼跑", "同一顆種子，只換配時邏輯或路口配置，所以差異只會來自控制端")
@@ -351,7 +351,7 @@ def flow_f():
         "一組 = 1 個情境 × 1 種配置 × 1 顆種子\n實際跑了 2 情境 × 2 配置 × 5 顆種子 = 20 組\n（600 秒與 3600 秒各一輪，共 40 次）\n種子是事先固定的連續五個：20261222 至 20261226",
         fc=BG, fs=13, ls=1.45)
     box(ax, 6.83, 1.15, 6.2, 1.25,
-        "量的指標：平均等待、p90、最大等待、未駛離車數\n匝道回堵秒數、連接段滿載秒數、救護車通過時間\n每格是 5 顆種子的平均，附最小到最大",
+        "量的指標：平均等待、p90、最大等待、未駛離車數\n匝道回堵秒數、連接段滿載秒數、救護車停等時間\n每格是 5 顆種子的平均，附最小到最大",
         fc=BG, fs=13, ls=1.45)
     ax.text(W_IN / 2, 0.55, "同一時間只跑一個實驗；啟動實驗的端點必須帶管理 token，沒設定就關閉", ha="center", va="center", fontsize=12.5, color="#5C6670")
     save(fig, "fig_flow_f_experiment.png")
