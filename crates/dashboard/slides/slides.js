@@ -13,6 +13,53 @@
     if (pg) pg.textContent = i + 1 + " / " + total;
   });
 
+  // 進場動畫的順序：內容區的區塊依閱讀順序加上 .a 與延遲 --d，
+  // SVG 圖裡的元素加上 .af 逐一淡入。只加 class 與 CSS 變數，不動任何文字。
+  var STEP = 90, START = 140, MAX_STEP = 10, SVG_STEP = 30, SVG_MAX = 26;
+  function plainWrapper(el) {
+    if (el.tagName !== "DIV") return false;
+    if (!(el.classList.contains("row") || el.classList.contains("col") || el.className === "")) return false;
+    if (!el.children.length) return false;
+    for (var k = 0; k < el.childNodes.length; k++) {
+      var c = el.childNodes[k];
+      if (c.nodeType === 3 && c.nodeValue.trim()) return false;
+    }
+    return true;
+  }
+  function tagSlide(slide) {
+    var main = slide.querySelector(".main");
+    if (!main) return;
+    var n = 0;
+    function mark(el) {
+      var d = START + Math.min(n, MAX_STEP) * STEP;
+      n++;
+      el.classList.add("a");
+      el.style.setProperty("--d", d + "ms");
+      if (el.tagName.toLowerCase() === "svg") {
+        var j = 0;
+        Array.prototype.forEach.call(el.children, function (c) {
+          var t = c.tagName.toLowerCase();
+          if (t === "defs" || t === "title" || t === "desc") return;
+          c.classList.add("af");
+          c.style.setProperty("--d", d + 200 + Math.min(j, SVG_MAX) * SVG_STEP + "ms");
+          j++;
+        });
+      }
+    }
+    function walk(el, depth) {
+      Array.prototype.forEach.call(el.children, function (c) {
+        if (depth < 4 && plainWrapper(c)) { walk(c, depth + 1); return; }
+        if (c.tagName === "UL" && c.classList.contains("list")) {
+          Array.prototype.forEach.call(c.children, mark);
+          return;
+        }
+        mark(c);
+      });
+    }
+    walk(main, 0);
+  }
+  slides.forEach(tagSlide);
+
   // 等比縮放，置中，不足的地方是黑邊
   function fit() {
     var s = Math.min(window.innerWidth / 1920, window.innerHeight / 1080);
@@ -27,7 +74,10 @@
   }
 
   function show(i, fromHash) {
-    cur = Math.max(0, Math.min(total - 1, i));
+    var target = Math.max(0, Math.min(total - 1, i));
+    // 往回翻時投影片從左邊進來
+    stage.classList.toggle("back", target < cur);
+    cur = target;
     slides.forEach(function (s, k) {
       s.classList.toggle("on", k === cur);
     });
